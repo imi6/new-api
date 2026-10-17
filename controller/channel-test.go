@@ -1151,7 +1151,7 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 		usingKey = common.GetContextKeyString(result.context, constant.ContextKeyChannelKey)
 	}
 	if result.localErr == nil && apiErr == nil && !slow && result.context != nil {
-		service.ClearChannelDisableStreak(channel.Id, usingKey)
+		service.ClearChannelDisableStreak(channel.Id, usingKey, service.DisableStreakHealth)
 	}
 	if channel.Status == common.ChannelStatusAutoDisabled {
 		failure := channelRecoveryFailure{
@@ -1197,10 +1197,9 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 		}))
 		disableErr = types.NewOpenAIError(err, types.ErrorCodeChannelResponseTimeExceeded, http.StatusRequestTimeout)
 	}
-	if service.HealthCheckFailureDisables(channel.Id, usingKey, true, disableErr) {
-		if processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, usingKey, channel.GetAutoBan()), disableErr, nil) {
-			summary.Disabled++
-		}
+	service.MarkHealthCheckDisableStreak(result.context)
+	if processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, usingKey, channel.GetAutoBan()), disableErr, nil) {
+		summary.Disabled++
 	}
 	return summary
 }
