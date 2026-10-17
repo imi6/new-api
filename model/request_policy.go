@@ -55,6 +55,7 @@ func requestPolicyDefaultOptions() map[string]string {
 	defaults["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
 	defaults["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
 	defaults["ChannelDisableThreshold"] = strconv.FormatFloat(common.ChannelDisableThreshold, 'f', -1, 64)
+	defaults["AutomaticDisableFailureCount"] = strconv.Itoa(common.AutomaticDisableFailureCount)
 	return defaults
 }
 
@@ -63,7 +64,7 @@ func IsRequestPolicyOption(key string) bool {
 		return true
 	}
 	switch key {
-	case "AutomaticEnableChannelEnabled", "ChannelDisableThreshold", "RetryTimes", "AutomaticRetryStatusCodes",
+	case "AutomaticEnableChannelEnabled", "ChannelDisableThreshold", "AutomaticDisableFailureCount", "RetryTimes", "AutomaticRetryStatusCodes",
 		"AutomaticDisableChannelEnabled", "AutomaticDisableStatusCodes", "AutomaticDisableKeywords",
 		"monitor_setting.auto_test_channel_enabled", "monitor_setting.auto_test_channel_minutes",
 		"monitor_setting.channel_recovery_minutes", "monitor_setting.channel_test_concurrency", "monitor_setting.channel_test_mode":
@@ -150,6 +151,10 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	}
 	if _, err := strconv.ParseUint(raw["monitor_setting.channel_recovery_minutes"], 10, 31); err != nil {
 		return nil, common.NewMessage("Enter a non-negative integer")
+	}
+	failureCount, err := strconv.Atoi(raw["AutomaticDisableFailureCount"])
+	if err != nil || failureCount < 1 || failureCount > 20 {
+		return nil, fmt.Errorf("automatic disable failure count must be an integer from 1 to 20")
 	}
 	for _, key := range []string{"ChannelDisableThreshold", "monitor_setting.auto_test_channel_minutes"} {
 		if raw[key] == "" && key == "ChannelDisableThreshold" {

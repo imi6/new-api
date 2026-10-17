@@ -1150,6 +1150,9 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 	if result.context != nil {
 		usingKey = common.GetContextKeyString(result.context, constant.ContextKeyChannelKey)
 	}
+	if result.localErr == nil && apiErr == nil && !slow && result.context != nil {
+		service.ClearChannelDisableStreak(channel.Id, usingKey)
+	}
 	if channel.Status == common.ChannelStatusAutoDisabled {
 		failure := channelRecoveryFailure{
 			ChannelID: channel.Id, Model: result.model, ElapsedMS: milliseconds,
@@ -1183,7 +1186,8 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 	if result.unsupported || !allowDisable || channel.Status != common.ChannelStatusEnabled || !channel.GetAutoBan() {
 		return summary
 	}
-	if !service.ShouldDisableChannel(apiErr) {
+	disableErr := apiErr
+	if !service.ShouldDisableChannel(disableErr) {
 		if !slow {
 			return summary
 		}
@@ -1191,10 +1195,13 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 			"Seconds":   fmt.Sprintf("%.2f", float64(milliseconds)/1000.0),
 			"Threshold": fmt.Sprintf("%.2f", float64(disableThreshold)/1000.0),
 		}))
-		apiErr = types.NewOpenAIError(err, types.ErrorCodeChannelResponseTimeExceeded, http.StatusRequestTimeout)
+		disableErr = types.NewOpenAIError(err, types.ErrorCodeChannelResponseTimeExceeded, http.StatusRequestTimeout)
 	}
-	processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, usingKey, channel.GetAutoBan()), apiErr, nil)
-	summary.Disabled++
+	if service.HealthCheckFailureDisables(channel.Id, usingKey, true, disableErr) {
+		if processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, usingKey, channel.GetAutoBan()), disableErr, nil) {
+			summary.Disabled++
+		}
+	}
 	return summary
 }
 
