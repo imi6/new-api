@@ -63,7 +63,8 @@ const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
 export async function requestPaymentAmount(
   topupAmount: number,
   paymentType: string,
-  calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators
+  calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators,
+  gateway = 'epay'
 ): Promise<number> {
   let calculator = calculators.regular
   if (isStripePayment(paymentType)) {
@@ -76,11 +77,14 @@ export async function requestPaymentAmount(
 
   const response = await calculator(
     calculator === calculators.regular
-      ? { amount: topupAmount, payment_method: paymentType }
+      ? { amount: topupAmount, payment_method: paymentType, gateway }
       : { amount: topupAmount }
   )
+  if (!isApiSuccess(response) || !response.data) {
+    throw createServerError(response, i18next.t('Payment request failed'))
+  }
   const amount = Number(response.data)
-  if (!isApiSuccess(response) || !Number.isFinite(amount) || amount <= 0) {
+  if (!Number.isFinite(amount) || amount <= 0) {
     throw createServerError(response, i18next.t('Payment request failed'))
   }
   return amount
@@ -97,7 +101,8 @@ export function usePayment() {
     async (
       topupAmount: number,
       paymentType: string | undefined,
-      confirm = false
+      confirm = false,
+      gateway = 'epay'
     ) => {
       const id = ++latestQuote.current
       if (!paymentType || topupAmount <= 0) {
@@ -107,7 +112,12 @@ export function usePayment() {
       }
       setCalculating(true)
       try {
-        const quote = await requestPaymentAmount(topupAmount, paymentType)
+        const quote = await requestPaymentAmount(
+          topupAmount,
+          paymentType,
+          defaultPaymentAmountCalculators,
+          gateway
+        )
         if (id !== latestQuote.current) return 0
         setAmount(quote)
         return quote
@@ -128,7 +138,7 @@ export function usePayment() {
 
   // Process payment
   const processPayment = useCallback(
-    async (topupAmount: number, paymentType: string) => {
+    async (topupAmount: number, paymentType: string, gateway = 'epay') => {
       try {
         setProcessing(true)
 
@@ -143,6 +153,7 @@ export function usePayment() {
           : await requestPayment({
               amount,
               payment_method: paymentType,
+              gateway,
             })
 
         if (!isApiSuccess(response)) {
