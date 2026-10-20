@@ -146,6 +146,7 @@ const BILLING_SECTIONS = [
             settings['payment_setting.epay_skip_create_response_verify'] ??
             false,
           Price: settings.Price,
+          EpayGateways: settings.EpayGateways,
           MinTopUp: settings.MinTopUp,
           CustomCallbackAddress: settings.CustomCallbackAddress,
           PayMethods: settings.PayMethods,
