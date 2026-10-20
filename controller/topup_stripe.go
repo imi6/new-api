@@ -81,7 +81,12 @@ func quoteStripeTopUp(amount int64, group string) (stripeTopUpQuote, error) {
 		return stripeTopUpQuote{}, common.NewMessage("Payment amount is too low")
 	}
 	// Apply the group ratio before rounding. The preset discount affects only the charge.
-	quota, err := validateCreditedQuota(q.unroundedQuota.Mul(ratio))
+	creditQuota := q.unroundedQuota.Mul(ratio)
+	creditQuota, err = paymentMethodBonusQuota(creditQuota, model.PaymentMethodStripe)
+	if err != nil {
+		return stripeTopUpQuote{}, err
+	}
+	quota, err := validateCreditedQuota(creditQuota)
 	if err != nil {
 		return stripeTopUpQuote{}, err
 	}

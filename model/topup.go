@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -63,6 +64,26 @@ var (
 	ErrWalletQuotaLimitExceeded error = common.NewMessage("Wallet quota limit exceeded")
 )
 
+func creditedTopUpQuota(usd decimal.Decimal, paymentMethod string) (int, error) {
+	if !(common.QuotaPerUnit > 0) || math.IsInf(common.QuotaPerUnit, 0) {
+		return 0, ErrInvalidTopUpQuota
+	}
+	quota := usd.Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	percent := operation_setting.PayMethodBonusPercent(paymentMethod)
+	if percent > 0 && !math.IsNaN(percent) && !math.IsInf(percent, 0) {
+		quota = quota.Mul(decimal.NewFromInt(100).Add(decimal.NewFromFloat(percent))).Div(decimal.NewFromInt(100))
+	}
+	return common.WalletQuotaFromDecimalStrict(quota)
+}
+
+func applyTopUpBonus(quota decimal.Decimal, paymentMethod string) decimal.Decimal {
+	percent := operation_setting.PayMethodBonusPercent(paymentMethod)
+	if percent <= 0 || math.IsNaN(percent) || math.IsInf(percent, 0) {
+		return quota
+	}
+	return quota.Mul(decimal.NewFromInt(100).Add(decimal.NewFromFloat(percent))).Div(decimal.NewFromInt(100))
+}
+
 // creditedQuota returns the wallet quota a completed order adds. Without a snapshot, Creem orders
 // store the product quota in Amount, Stripe orders store the charged amount
 // after the group ratio in Money, and the other providers store purchased
@@ -110,6 +131,9 @@ func (topUp *TopUp) creditedQuota() (int, error) {
 		amount = decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(quotaPerUnit))
 	}
 
+	if provider != PaymentProviderCreem {
+		amount = applyTopUpBonus(amount, topUp.PaymentMethod)
+	}
 	quota, err := common.WalletQuotaFromDecimalStrict(amount)
 	if err != nil || quota <= 0 {
 		return 0, ErrInvalidTopUpQuota
@@ -285,7 +309,10 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		if topUp.Status != common.TopUpStatusPending {
 			return ErrTopUpStatusInvalid
 		}
-		if actualPaymentMethod != "" && topUp.PaymentMethod != actualPaymentMethod {
+		if actualPaymentMethod != "" {
+			if topUp.PaymentMethod != "" && topUp.PaymentMethod != actualPaymentMethod {
+				return ErrPaymentMethodMismatch
+			}
 			topUp.PaymentMethod = actualPaymentMethod
 		}
 		var quotaErr error

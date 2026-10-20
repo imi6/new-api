@@ -34,6 +34,29 @@ func GetTopUpInfo(c *gin.Context) {
 	stripeMin := minimumTopUp(setting.StripeMinTopUp)
 	if !complianceConfirmed {
 		payMethods = []map[string]string{}
+	} else {
+		visible := make([]map[string]string, 0, len(payMethods))
+		for _, method := range payMethods {
+			switch method["type"] {
+			case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
+				visible = append(visible, method)
+			default:
+				if operation_setting.EpayConfigured(operation_setting.PayMethodGateway(method["type"])) {
+					visible = append(visible, method)
+				}
+			}
+		}
+		payMethods = visible
+	}
+
+	epPayReady := false
+	for _, method := range payMethods {
+		switch method["type"] {
+		case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
+			continue
+		}
+		epPayReady = true
+		break
 	}
 
 	// 如果启用了 Stripe 支付，添加到支付方法列表
@@ -107,7 +130,7 @@ func GetTopUpInfo(c *gin.Context) {
 	}
 
 	data := gin.H{
-		"enable_online_topup":              isEpayTopUpEnabled(),
+		"enable_online_topup":              epPayReady,
 		"enable_stripe_topup":              isStripeTopUpEnabled(),
 		"enable_creem_topup":               isCreemTopUpEnabled(),
 		"enable_waffo_topup":               enableWaffo,
@@ -140,25 +163,28 @@ type EpayRequest struct {
 }
 
 type AmountRequest struct {
-	Amount int64 `json:"amount"`
+	Amount        int64  `json:"amount"`
+	PaymentMethod string `json:"payment_method"`
 }
 
 func GetEpayClient() *epay.Client {
-	if operation_setting.PayAddress == "" || operation_setting.EpayId == "" {
+	return GetEpayClientFor(operation_setting.EpayGatewayPrimary)
+}
+
+func GetEpayClientFor(gateway string) *epay.Client {
+	if !operation_setting.EpayConfigured(gateway) {
 		return nil
 	}
-	config := &epay.Config{
-		PartnerID: operation_setting.EpayId,
-		Key:       operation_setting.EpayKey,
+	address, id, key := operation_setting.EpayCredentials(gateway)
+	config := &epay.Config{PartnerID: id, Key: key}
+	if gateway == "" || gateway == operation_setting.EpayGatewayPrimary {
+		if paymentSetting := operation_setting.GetPaymentSetting(); paymentSetting.EpaySignType == operation_setting.EpaySignTypeRSA {
+			config.SignType = epay.SignTypeRSA
+			config.MerchantPrivateKey = paymentSetting.EpayMerchantPrivateKey
+			config.PlatformPublicKey = paymentSetting.EpayPlatformPublicKey
+		}
 	}
-	if paymentSetting := operation_setting.GetPaymentSetting(); paymentSetting.EpaySignType == operation_setting.EpaySignTypeRSA {
-		config.SignType = epay.SignTypeRSA
-		config.MerchantPrivateKey = paymentSetting.EpayMerchantPrivateKey
-		config.PlatformPublicKey = paymentSetting.EpayPlatformPublicKey
-	} else if operation_setting.EpayKey == "" {
-		return nil
-	}
-	withUrl, err := epay.NewClient(config, operation_setting.PayAddress)
+	withUrl, err := epay.NewClient(config, address)
 	if err != nil {
 		return nil
 	}
@@ -310,6 +336,14 @@ func validateCreditedQuota(quota decimal.Decimal) (int, error) {
 	return value, nil
 }
 
+func paymentMethodBonusQuota(quota decimal.Decimal, paymentMethod string) (decimal.Decimal, error) {
+	percent := operation_setting.PayMethodBonusPercent(paymentMethod)
+	if percent <= 0 || math.IsNaN(percent) || math.IsInf(percent, 0) {
+		return quota, nil
+	}
+	return quota.Mul(decimal.NewFromInt(100).Add(decimal.NewFromFloat(percent))).Div(decimal.NewFromInt(100)), nil
+}
+
 // paymentError answers payment endpoints in their {"message": "error",
 // "data": text} shape. When err is or wraps a *common.Message, the response
 // also carries message_key and message_params for the web console.
@@ -335,12 +369,18 @@ func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decima
 	return false
 }
 
-func checkedTopUpQuantity(c *gin.Context, userID int, amount, minimum int64) (topUpQuantity, bool) {
+func checkedTopUpQuantity(c *gin.Context, userID int, amount, minimum int64, paymentMethod string) (topUpQuantity, bool) {
 	if amount < minimum {
 		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum}))
 		return topUpQuantity{}, false
 	}
 	q, err := parseTopUpQuantity(amount)
+	if err == nil {
+		q.unroundedQuota, err = paymentMethodBonusQuota(q.unroundedQuota, paymentMethod)
+	}
+	if err == nil {
+		q.quota, err = validateCreditedQuota(q.unroundedQuota)
+	}
 	if err == nil {
 		err = model.ValidateTopUpQuotaCapacity(userID, q.quota)
 	}
@@ -359,7 +399,11 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp))
+	if !operation_setting.ContainsPayMethod(req.PaymentMethod) {
+		paymentError(c, common.NewMessage("Payment method does not exist"))
+		return
+	}
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp), req.PaymentMethod)
 	if !ok {
 		return
 	}
@@ -369,23 +413,19 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	payMoney := quantity.payMoney(operation_setting.Price, group)
+	gateway := operation_setting.PayMethodGateway(req.PaymentMethod)
+	payMoney := quantity.payMoney(operation_setting.EpayUnitPrice(gateway), group)
 	if payMoney < 0.01 {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
 
-	if !operation_setting.ContainsPayMethod(req.PaymentMethod) {
-		paymentError(c, common.NewMessage("Payment method does not exist"))
-		return
-	}
-
 	callBackAddress := service.GetCallbackAddress()
 	returnUrl, _ := url.Parse(paymentReturnPath("/usage-logs"))
-	notifyUrl, _ := url.Parse(callBackAddress + "/api/user/epay/notify")
+	notifyUrl, _ := url.Parse(callBackAddress + operation_setting.EpayTopUpNotifyPath(gateway))
 	tradeNo := fmt.Sprintf("%s%d", common.GetRandomString(6), time.Now().Unix())
 	tradeNo = fmt.Sprintf("USR%dNO%s", id, tradeNo)
-	client := GetEpayClient()
+	client := GetEpayClientFor(gateway)
 	if client == nil {
 		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
 		return
@@ -458,6 +498,14 @@ func UnlockOrder(tradeNo string) {
 }
 
 func EpayNotify(c *gin.Context) {
+	handleEpayNotify(c, operation_setting.EpayGatewayPrimary)
+}
+
+func EpayNotifyByGateway(c *gin.Context) {
+	handleEpayNotify(c, c.Param("id"))
+}
+
+func handleEpayNotify(c *gin.Context, gateway string) {
 	if !isEpayWebhookEnabled() {
 		logger.LogWarn(c.Request.Context(), common.LogText("Epay webhook rejected reason=webhook_disabled path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 		_, _ = c.Writer.Write([]byte("fail"))
@@ -491,7 +539,7 @@ func EpayNotify(c *gin.Context) {
 		_, _ = c.Writer.Write([]byte("fail"))
 		return
 	}
-	client := GetEpayClient()
+	client := GetEpayClientFor(gateway)
 	if client == nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay client is not initialized path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 		_, err := c.Writer.Write([]byte("fail"))
@@ -565,7 +613,7 @@ func RequestAmount(c *gin.Context) {
 	}
 
 	id := c.GetInt("id")
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp))
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp), req.PaymentMethod)
 	if !ok {
 		return
 	}
@@ -574,7 +622,7 @@ func RequestAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	payMoney := quantity.payMoney(operation_setting.Price, group)
+	payMoney := quantity.payMoney(operation_setting.EpayUnitPrice(operation_setting.PayMethodGateway(req.PaymentMethod)), group)
 	if payMoney < 0.01 {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
