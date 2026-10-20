@@ -380,11 +380,11 @@ func TestTokenTopUpSettlement(t *testing.T) {
 			operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
 			require.NoError(t, model.ManualCompleteTopUp(order.TradeNo, "127.0.0.1"))
 		} else {
-			done, err := model.RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
+			done, err := model.RechargeEpay(order.TradeNo, "alipay", fmt.Sprintf("%.2f", order.Money), operation_setting.EpayGatewayPrimary, "127.0.0.1")
 			require.NoError(t, err)
 			assert.False(t, done)
 		}
-		done, err := model.RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
+		done, err := model.RechargeEpay(order.TradeNo, "alipay", fmt.Sprintf("%.2f", order.Money), operation_setting.EpayGatewayPrimary, "127.0.0.1")
 		require.NoError(t, err)
 		assert.True(t, done)
 		require.NoError(t, db.First(&user, user.Id).Error)

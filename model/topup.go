@@ -56,6 +56,7 @@ const (
 
 var (
 	ErrPaymentMethodMismatch = errors.New("payment method mismatch")
+	ErrEpayCallbackMismatch  = errors.New("epay callback does not match the order")
 	ErrTopUpNotFound         = errors.New("topup not found")
 	ErrTopUpStatusInvalid    = errors.New("topup status invalid")
 	// The quota errors reach the web console, so they carry message keys.
@@ -82,6 +83,18 @@ func applyTopUpBonus(quota decimal.Decimal, paymentMethod string) decimal.Decima
 		return quota
 	}
 	return quota.Mul(decimal.NewFromInt(100).Add(decimal.NewFromFloat(percent))).Div(decimal.NewFromInt(100))
+}
+
+func epayCallbackMatches(orderMoney float64, orderMethod string, paidMoney string, callbackGateway string) bool {
+	if orderMoney <= 0 || math.IsNaN(orderMoney) || math.IsInf(orderMoney, 0) || strings.TrimSpace(callbackGateway) == "" || operation_setting.PayMethodGateway(orderMethod) != callbackGateway {
+		return false
+	}
+	paid, err := decimal.NewFromString(strings.TrimSpace(paidMoney))
+	if err != nil {
+		return false
+	}
+	expected := decimal.NewFromFloat(orderMoney).Round(2)
+	return paid.Round(2).Equal(expected)
 }
 
 // creditedQuota returns the wallet quota a completed order adds. Without a snapshot, Creem orders
@@ -283,7 +296,7 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 // 在同一个事务内完成，因此同一订单的并发/重复回调（包括多实例部署下）最多充值一次。
 // alreadyDone=true 表示订单此前已完成，本次为幂等重复回调。
 // 进程内的 LockOrder 只是优化，正确性由本函数的数据库行锁保证。
-func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (alreadyDone bool, err error) {
+func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, callbackGateway string, callerIp string) (alreadyDone bool, err error) {
 	if tradeNo == "" {
 		return false, errors.New("payment order number not provided")
 	}
@@ -309,16 +322,16 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		if topUp.Status != common.TopUpStatusPending {
 			return ErrTopUpStatusInvalid
 		}
-		if actualPaymentMethod != "" {
-			if topUp.PaymentMethod != "" && topUp.PaymentMethod != actualPaymentMethod {
-				return ErrPaymentMethodMismatch
-			}
-			topUp.PaymentMethod = actualPaymentMethod
+		if !epayCallbackMatches(topUp.Money, topUp.PaymentMethod, paidMoney, callbackGateway) {
+			return ErrEpayCallbackMismatch
 		}
 		var quotaErr error
 		quotaToAdd, quotaErr = topUp.creditedQuota()
 		if quotaErr != nil {
 			return quotaErr
+		}
+		if actualPaymentMethod != "" {
+			topUp.PaymentMethod = actualPaymentMethod
 		}
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
@@ -328,7 +341,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
 	})
 	if err != nil {
-		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
+		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) && !errors.Is(err, ErrEpayCallbackMismatch) {
 			common.SysError(common.LogText("epay topup failed: %s", err.Error()))
 		}
 		return false, err
