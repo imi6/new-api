@@ -32,9 +32,12 @@ type TopUp struct {
 	TradeNo         string   `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	PaymentMethod   string   `json:"payment_method" gorm:"type:varchar(50)"`
 	PaymentProvider string   `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64    `json:"create_time"`
-	CompleteTime    int64    `json:"complete_time"`
-	Status          string   `json:"status"`
+	// Gateway is the Epay site used when the order was created. Empty orders
+	// keep the older lookup by payment method type.
+	Gateway      string `json:"gateway" gorm:"type:varchar(64)"`
+	CreateTime   int64  `json:"create_time"`
+	CompleteTime int64  `json:"complete_time"`
+	Status       string `json:"status"`
 }
 
 const (
@@ -65,28 +68,34 @@ var (
 	ErrWalletQuotaLimitExceeded error = common.NewMessage("Wallet quota limit exceeded")
 )
 
-func creditedTopUpQuota(usd decimal.Decimal, paymentMethod string) (int, error) {
+func creditedTopUpQuota(usd decimal.Decimal, paymentMethod, gateway string) (int, error) {
 	if !(common.QuotaPerUnit > 0) || math.IsInf(common.QuotaPerUnit, 0) {
 		return 0, ErrInvalidTopUpQuota
 	}
 	quota := usd.Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-	percent := operation_setting.PayMethodBonusPercent(paymentMethod)
+	percent := operation_setting.PayMethodBonusPercent(paymentMethod, gateway)
 	if percent > 0 && !math.IsNaN(percent) && !math.IsInf(percent, 0) {
 		quota = quota.Mul(decimal.NewFromInt(100).Add(decimal.NewFromFloat(percent))).Div(decimal.NewFromInt(100))
 	}
 	return common.WalletQuotaFromDecimalStrict(quota)
 }
 
-func applyTopUpBonus(quota decimal.Decimal, paymentMethod string) decimal.Decimal {
-	percent := operation_setting.PayMethodBonusPercent(paymentMethod)
+func applyTopUpBonus(quota decimal.Decimal, paymentMethod, gateway string) decimal.Decimal {
+	percent := operation_setting.PayMethodBonusPercent(paymentMethod, gateway)
 	if percent <= 0 || math.IsNaN(percent) || math.IsInf(percent, 0) {
 		return quota
 	}
 	return quota.Mul(decimal.NewFromInt(100).Add(decimal.NewFromFloat(percent))).Div(decimal.NewFromInt(100))
 }
 
-func epayCallbackMatches(orderMoney float64, orderMethod string, paidMoney string, callbackGateway string) bool {
-	if orderMoney <= 0 || math.IsNaN(orderMoney) || math.IsInf(orderMoney, 0) || strings.TrimSpace(callbackGateway) == "" || operation_setting.PayMethodGateway(orderMethod) != callbackGateway {
+func epayCallbackMatches(orderMoney float64, orderMethod, paidMoney, callbackGateway, orderGateway string) bool {
+	expectedGateway := strings.TrimSpace(orderGateway)
+	if expectedGateway == "" {
+		expectedGateway = operation_setting.PayMethodGateway(orderMethod)
+	} else {
+		expectedGateway = operation_setting.NormalizeEpayGateway(expectedGateway)
+	}
+	if orderMoney <= 0 || math.IsNaN(orderMoney) || math.IsInf(orderMoney, 0) || strings.TrimSpace(callbackGateway) == "" || expectedGateway != callbackGateway {
 		return false
 	}
 	paid, err := decimal.NewFromString(strings.TrimSpace(paidMoney))
@@ -145,7 +154,7 @@ func (topUp *TopUp) creditedQuota() (int, error) {
 	}
 
 	if provider != PaymentProviderCreem {
-		amount = applyTopUpBonus(amount, topUp.PaymentMethod)
+		amount = applyTopUpBonus(amount, topUp.PaymentMethod, topUp.Gateway)
 	}
 	quota, err := common.WalletQuotaFromDecimalStrict(amount)
 	if err != nil || quota <= 0 {
@@ -322,7 +331,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, 
 		if topUp.Status != common.TopUpStatusPending {
 			return ErrTopUpStatusInvalid
 		}
-		if !epayCallbackMatches(topUp.Money, topUp.PaymentMethod, paidMoney, callbackGateway) {
+		if !epayCallbackMatches(topUp.Money, topUp.PaymentMethod, paidMoney, callbackGateway, topUp.Gateway) {
 			return ErrEpayCallbackMismatch
 		}
 		var quotaErr error
