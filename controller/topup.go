@@ -48,17 +48,6 @@ func GetTopUpInfo(c *gin.Context) {
 		}
 		payMethods = visible
 	}
-
-	epPayReady := false
-	for _, method := range payMethods {
-		switch method["type"] {
-		case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
-			continue
-		}
-		epPayReady = true
-		break
-	}
-
 	// 如果启用了 Stripe 支付，添加到支付方法列表
 	if isStripeTopUpEnabled() {
 		// 检查是否已经包含 Stripe
@@ -129,8 +118,26 @@ func GetTopUpInfo(c *gin.Context) {
 		}
 	}
 
+	shown := make([]map[string]string, 0, len(payMethods))
+	for _, method := range payMethods {
+		if operation_setting.PayMethodHidden(method) {
+			continue
+		}
+		shown = append(shown, method)
+	}
+	payMethods = shown
+	epayReady := false
+	for _, method := range payMethods {
+		switch method["type"] {
+		case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
+			continue
+		}
+		epayReady = true
+		break
+	}
+
 	data := gin.H{
-		"enable_online_topup":              epPayReady,
+		"enable_online_topup":              epayReady,
 		"enable_stripe_topup":              isStripeTopUpEnabled(),
 		"enable_creem_topup":               isCreemTopUpEnabled(),
 		"enable_waffo_topup":               enableWaffo,
@@ -409,13 +416,16 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
 		return
 	}
+	if operation_setting.PayMethodHidden(payMethod) {
+		paymentError(c, common.NewMessage("This payment method is hidden"))
+		return
+	}
 	gateway := operation_setting.NormalizeEpayGateway(payMethod["gateway"])
 	epayType := payMethod["type"]
 	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp), epayType, gateway)
 	if !ok {
 		return
 	}
-
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
@@ -625,6 +635,10 @@ func RequestAmount(c *gin.Context) {
 	payMethod, found := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
 	if !found {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
+		return
+	}
+	if operation_setting.PayMethodHidden(payMethod) {
+		paymentError(c, common.NewMessage("This payment method is hidden"))
 		return
 	}
 	gateway := operation_setting.NormalizeEpayGateway(payMethod["gateway"])
