@@ -21,6 +21,7 @@ import (
 type SubscriptionEpayPayRequest struct {
 	PlanId        int    `json:"plan_id"`
 	PaymentMethod string `json:"payment_method"`
+	Gateway       string `json:"gateway"`
 }
 
 func SubscriptionRequestEpay(c *gin.Context) {
@@ -47,7 +48,8 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorT(c, "Plan amount is too low")
 		return
 	}
-	if !operation_setting.ContainsPayMethod(req.PaymentMethod) {
+	payMethod, ok := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
+	if !ok {
 		common.ApiErrorT(c, "Payment method does not exist")
 		return
 	}
@@ -66,7 +68,8 @@ func SubscriptionRequestEpay(c *gin.Context) {
 	}
 
 	callBackAddress := service.GetCallbackAddress()
-	gateway := operation_setting.PayMethodGateway(req.PaymentMethod)
+	gateway := operation_setting.NormalizeEpayGateway(payMethod["gateway"])
+	epayType := payMethod["type"]
 	returnUrl, err := url.Parse(callBackAddress + operation_setting.EpaySubscriptionReturnPath(gateway))
 	if err != nil {
 		common.ApiErrorT(c, "Callback URL configuration error")
@@ -92,8 +95,9 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		PlanId:          plan.Id,
 		Money:           plan.PriceAmount,
 		TradeNo:         tradeNo,
-		PaymentMethod:   req.PaymentMethod,
+		PaymentMethod:   epayType,
 		PaymentProvider: model.PaymentProviderEpay,
+		Gateway:         gateway,
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
@@ -102,7 +106,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		return
 	}
 	uri, params, err := startEpayPurchase(c.Request.Context(), client, &epay.PurchaseArgs{
-		Type:           req.PaymentMethod,
+		Type:           epayType,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("SUB:%s", plan.Title),
 		Money:          strconv.FormatFloat(plan.PriceAmount, 'f', 2, 64),
@@ -111,7 +115,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		ReturnUrl:      returnUrl,
 	}, c.ClientIP(), operation_setting.GetPaymentSetting().EpaySkipCreateResponseVerify)
 	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Epay subscription failed to start payment user_id=%d trade_no=%s payment_method=%s plan_id=%d error=%q", userId, tradeNo, req.PaymentMethod, plan.Id, err.Error()))
+		logger.LogError(c.Request.Context(), common.LogText("Epay subscription failed to start payment user_id=%d trade_no=%s payment_method=%s gateway=%s plan_id=%d error=%q", userId, tradeNo, epayType, gateway, plan.Id, err.Error()))
 		if !errors.Is(err, errEpayCreateOutcomeUncertain) {
 			_ = model.ExpireSubscriptionOrder(tradeNo, model.PaymentProviderEpay)
 		}

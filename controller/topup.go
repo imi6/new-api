@@ -45,7 +45,7 @@ func GetTopUpInfo(c *gin.Context) {
 			case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
 				visible = append(visible, method)
 			default:
-				if operation_setting.EpayConfigured(operation_setting.PayMethodGateway(method["type"])) {
+				if operation_setting.EpayConfigured(operation_setting.NormalizeEpayGateway(method["gateway"])) {
 					visible = append(visible, method)
 				}
 			}
@@ -164,11 +164,13 @@ func GetTopUpInfo(c *gin.Context) {
 type EpayRequest struct {
 	Amount        int64  `json:"amount"`
 	PaymentMethod string `json:"payment_method"`
+	Gateway       string `json:"gateway"`
 }
 
 type AmountRequest struct {
 	Amount        int64  `json:"amount"`
 	PaymentMethod string `json:"payment_method"`
+	Gateway       string `json:"gateway"`
 }
 
 func GetEpayClient() *epay.Client {
@@ -500,7 +502,7 @@ func (q topUpQuantity) wholeUnits() int64 {
 }
 
 // Build the pending order from the same quantity used to quote the payment.
-func (q topUpQuantity) pendingOrder(userID int, tradeNo, provider, method string, money float64) *model.TopUp {
+func (q topUpQuantity) pendingOrder(userID int, tradeNo, provider, method string, money float64, gateway ...string) *model.TopUp {
 	order := &model.TopUp{
 		UserId:          userID,
 		TradeNo:         tradeNo,
@@ -511,6 +513,9 @@ func (q topUpQuantity) pendingOrder(userID int, tradeNo, provider, method string
 		CreditQuota:     &q.quota,
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
+	}
+	if len(gateway) > 0 {
+		order.Gateway = gateway[0]
 	}
 	if order.Amount == 0 {
 		order.FractionalUnits = new(q.units.InexactFloat64())
@@ -577,8 +582,8 @@ func validateCreditedQuota(quota decimal.Decimal) (int, error) {
 	return value, nil
 }
 
-func paymentMethodBonusQuota(quota decimal.Decimal, paymentMethod string) (decimal.Decimal, error) {
-	percent := operation_setting.PayMethodBonusPercent(paymentMethod)
+func paymentMethodBonusQuota(quota decimal.Decimal, paymentMethod, gateway string) (decimal.Decimal, error) {
+	percent := operation_setting.PayMethodBonusPercent(paymentMethod, gateway)
 	if percent <= 0 || math.IsNaN(percent) || math.IsInf(percent, 0) {
 		return quota, nil
 	}
@@ -610,14 +615,14 @@ func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decima
 	return false
 }
 
-func checkedTopUpQuantity(c *gin.Context, userID int, amount, minimum int64, paymentMethod string) (topUpQuantity, bool) {
+func checkedTopUpQuantity(c *gin.Context, userID int, amount, minimum int64, paymentMethod, gateway string) (topUpQuantity, bool) {
 	if amount < minimum {
 		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum}))
 		return topUpQuantity{}, false
 	}
 	q, err := parseTopUpQuantity(amount)
 	if err == nil {
-		q.unroundedQuota, err = paymentMethodBonusQuota(q.unroundedQuota, paymentMethod)
+		q.unroundedQuota, err = paymentMethodBonusQuota(q.unroundedQuota, paymentMethod, gateway)
 	}
 	if err == nil {
 		q.quota, err = validateCreditedQuota(q.unroundedQuota)
@@ -648,11 +653,14 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	if !operation_setting.ContainsPayMethod(req.PaymentMethod) {
+	payMethod, ok := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
+	if !ok {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
 		return
 	}
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp), req.PaymentMethod)
+	gateway := operation_setting.NormalizeEpayGateway(payMethod["gateway"])
+	epayType := payMethod["type"]
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp), epayType, gateway)
 	if !ok {
 		return
 	}
@@ -662,7 +670,6 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	gateway := operation_setting.PayMethodGateway(req.PaymentMethod)
 	payMoney := quantity.payMoney(operation_setting.EpayUnitPrice(gateway), group)
 	if payMoney < 0.01 {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
@@ -679,7 +686,7 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
 		return
 	}
-	topUp := quantity.pendingOrder(id, tradeNo, model.PaymentProviderEpay, req.PaymentMethod, payMoney)
+	topUp := quantity.pendingOrder(id, tradeNo, model.PaymentProviderEpay, epayType, payMoney, gateway)
 	err = topUp.Insert()
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
@@ -687,7 +694,7 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 	uri, params, err := startEpayPurchase(c.Request.Context(), client, &epay.PurchaseArgs{
-		Type:           req.PaymentMethod,
+		Type:           epayType,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("TUC%d", req.Amount),
 		Money:          strconv.FormatFloat(payMoney, 'f', 2, 64),
@@ -868,7 +875,13 @@ func RequestAmount(c *gin.Context) {
 	}
 
 	id := c.GetInt("id")
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp), req.PaymentMethod)
+	payMethod, found := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
+	if !found {
+		paymentError(c, common.NewMessage("Payment method does not exist"))
+		return
+	}
+	gateway := operation_setting.NormalizeEpayGateway(payMethod["gateway"])
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp), payMethod["type"], gateway)
 	if !ok {
 		return
 	}
@@ -877,7 +890,7 @@ func RequestAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	payMoney := quantity.payMoney(operation_setting.EpayUnitPrice(operation_setting.PayMethodGateway(req.PaymentMethod)), group)
+	payMoney := quantity.payMoney(operation_setting.EpayUnitPrice(gateway), group)
 	if payMoney < 0.01 {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return

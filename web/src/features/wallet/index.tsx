@@ -46,7 +46,9 @@ import {
   getDefaultPaymentType,
   getMinTopupAmount,
   getPaymentMinimum,
+  getLowestTopupAmount,
   dispatchSelectedPayment,
+  paymentMethodGateway,
 } from './lib'
 import type {
   UserWalletData,
@@ -148,38 +150,63 @@ export function Wallet(props: WalletProps) {
   useEffect(() => {
     if (topupInfo && !topupAmountInitializedRef.current) {
       topupAmountInitializedRef.current = true
-      const minTopup = getMinTopupAmount(topupInfo)
+      const minTopup = getLowestTopupAmount(topupInfo)
       setTopupAmount(minTopup)
 
       // Calculate initial payment amount with default payment type
-      const defaultPaymentType = getDefaultPaymentType(topupInfo)
-      calculatePaymentAmount(minTopup, defaultPaymentType)
+      const method = topupInfo.pay_methods?.find(
+        (candidate) => minTopup >= getPaymentMinimum(topupInfo, candidate)
+      )
+      const defaultPaymentType = method?.type || getDefaultPaymentType(topupInfo)
+      calculatePaymentAmount(
+        minTopup,
+        defaultPaymentType,
+        false,
+        method ? paymentMethodGateway(method) : 'epay'
+      )
     }
   }, [topupInfo, calculatePaymentAmount])
 
   // Get current payment type (selected or default)
-  function getCurrentPaymentType(amount: number) {
+  function getCurrentPaymentSelection(amount: number) {
     if (
       selectedPaymentMethod &&
       amount >= getPaymentMinimum(topupInfo, selectedPaymentMethod)
     ) {
-      return selectedPaymentMethod.type
+      return selectedPaymentMethod
     }
-    return getDefaultPaymentType(topupInfo, amount)
+    const method = topupInfo?.pay_methods?.find(
+      (candidate) => amount >= getPaymentMinimum(topupInfo, candidate)
+    )
+    if (method) return method
+    const type = getDefaultPaymentType(topupInfo, amount)
+    return type ? { type, gateway: 'epay' } : undefined
   }
 
   // Handle preset selection
   const handleSelectPreset = (preset: PresetAmount) => {
     setTopupAmount(preset.value)
     setSelectedPreset(preset.value)
-    calculatePaymentAmount(preset.value, getCurrentPaymentType(preset.value))
+    const method = getCurrentPaymentSelection(preset.value)
+    calculatePaymentAmount(
+      preset.value,
+      method?.type,
+      false,
+      method ? paymentMethodGateway(method) : 'epay'
+    )
   }
 
   // Handle topup amount change
   const handleTopupAmountChange = (amount: number) => {
     setTopupAmount(amount)
     setSelectedPreset(null)
-    calculatePaymentAmount(amount, getCurrentPaymentType(amount))
+    const method = getCurrentPaymentSelection(amount)
+    calculatePaymentAmount(
+      amount,
+      method?.type,
+      false,
+      method ? paymentMethodGateway(method) : 'epay'
+    )
   }
 
   // Handle payment method selection
@@ -190,11 +217,20 @@ export function Wallet(props: WalletProps) {
     if (topupAmount < getPaymentMinimum(topupInfo, method)) return
     setSelectedPaymentMethod(method)
     setSelectedWaffoMethodIndex(waffoIndex)
-    setPaymentLoading(waffoIndex === null ? method.type : `waffo-${waffoIndex}`)
+    setPaymentLoading(
+      waffoIndex === null
+        ? `${method.type}:${paymentMethodGateway(method)}:${method.name}`
+        : `waffo-${waffoIndex}`
+    )
 
     try {
       // Calculate payment amount and show confirmation dialog
-      const quote = await calculatePaymentAmount(topupAmount, method.type, true)
+      const quote = await calculatePaymentAmount(
+        topupAmount,
+        method.type,
+        true,
+        paymentMethodGateway(method)
+      )
       if (quote > 0) setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
