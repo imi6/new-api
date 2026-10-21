@@ -88,6 +88,13 @@ func applyTopUpBonus(quota decimal.Decimal, paymentMethod, gateway string) decim
 	return quota.Mul(decimal.NewFromInt(100).Add(decimal.NewFromFloat(percent))).Div(decimal.NewFromInt(100))
 }
 
+func paidQuotaForUSD(usd decimal.Decimal) (int, error) {
+	if !usd.IsPositive() || !(common.QuotaPerUnit > 0) || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+		return 0, ErrInvalidTopUpQuota
+	}
+	return common.WalletQuotaFromDecimalStrict(usd.Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
+}
+
 func epayCallbackMatches(orderMoney float64, orderMethod, paidMoney, callbackGateway, orderGateway string) bool {
 	expectedGateway := strings.TrimSpace(orderGateway)
 	if expectedGateway == "" {
@@ -206,15 +213,22 @@ func ValidateTopUpQuotaCapacity(userId int, creditedQuota int) error {
 // creditTopUpQuota atomically enforces the wallet ceiling while adding quota.
 // Keeping the predicate and increment in one UPDATE prevents two
 // concurrent callbacks from both passing a separate read/check.
-func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, updates map[string]any) error {
+func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, paidQuota int, updates map[string]any) error {
 	maxCurrentQuota, err := topUpQuotaMaxCurrent(creditedQuota)
 	if err != nil {
 		return err
 	}
+	if paidQuota < 0 || paidQuota > creditedQuota {
+		return ErrInvalidTopUpQuota
+	}
 
-	updateFields := make(map[string]any, len(updates)+1)
+	updateFields := make(map[string]any, len(updates)+2)
 	maps.Copy(updateFields, updates)
 	updateFields["quota"] = gorm.Expr("quota + ?", creditedQuota)
+	unpaidQuota := creditedQuota - paidQuota
+	if unpaidQuota > 0 {
+		updateFields["unpaid_quota_balance"] = gorm.Expr("unpaid_quota_balance + ?", unpaidQuota)
+	}
 
 	result := tx.Model(&User{}).
 		Where("id = ? AND quota <= ?", userId, maxCurrentQuota).
@@ -342,12 +356,16 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, 
 		if actualPaymentMethod != "" {
 			topUp.PaymentMethod = actualPaymentMethod
 		}
+		paidQuota, paidErr := paidQuotaForUSD(decimal.NewFromInt(topUp.Amount))
+		if paidErr != nil {
+			return paidErr
+		}
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
 		if err := tx.Save(topUp).Error; err != nil {
 			return err
 		}
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, paidQuota, nil)
 	})
 	if err != nil {
 		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) && !errors.Is(err, ErrEpayCallbackMismatch) {
@@ -410,7 +428,11 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 		if err != nil {
 			return err
 		}
-		return creditTopUpQuota(tx, topUp.UserId, quota, map[string]any{
+		paidQuota, err := paidQuotaForUSD(decimal.NewFromFloat(topUp.Money))
+		if err != nil {
+			return err
+		}
+		return creditTopUpQuota(tx, topUp.UserId, quota, paidQuota, map[string]any{
 			"stripe_customer": customerId,
 		})
 	})
@@ -626,9 +648,28 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 		// 与各支付渠道回调共用同一额度换算，避免补单与回调入账不一致
 		var quotaErr error
+		var quotaErr error
 		quotaToAdd, quotaErr = topUp.creditedQuota()
 		if quotaErr != nil {
 			return quotaErr
+		}
+		var paidQuota int
+		var paidErr error
+		isLegacyStripe := topUp.PaymentProvider == "" && strings.HasPrefix(topUp.TradeNo, "ref_") && topUp.PaymentMethod == PaymentMethodStripe
+		isLegacyCreem := topUp.PaymentProvider == "" && strings.HasPrefix(topUp.TradeNo, "ref_") && topUp.PaymentMethod == PaymentMethodCreem
+		switch {
+		case topUp.PaymentProvider == PaymentProviderCreem || isLegacyCreem:
+			paidQuota = quotaToAdd
+		case topUp.PaymentProvider == PaymentProviderStripe || isLegacyStripe:
+			paidQuota, paidErr = paidQuotaForUSD(decimal.NewFromFloat(topUp.Money))
+		default:
+			paidQuota, paidErr = paidQuotaForUSD(decimal.NewFromInt(topUp.Amount))
+		}
+		if paidErr != nil || quotaToAdd <= 0 {
+			if paidErr != nil {
+				return paidErr
+			}
+			return ErrInvalidTopUpQuota
 		}
 
 		// 标记完成
@@ -639,7 +680,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		}
 
 		// 增加用户额度（立即写库，保持一致性）
-		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, paidQuota, nil); err != nil {
 			return err
 		}
 
@@ -715,7 +756,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			}
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quota, updateFields)
+		return creditTopUpQuota(tx, topUp.UserId, quota, quota, updateFields)
 	})
 
 	if err != nil {
@@ -764,6 +805,10 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 		if err != nil {
 			return err
 		}
+		paidQuota, paidErr := paidQuotaForUSD(decimal.NewFromInt(topUp.Amount))
+		if paidErr != nil {
+			return paidErr
+		}
 
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
@@ -771,7 +816,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return err
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, paidQuota, nil)
 	})
 
 	if err != nil {
@@ -822,6 +867,10 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 		if err != nil {
 			return err
 		}
+		paidQuota, paidErr := paidQuotaForUSD(decimal.NewFromInt(topUp.Amount))
+		if paidErr != nil {
+			return paidErr
+		}
 
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
@@ -829,7 +878,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return err
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, paidQuota, nil)
 	})
 
 	if err != nil {
