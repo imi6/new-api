@@ -127,7 +127,7 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.
 		}
 	}
 	if billable || quota > 0 {
-		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, quota)
+		model.RecordUserUsedQuotaAndRequestCount(info.UserId, quota, info.BillingSource != BillingSourceSubscription)
 		model.UpdateChannelUsedQuota(info.ChannelId, quota)
 	}
 	return quota, admin
