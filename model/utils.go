@@ -20,12 +20,15 @@ const (
 	BatchUpdateTypeUsedQuota
 	BatchUpdateTypeChannelUsedQuota
 	BatchUpdateTypeRequestCount
+	BatchUpdateTypeWalletUsedQuota
 	BatchUpdateTypeCount
 )
 
 // Aggregate all counters for one database row, including usage and requests.
 type batchRow struct{ kind, id int }
-type batchDelta struct{ quota, used, requests int }
+type batchDelta struct {
+	quota, used, walletUsed, requests int
+}
 
 var (
 	batchUpdateMu     sync.Mutex
@@ -86,6 +89,9 @@ func addNewRecord(kind, id, value int) {
 	case BatchUpdateTypeUsedQuota:
 		row.kind = BatchUpdateTypeUserQuota
 		delta = batchDelta{used: value}
+	case BatchUpdateTypeWalletUsedQuota:
+		row.kind = BatchUpdateTypeUserQuota
+		delta = batchDelta{walletUsed: value}
 	case BatchUpdateTypeRequestCount:
 		row.kind = BatchUpdateTypeUserQuota
 		delta = batchDelta{requests: value}
@@ -100,6 +106,7 @@ func mergeBatchDelta(row batchRow, delta batchDelta) {
 	v := batchUpdateStores[row]
 	v.quota = sumBatchDelta(row.kind, row.id, v.quota, delta.quota)
 	v.used = sumBatchDelta(BatchUpdateTypeUsedQuota, row.id, v.used, delta.used)
+	v.walletUsed = sumBatchDelta(BatchUpdateTypeWalletUsedQuota, row.id, v.walletUsed, delta.walletUsed)
 	v.requests = sumBatchDelta(BatchUpdateTypeRequestCount, row.id, v.requests, delta.requests)
 	batchUpdateStores[row] = v
 }
@@ -180,7 +187,7 @@ func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 			case BatchUpdateTypeChannelUsedQuota:
 				err = updateChannelUsedQuota(tx, row.id, delta.quota)
 			case BatchUpdateTypeUserQuota:
-				err = updateUserQuotaUsedQuotaAndRequestCount(tx, row.id, delta.quota, delta.used, delta.requests)
+				err = updateUserQuotaUsedQuotaAndRequestCount(tx, row.id, delta.quota, delta.used, delta.walletUsed, delta.requests)
 			}
 			if err != nil {
 				return err
