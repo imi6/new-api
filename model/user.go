@@ -1491,36 +1491,32 @@ func recordUserUsedQuota(id int, quota int, requestDelta int, walletFunded bool)
 	if quota == 0 && requestDelta == 0 {
 		return
 	}
+	walletDelta := 0
+	if walletFunded {
+		walletDelta = quota
+	}
 	if common.BatchUpdateEnabled {
 		if quota != 0 {
 			addNewRecord(BatchUpdateTypeUsedQuota, id, quota)
 		}
+		if walletDelta != 0 {
+			addNewRecord(BatchUpdateTypeWalletUsedQuota, id, walletDelta)
+		}
 		if requestDelta != 0 {
 			addNewRecord(BatchUpdateTypeRequestCount, id, requestDelta)
 		}
-		if walletFunded && quota != 0 {
-			if err := applyAttributedPaidConsumption(DB, id, quota); err != nil {
-				common.SysLog(common.LogText("failed to update paid quota consumption: %s", err.Error()))
-			}
-		}
 		return
 	}
-	if err := applyAttributedUsage(DB, id, quota, 0, requestDelta, walletFunded); err != nil {
+	if err := applyAttributedUsage(DB, id, quota, walletDelta, 0, requestDelta); err != nil {
 		common.SysLog(common.LogText("failed to update user used quota: %s", err.Error()))
 	}
 }
 
-func updateUserQuotaUsedQuotaAndRequestCount(db *gorm.DB, id, quota, usedQuota, requestCount int) error {
-	if quota == 0 && usedQuota == 0 && requestCount == 0 {
+func updateUserQuotaUsedQuotaAndRequestCount(db *gorm.DB, id, quota, usedQuota, walletUsedQuota, requestCount int) error {
+	if quota == 0 && usedQuota == 0 && walletUsedQuota == 0 && requestCount == 0 {
 		return nil
 	}
-	return db.Model(&User{}).Where("id = ?", id).Updates(
-		map[string]any{
-			"quota":         gorm.Expr("quota + ?", quota),
-			"used_quota":    gorm.Expr("used_quota + ?", usedQuota),
-			"request_count": gorm.Expr("request_count + ?", requestCount),
-		},
-	).Error
+	return applyAttributedUsage(db, id, usedQuota, walletUsedQuota, quota, requestCount)
 }
 
 // GetUsernameById gets username from Redis first, falls back to DB if needed
