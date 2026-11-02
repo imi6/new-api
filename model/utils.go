@@ -21,13 +21,14 @@ const (
 	BatchUpdateTypeChannelUsedQuota
 	BatchUpdateTypeRequestCount
 	BatchUpdateTypeWalletUsedQuota
+	BatchUpdateTypeRebateQuota
 	BatchUpdateTypeCount
 )
 
 // Aggregate all counters for one database row, including usage and requests.
 type batchRow struct{ kind, id int }
 type batchDelta struct {
-	quota, used, walletUsed, requests int
+	quota, used, walletUsed, rebateQuota, requests int
 }
 
 var (
@@ -92,10 +93,24 @@ func addNewRecord(kind, id, value int) {
 	case BatchUpdateTypeWalletUsedQuota:
 		row.kind = BatchUpdateTypeUserQuota
 		delta = batchDelta{walletUsed: value}
+	case BatchUpdateTypeRebateQuota:
+		row.kind = BatchUpdateTypeUserQuota
+		delta = batchDelta{rebateQuota: value}
 	case BatchUpdateTypeRequestCount:
 		row.kind = BatchUpdateTypeUserQuota
 		delta = batchDelta{requests: value}
 	}
+	batchUpdateMu.Lock()
+	mergeBatchDelta(row, delta)
+	batchUpdateMu.Unlock()
+}
+
+func addUserUsageRecord(id, used, walletUsed, rebateQuota, requests int) {
+	delta := batchDelta{used: used, walletUsed: walletUsed, rebateQuota: rebateQuota, requests: requests}
+	if delta.used == 0 && delta.walletUsed == 0 && delta.rebateQuota == 0 && delta.requests == 0 {
+		return
+	}
+	row := batchRow{BatchUpdateTypeUserQuota, id}
 	batchUpdateMu.Lock()
 	mergeBatchDelta(row, delta)
 	batchUpdateMu.Unlock()
@@ -107,6 +122,7 @@ func mergeBatchDelta(row batchRow, delta batchDelta) {
 	v.quota = sumBatchDelta(row.kind, row.id, v.quota, delta.quota)
 	v.used = sumBatchDelta(BatchUpdateTypeUsedQuota, row.id, v.used, delta.used)
 	v.walletUsed = sumBatchDelta(BatchUpdateTypeWalletUsedQuota, row.id, v.walletUsed, delta.walletUsed)
+	v.rebateQuota = sumBatchDelta(BatchUpdateTypeRebateQuota, row.id, v.rebateQuota, delta.rebateQuota)
 	v.requests = sumBatchDelta(BatchUpdateTypeRequestCount, row.id, v.requests, delta.requests)
 	batchUpdateStores[row] = v
 }
@@ -187,7 +203,7 @@ func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 			case BatchUpdateTypeChannelUsedQuota:
 				err = updateChannelUsedQuota(tx, row.id, delta.quota)
 			case BatchUpdateTypeUserQuota:
-				err = updateUserQuotaUsedQuotaAndRequestCount(tx, row.id, delta.quota, delta.used, delta.walletUsed, delta.requests)
+				err = updateUserQuotaUsedQuotaAndRequestCount(tx, row.id, delta.quota, delta.used, delta.walletUsed, delta.rebateQuota, delta.requests)
 			}
 			if err != nil {
 				return err
