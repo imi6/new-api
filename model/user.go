@@ -1526,27 +1526,27 @@ func UpdateUserLastLoginAt(id int) {
 }
 
 func UpdateUserUsedQuotaAndRequestCount(id int, quota int) {
-	recordUserUsedQuota(id, quota, 1, true)
+	recordUserUsedQuota(id, quota, 1, true, true)
 }
 
 // RecordUserUsedQuotaAndRequestCount updates usage statistics.
 // walletFunded usage consumes gift quota before it counts as paid consumption.
-func RecordUserUsedQuotaAndRequestCount(id int, quota int, walletFunded bool) {
-	recordUserUsedQuota(id, quota, 1, walletFunded)
+func RecordUserUsedQuotaAndRequestCount(id int, quota int, walletFunded bool, rebateEligible bool) {
+	recordUserUsedQuota(id, quota, 1, walletFunded, rebateEligible)
 }
 
 // UpdateUserUsedQuota adjusts accumulated usage without changing request count.
 func UpdateUserUsedQuota(id int, quota int) {
-	recordUserUsedQuota(id, quota, 0, true)
+	recordUserUsedQuota(id, quota, 0, true, true)
 }
 
 // RecordUserUsedQuota adjusts accumulated usage without changing request count.
 // Subscription usage passes walletFunded false so it does not consume gift quota.
-func RecordUserUsedQuota(id int, quota int, walletFunded bool) {
-	recordUserUsedQuota(id, quota, 0, walletFunded)
+func RecordUserUsedQuota(id int, quota int, walletFunded bool, rebateEligible bool) {
+	recordUserUsedQuota(id, quota, 0, walletFunded, rebateEligible)
 }
 
-func recordUserUsedQuota(id int, quota int, requestDelta int, walletFunded bool) {
+func recordUserUsedQuota(id int, quota int, requestDelta int, walletFunded bool, rebateEligible bool) {
 	if quota == 0 && requestDelta == 0 {
 		return
 	}
@@ -1554,28 +1554,24 @@ func recordUserUsedQuota(id int, quota int, requestDelta int, walletFunded bool)
 	if walletFunded {
 		walletDelta = quota
 	}
+	rebateDelta := 0
+	if rebateEligible {
+		rebateDelta = walletDelta
+	}
 	if common.BatchUpdateEnabled {
-		if quota != 0 {
-			addNewRecord(BatchUpdateTypeUsedQuota, id, quota)
-		}
-		if walletDelta != 0 {
-			addNewRecord(BatchUpdateTypeWalletUsedQuota, id, walletDelta)
-		}
-		if requestDelta != 0 {
-			addNewRecord(BatchUpdateTypeRequestCount, id, requestDelta)
-		}
+		addUserUsageRecord(id, quota, walletDelta, rebateDelta, requestDelta)
 		return
 	}
-	if err := applyAttributedUsage(DB, id, quota, walletDelta, 0, requestDelta); err != nil {
+	if err := applyAttributedUsage(DB, id, quota, walletDelta, rebateDelta, 0, requestDelta); err != nil {
 		common.SysLog(common.LogText("failed to update user used quota: %s", err.Error()))
 	}
 }
 
-func updateUserQuotaUsedQuotaAndRequestCount(db *gorm.DB, id, quota, usedQuota, walletUsedQuota, requestCount int) error {
-	if quota == 0 && usedQuota == 0 && walletUsedQuota == 0 && requestCount == 0 {
+func updateUserQuotaUsedQuotaAndRequestCount(db *gorm.DB, id, quota, usedQuota, walletUsedQuota, rebateQuota, requestCount int) error {
+	if quota == 0 && usedQuota == 0 && walletUsedQuota == 0 && rebateQuota == 0 && requestCount == 0 {
 		return nil
 	}
-	return applyAttributedUsage(db, id, usedQuota, walletUsedQuota, quota, requestCount)
+	return applyAttributedUsage(db, id, usedQuota, walletUsedQuota, rebateQuota, quota, requestCount)
 }
 
 // GetUsernameById gets username from Redis first, falls back to DB if needed
