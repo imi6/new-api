@@ -31,6 +31,7 @@ import type {
   UserFormData,
   ManageUserAction,
   ManageUserQuotaPayload,
+  ManageUserAffQuotaPayload,
   ApiResponse,
 } from './types'
 
@@ -168,6 +169,16 @@ export async function manageUser(
  */
 export async function adjustUserQuota(
   payload: ManageUserQuotaPayload
+): Promise<ApiResponse<Partial<User>>> {
+  const res = await api.post('/api/user/manage', payload)
+  return res.data
+}
+
+/**
+ * Adjust a user's referral program quota (aff_quota)
+ */
+export async function adjustUserAffQuota(
+  payload: ManageUserAffQuotaPayload
 ): Promise<ApiResponse<Partial<User>>> {
   const res = await api.post('/api/user/manage', payload)
   return res.data
