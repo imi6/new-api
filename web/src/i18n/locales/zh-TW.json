@@ -218,6 +218,7 @@
     "A selected model no longer exists. Reload the model list.": "所選模型已不存在，請重新載入模型清單。",
     "A special VAT invoice requires the registered address, registered phone, bank name, and bank account": "增值稅專用發票必須填寫註冊地址、註冊電話、開戶銀行和銀行帳號",
     "A symbol": "包含符號",
+    "A tax payment of ¥{{amount}} for invoice application {{id}} arrived after the application no longer needed it, so {{quota}} was returned to your balance": "開票申請 {{id}} 的稅款 ¥{{amount}} 到帳時申請已無需支付，已退回 {{quota}} 到您的餘額",
     "A token can select at most {{max}} Auto groups": "每個令牌最多可選擇 {{max}} 個 Auto 分組",
     "A token that never expires stays valid until you revoke it. Set an expiration date when possible.": "永不過期的令牌在撤銷前一直有效，建議設定過期時間。",
     "A valid site exchange rate is required.": "請先設定有效的網站貨幣匯率。",
