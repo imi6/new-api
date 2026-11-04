@@ -217,6 +217,7 @@
     "A selected model no longer exists. Reload the model list.": "所选模型已不存在，请重新加载模型列表。",
     "A special VAT invoice requires the registered address, registered phone, bank name, and bank account": "增值税专用发票必须填写注册地址、注册电话、开户银行和银行账号",
     "A symbol": "包含符号",
+    "A tax payment of ¥{{amount}} for invoice application {{id}} arrived after the application no longer needed it, so {{quota}} was returned to your balance": "开票申请 {{id}} 的税款 ¥{{amount}} 到账时申请已无需支付，已退回 {{quota}} 到您的余额",
     "A token can select at most {{max}} Auto groups": "每个令牌最多可选择 {{max}} 个 Auto 分组",
     "A token that never expires stays valid until you revoke it. Set an expiration date when possible.": "永不过期的令牌在撤销前一直有效，建议设置过期时间。",
     "A valid site exchange rate is required.": "请先设置有效的站点货币汇率。",

@@ -217,6 +217,7 @@
     "A selected model no longer exists. Reload the model list.": "Выбранная модель больше не существует. Обновите список моделей.",
     "A special VAT invoice requires the registered address, registered phone, bank name, and bank account": "Для специального счёта-фактуры НДС нужны юридический адрес, телефон, банк и номер счёта",
     "A symbol": "Спецсимвол",
+    "A tax payment of ¥{{amount}} for invoice application {{id}} arrived after the application no longer needed it, so {{quota}} was returned to your balance": "Оплата налога ¥{{amount}} по заявке на счёт {{id}} поступила, когда она уже не требовалась, поэтому {{quota}} возвращено на ваш баланс",
     "A token can select at most {{max}} Auto groups": "Токен может выбрать не более {{max}} групп Auto",
     "A token that never expires stays valid until you revoke it. Set an expiration date when possible.": "Бессрочный токен действует, пока вы его не отзовёте. По возможности задайте срок действия.",
     "A valid site exchange rate is required.": "Укажите действительный курс валюты сайта.",

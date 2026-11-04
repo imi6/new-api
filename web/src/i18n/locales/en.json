@@ -217,6 +217,7 @@
     "A selected model no longer exists. Reload the model list.": "A selected model no longer exists. Reload the model list.",
     "A special VAT invoice requires the registered address, registered phone, bank name, and bank account": "A special VAT invoice requires the registered address, registered phone, bank name, and bank account",
     "A symbol": "A symbol",
+    "A tax payment of ¥{{amount}} for invoice application {{id}} arrived after the application no longer needed it, so {{quota}} was returned to your balance": "A tax payment of ¥{{amount}} for invoice application {{id}} arrived after the application no longer needed it, so {{quota}} was returned to your balance",
     "A token can select at most {{max}} Auto groups": "A token can select at most {{max}} Auto groups",
     "A token that never expires stays valid until you revoke it. Set an expiration date when possible.": "A token that never expires stays valid until you revoke it. Set an expiration date when possible.",
     "A valid site exchange rate is required.": "A valid site exchange rate is required.",
