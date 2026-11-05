@@ -16,6 +16,9 @@ type MonitorSetting struct {
 	ChannelRecoveryMinutes float64 `json:"channel_recovery_minutes"`
 	ChannelTestMode        string  `json:"channel_test_mode"`
 	ChannelTestConcurrency int     `json:"channel_test_concurrency"`
+	// SkipRecentlyUsedChannels lets a scheduled run skip an enabled channel
+	// that served a successful user request within one test interval.
+	SkipRecentlyUsedChannels bool `json:"skip_recently_used_channels"`
 }
 
 const (
@@ -35,6 +38,7 @@ var monitorSetting = MonitorSetting{
 	AutoTestChannelMinutes: DefaultChannelTestMinutes,
 	ChannelTestMode:        ChannelTestModeScheduledAll,
 	ChannelTestConcurrency: DefaultChannelTestConcurrency,
+	SkipRecentlyUsedChannels: true,
 }
 
 func init() {

@@ -121,6 +121,7 @@ const createChannelHealthSchema = (
             t('Channel test concurrency must be between 1 and 32')
           ),
         channel_test_mode: z.enum(channelTestModes),
+        skip_recently_used_channels: z.boolean(),
       }),
     })
     .superRefine((values, ctx) => {
@@ -180,6 +181,8 @@ const buildFormDefaults = (
     channel_test_mode: normalizeChannelTestMode(
       defaults['monitor_setting.channel_test_mode']
     ),
+    skip_recently_used_channels:
+      defaults['monitor_setting.skip_recently_used_channels'] ?? true,
   },
 })
 
@@ -207,6 +210,8 @@ const normalizeDefaults = (
   'monitor_setting.channel_test_mode': normalizeChannelTestMode(
     defaults['monitor_setting.channel_test_mode']
   ),
+  'monitor_setting.skip_recently_used_channels':
+    defaults['monitor_setting.skip_recently_used_channels'] ?? true,
 })
 
 const normalizeFormValues = (
@@ -231,6 +236,8 @@ const normalizeFormValues = (
   'monitor_setting.channel_test_concurrency':
     values.monitor_setting.channel_test_concurrency,
   'monitor_setting.channel_test_mode': values.monitor_setting.channel_test_mode,
+  'monitor_setting.skip_recently_used_channels':
+    values.monitor_setting.skip_recently_used_channels,
 })
 
 export function ChannelHealthSection({
@@ -541,6 +548,31 @@ export function ChannelHealthSection({
                         </FormDescription>
                         <FormMessage />
                       </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name='monitor_setting.skip_recently_used_channels'
+                    render={({ field }) => (
+                      <SettingsSwitchItem className='lg:col-span-2'>
+                        <SettingsSwitchContent>
+                          <FormLabel>
+                            {t('Skip channels that just served users')}
+                          </FormLabel>
+                          <FormDescription>
+                            {t(
+                              'A scheduled check skips an enabled channel that served a successful user request within one test interval, which saves the cost of the check. Disabled channels and manual tests are always checked.'
+                            )}
+                          </FormDescription>
+                        </SettingsSwitchContent>
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                      </SettingsSwitchItem>
                     )}
                   />
                 </SettingsControlChildren>
