@@ -260,6 +260,11 @@ type RelayInfo struct {
 	// PerformanceBusinessRejection records upstream moderation or refusal.
 	// Both settlement and health classification use the same observation.
 	PerformanceBusinessRejection bool
+	// PerformanceInputTokens and PerformanceCacheReadTokens are copied from
+	// settlement for the cache hit rate of the channel status page. Billing
+	// never reads them.
+	PerformanceInputTokens     int64
+	PerformanceCacheReadTokens int64
 
 	// convOptions caches the converter settings snapshot (see ConvOptions).
 	convOptions *convmeta.Options
