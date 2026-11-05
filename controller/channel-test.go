@@ -285,6 +285,7 @@ func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int,
 	}
 	cache.WriteContext(c)
 	c.Set("id", testUserID)
+	service.MarkChannelTestContext(c)
 
 	//c.Request.Header.Set("Authorization", "Bearer "+channel.Key)
 	c.Request.Header.Set("Content-Type", "application/json")
@@ -1121,6 +1122,9 @@ type channelRecoveryFailure struct {
 	StatusCode  int    `json:"status_code,omitempty"`
 	ElapsedMS   int64  `json:"elapsed_ms"`
 	ThresholdMS int64  `json:"threshold_ms,omitempty"`
+	// Skipped counts enabled channels a scheduled run left out because a
+	// user request had just succeeded on them.
+	Skipped int `json:"skipped,omitempty"`
 }
 
 func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, testUserID int, allowDisable bool, disableThreshold int64) channelTestSummary {
@@ -1181,6 +1185,11 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 			}
 			summary.RecoveryFailures = []channelRecoveryFailure{failure}
 		}
+	}
+
+	if channel.Status == common.ChannelStatusEnabled {
+		success := !result.unsupported && result.localErr == nil && apiErr == nil && !slow
+		model.RecordGroupHealthProbe(channel.GetGroups(), success, milliseconds, common.GetTimestamp())
 	}
 
 	if result.unsupported || !allowDisable || channel.Status != common.ChannelStatusEnabled || !channel.GetAutoBan() {
@@ -1332,6 +1341,7 @@ func runChannelTestTask(ctx context.Context, payload channelTestTaskPayload, rep
 	if err != nil {
 		return channelTestSummary{}, err
 	}
+	scheduled := payload.Mode == ""
 	settings := operation_setting.GetMonitorSetting()
 	// Scheduled runs use the current scope even if it changed while queued.
 	// Manual bulk tests explicitly request all channels and have no flags.
@@ -1339,8 +1349,29 @@ func runChannelTestTask(ctx context.Context, payload channelTestTaskPayload, rep
 		payload.Mode = settings.ChannelTestMode
 	}
 	selected := selectChannelsForAutomaticTest(channels, payload)
+	skipped := 0
+	if scheduled && settings.SkipRecentlyUsedChannels {
+		minutes := settings.AutoTestChannelMinutes
+		if minutes <= 0 {
+			minutes = 10
+		}
+		since := time.Now().Add(-time.Duration(minutes * float64(time.Minute))).Unix()
+		kept := selected[:0]
+		for _, channel := range selected {
+			if channel.Status == common.ChannelStatusEnabled && service.ChannelRecentlySucceeded(channel.Id, since) {
+				skipped++
+				continue
+			}
+			kept = append(kept, channel)
+		}
+		selected = kept
+	}
 	allowDisable := payload.Mode != operation_setting.ChannelTestModePassiveRecovery
 	summary := performChannelTests(ctx, selected, testUserID, allowDisable, settings.ChannelTestConcurrency, report)
+	summary.Skipped = skipped
+	if err := model.DeleteGroupHealthProbesBefore(common.GetTimestamp() - model.GroupHealthProbeRetentionSeconds); err != nil {
+		common.SysError(common.LogText("failed to clean up group health probes: %s", err.Error()))
+	}
 	if payload.Notify && (ctx == nil || ctx.Err() == nil) {
 		service.NotifyChannelWatchers(dto.NotifyTypeChannelTest, func(lang string) (string, string) {
 			return i18n.Translate(lang, i18n.MsgChannelTestCompletedSubject), i18n.Translate(lang, i18n.MsgChannelTestCompletedContent)
