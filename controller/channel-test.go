@@ -1187,7 +1187,7 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 		}
 	}
 
-	if channel.Status == common.ChannelStatusEnabled {
+	if channel.Status == common.ChannelStatusEnabled && (result.localErr == nil || apiErr != nil) {
 		success := !result.unsupported && result.localErr == nil && apiErr == nil && !slow
 		model.RecordGroupHealthProbe(channel.GetGroups(), success, milliseconds, common.GetTimestamp())
 	}
