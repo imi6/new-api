@@ -265,6 +265,7 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.GET("/request_policy", controller.GetRequestPolicy)
 			optionRoute.GET("/intelligence_check/models", controller.GetIntelligenceCheckModels)
 			optionRoute.POST("/intelligence_check/run", controller.RunIntelligenceChecksNow)
+			optionRoute.POST("/intelligence_check/clear", controller.ClearIntelligenceChecks)
 			registerDashboardWrite(optionRoute, http.MethodPatch, "/request_policy", "/request_policy", controller.UpdateRequestPolicy)
 			optionRoute.PUT("/", controller.UpdateOption)
 			optionRoute.PUT("/passkey/domains", controller.UpdatePasskeyDomains)
