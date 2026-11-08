@@ -58,6 +58,7 @@ export const ChannelCard = memo(function ChannelCard(props: ChannelCardProps) {
     const cell = cells.get(id)
     return cell ? renderCellContent(cell) : null
   }
+  const upstreamRatesCell = cells.get('upstream_rate')
   const controls = (
     <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-xs'>
       <div data-column-id='priority' className='flex items-center gap-2'>
@@ -182,6 +183,12 @@ export const ChannelCard = memo(function ChannelCard(props: ChannelCardProps) {
           </div>
         </div>
         {controls}
+        {upstreamRatesCell?.column.getIsVisible() && (
+          <div className='text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t pt-1.5 text-xs'>
+            <span className='shrink-0'>{t('Upstream rates')}</span>
+            {render('upstream_rate')}
+          </div>
+        )}
         <div className='-mb-1 flex min-w-0 items-center justify-between gap-1 border-t pt-1.5'>
           <div
             className='text-muted-foreground flex min-w-0 items-center gap-1.5'
