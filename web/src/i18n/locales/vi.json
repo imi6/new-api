@@ -4572,6 +4572,8 @@
     "New priority: {{priority}}": "Mức ưu tiên mới: {{priority}}",
     "New priority: {{priority}} · {{count}} channels affected": "Độ ưu tiên mới: {{priority}} · ảnh hưởng {{count}} kênh",
     "New records include the fields below. Existing fields are kept unless explicitly selected.": "Bản ghi mới bao gồm các trường bên dưới. Trường hiện có được giữ nguyên trừ khi được chọn rõ ràng.",
+    "New tokens are encrypted on the server. Leave blank to keep the saved token.": "Token mới được mã hóa trên máy chủ. Để trống để giữ token đã lưu.",
+    "New tokens are stored as plain text in the database. Leave blank to keep the saved token.": "Token mới được lưu dưới dạng văn bản thuần trong cơ sở dữ liệu. Để trống để giữ token đã lưu.",
     "New User Quota": "Hạn mức người dùng mới",
     "New user registration has been disabled by administrator": "Quản trị viên đã tắt đăng ký người dùng mới",
     "New user sign-up bonus {{quota}}": "Thưởng đăng ký người dùng mới {{quota}}",

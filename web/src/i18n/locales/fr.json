@@ -4572,6 +4572,8 @@
     "New priority: {{priority}}": "Nouvelle priorité : {{priority}}",
     "New priority: {{priority}} · {{count}} channels affected": "Nouvelle priorité : {{priority}} · {{count}} canaux concernés",
     "New records include the fields below. Existing fields are kept unless explicitly selected.": "Les nouveaux enregistrements incluent les champs ci-dessous. Les champs existants sont conservés sauf sélection explicite.",
+    "New tokens are encrypted on the server. Leave blank to keep the saved token.": "Les nouveaux jetons sont chiffrés sur le serveur. Laissez vide pour conserver le jeton enregistré.",
+    "New tokens are stored as plain text in the database. Leave blank to keep the saved token.": "Les nouveaux jetons sont stockés en clair dans la base de données. Laissez vide pour conserver le jeton enregistré.",
     "New User Quota": "Quota nouvel utilisateur",
     "New user registration has been disabled by administrator": "L’inscription de nouveaux utilisateurs a été désactivée par l’administrateur",
     "New user sign-up bonus {{quota}}": "Bonus d'inscription {{quota}}",
