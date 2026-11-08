@@ -4584,6 +4584,8 @@
     "New priority: {{priority}}": "Новый приоритет: {{priority}}",
     "New priority: {{priority}} · {{count}} channels affected": "Новый приоритет: {{priority}} · затронуто каналов: {{count}}",
     "New records include the fields below. Existing fields are kept unless explicitly selected.": "Новые записи включают перечисленные поля. Существующие поля сохраняются, если не выбраны явно.",
+    "New tokens are encrypted on the server. Leave blank to keep the saved token.": "Новые токены шифруются на сервере. Оставьте поле пустым, чтобы сохранить текущий токен.",
+    "New tokens are stored as plain text in the database. Leave blank to keep the saved token.": "Новые токены хранятся в базе данных в открытом виде. Оставьте поле пустым, чтобы сохранить текущий токен.",
     "New User Quota": "Новая квота пользователя",
     "New user registration has been disabled by administrator": "Администратор отключил регистрацию новых пользователей",
     "New user sign-up bonus {{quota}}": "Бонус за регистрацию {{quota}}",

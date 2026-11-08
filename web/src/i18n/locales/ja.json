@@ -4584,6 +4584,8 @@
     "New priority: {{priority}}": "新しい優先度：{{priority}}",
     "New priority: {{priority}} · {{count}} channels affected": "新しい優先度：{{priority}} · {{count}} チャンネルに影響",
     "New records include the fields below. Existing fields are kept unless explicitly selected.": "新規レコードには以下の項目が含まれます。既存の項目は明示的に選択しない限り保持されます。",
+    "New tokens are encrypted on the server. Leave blank to keep the saved token.": "新しく保存するトークンはサーバー側で暗号化されます。空欄の場合は保存済みのトークンを保持します。",
+    "New tokens are stored as plain text in the database. Leave blank to keep the saved token.": "新しく保存するトークンはデータベースに平文で保存されます。空欄の場合は保存済みのトークンを保持します。",
     "New User Quota": "新しいユーザー割り当て",
     "New user registration has been disabled by administrator": "管理者により新規ユーザー登録が無効化されています",
     "New user sign-up bonus {{quota}}": "新規登録ボーナス {{quota}}",

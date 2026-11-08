@@ -4584,6 +4584,8 @@
     "New priority: {{priority}}": "新优先级：{{priority}}",
     "New priority: {{priority}} · {{count}} channels affected": "新优先级：{{priority}} · 影响 {{count}} 个渠道",
     "New records include the fields below. Existing fields are kept unless explicitly selected.": "新增记录将包含下列字段；已有记录仅覆盖明确勾选的字段。",
+    "New tokens are encrypted on the server. Leave blank to keep the saved token.": "新保存的令牌会在服务端加密。留空则保留已保存的令牌。",
+    "New tokens are stored as plain text in the database. Leave blank to keep the saved token.": "新保存的令牌将以明文存入数据库。留空则保留已保存的令牌。",
     "New User Quota": "新用户配额",
     "New user registration has been disabled by administrator": "管理员关闭了新用户注册",
     "New user sign-up bonus {{quota}}": "新用户注册赠送 {{quota}}",
