@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
 
@@ -109,6 +110,11 @@ func persistUserQuotaDelta(id int, delta int) error {
 		addNewRecord(BatchUpdateTypeUserQuota, id, delta)
 		return nil
 	}
+	if delta > 0 && system_setting.TelegramBotEnabled() {
+		return DB.Transaction(func(tx *gorm.DB) error {
+			return applyUserQuotaDelta(tx, id, delta)
+		})
+	}
 	return applyUserQuotaDelta(DB, id, delta)
 }
 
@@ -119,6 +125,9 @@ func applyUserQuotaDelta(tx *gorm.DB, id, delta int) error {
 	}
 	if result.RowsAffected != 1 {
 		return gorm.ErrRecordNotFound
+	}
+	if delta > 0 {
+		return ResetTelegramLowBalanceAfterCreditTx(tx, id)
 	}
 	return nil
 }
