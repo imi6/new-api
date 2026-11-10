@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
 
@@ -128,6 +129,21 @@ func cacheApplyTokenQuotaDelta(id int, key string, delta int64) (cacheQuotaResul
 	return quotaResultFromLua(result, err)
 }
 
+// persistUserQuotaDelta 把已在缓存侧预扣成功的增量落库；批量模式下入队，
+// 直写模式下要求行存在（用户已删除时报错，交由调用方补偿缓存）。
+func persistUserQuotaDelta(id int, delta int) error {
+	if common.BatchUpdateEnabled {
+		addNewRecord(BatchUpdateTypeUserQuota, id, delta)
+		return nil
+	}
+	if delta > 0 && system_setting.TelegramBotEnabled() {
+		return DB.Transaction(func(tx *gorm.DB) error {
+			return applyUserQuotaDelta(tx, id, delta)
+		})
+	}
+	return applyUserQuotaDelta(DB, id, delta)
+}
+
 func applyUserQuotaDelta(tx *gorm.DB, id, delta int) error {
 	result := tx.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", delta))
 	if result.Error != nil {
@@ -135,6 +151,9 @@ func applyUserQuotaDelta(tx *gorm.DB, id, delta int) error {
 	}
 	if result.RowsAffected != 1 {
 		return gorm.ErrRecordNotFound
+	}
+	if delta > 0 {
+		return ResetTelegramLowBalanceAfterCreditTx(tx, id)
 	}
 	return nil
 }
@@ -212,7 +231,9 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 		return false, nil
 	}
 	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
+		if err := persistUserQuotaDelta(id, -quota); err != nil {
+			return false, err
+		}
 		return true, nil
 	}
 
