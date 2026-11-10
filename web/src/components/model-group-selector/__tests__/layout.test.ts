@@ -33,33 +33,39 @@ describe('model group selector layout', () => {
     )
   })
 
-  test('keeps group options at a fixed height and aligned to the top', () => {
+  test('keeps group options at least 2rem tall and aligned to the top', () => {
     const groupScrollClasses =
       modelGroupSelectorLayoutClasses.groupScroll.split(' ')
 
-    expect(groupScrollClasses.includes('auto-rows-[2rem]')).toBeTruthy()
+    expect(groupScrollClasses.includes('auto-rows-[minmax(2rem,auto)]')).toBeTruthy()
     expect(groupScrollClasses.includes('content-start')).toBeTruthy()
   })
 
-  test('centers the selected group inside its own scroll container', () => {
-    const scrollCalls: ScrollToOptions[] = []
-    const selectedOption = {
-      offsetHeight: 32,
-      offsetTop: 160,
-      scrollIntoView() {},
-    }
-    const scrollContainer = {
-      clientHeight: 200,
-      scrollTop: 0,
-      scrollTo(options: ScrollToOptions) {
-        scrollCalls.push(options)
-      },
-    }
+  test.each([
+    { height: 32, top: 76 },
+    { height: 80, top: 100 },
+  ])(
+    'centers a selected group of height $height inside its own scroll container',
+    ({ height, top }) => {
+      const scrollCalls: ScrollToOptions[] = []
+      const selectedOption = {
+        offsetHeight: height,
+        offsetTop: 160,
+        scrollIntoView() {},
+      }
+      const scrollContainer = {
+        clientHeight: 200,
+        scrollTop: 0,
+        scrollTo(options: ScrollToOptions) {
+          scrollCalls.push(options)
+        },
+      }
 
-    scrollSelectedOptionIntoView(selectedOption, scrollContainer)
+      scrollSelectedOptionIntoView(selectedOption, scrollContainer)
 
-    expect(scrollCalls).toEqual([{ top: 76, behavior: 'auto' }])
-  })
+      expect(scrollCalls).toEqual([{ top, behavior: 'auto' }])
+    }
+  )
 
   test('falls back to scrollIntoView when no group container is provided', () => {
     const scrollCalls: ScrollIntoViewOptions[] = []
