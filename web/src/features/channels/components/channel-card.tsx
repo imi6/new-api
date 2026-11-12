@@ -27,12 +27,17 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+<<<<<<< HEAD
 import { CHANNEL_TYPE_TASK_PLUGIN } from '../constants'
 import {
   isChannelEnabled,
   isTagAggregateRow,
   parseChannelSettings,
 } from '../lib'
+=======
+import { CHANNEL_STATUS } from '../constants'
+import { isTagAggregateRow, parseGroupsList } from '../lib'
+>>>>>>> 9c7f9ac03 (feat(channels): 分组倍率改为单独一列展示)
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { ChannelTypeLogo, TaskPluginChannelBadge } from './channel-type-badge'
@@ -41,8 +46,163 @@ import { useChannels } from './channels-provider'
 type ChannelCardProps = {
   row: Row<Channel>
   isSelected: boolean
+<<<<<<< HEAD
   isExpanded: boolean
   reorderEnabled: boolean
+=======
+  reorderEnabled?: boolean
+}) {
+  const { t } = useTranslation()
+  const { sensitiveVisible } = useChannels()
+  const isTagRow = isTagAggregateRow(row.original)
+  const cells = row.getAllCells()
+
+  const renderCell = (id: string) => {
+    const cell = cells.find((c) => c.column.id === id)
+    if (!cell || !cell.column.columnDef.cell) {
+      return null
+    }
+    return flexRender(cell.column.columnDef.cell, cell.getContext())
+  }
+
+  const groups = parseGroupsList(row.original.group ?? '')
+
+  const reorderCell = reorderEnabled ? renderCell('reorder') : null
+  const selectCell = renderCell('select')
+  const typeCell = renderCell('type')
+  const nameCell = renderCell('name')
+  const statusCell = renderCell('status')
+  const actionsCell = renderCell('actions')
+  const priorityCell = renderCell('priority')
+  const groupRatioCell = cells
+    .find((cell) => cell.column.id === 'group_ratio')
+    ?.column.getIsVisible()
+    ? renderCell('group_ratio')
+    : null
+  const upstreamRateCell = cells
+    .find((cell) => cell.column.id === 'upstream_rate')
+    ?.column.getIsVisible()
+    ? renderCell('upstream_rate')
+    : null
+  const weightCell = renderCell('weight')
+  const balanceCell = renderCell('balance')
+  const responseCell = renderCell('response_time')
+  const testCell = renderCell('test_time')
+
+  const labelClass = 'text-muted-foreground text-[11px] font-medium select-none'
+
+  // In card view the enable/disable state is already conveyed by the inline
+  // power toggle, so the plain "Enabled"/"Disabled" badge is redundant. Keep
+  // only the informative states (e.g. auto-disabled, unknown) and tag rows.
+  const showStatusBadge =
+    isTagRow ||
+    (row.original.status !== CHANNEL_STATUS.ENABLED &&
+      row.original.status !== CHANNEL_STATUS.MANUAL_DISABLED)
+
+  return (
+    <ChannelRowActionsLayoutContext.Provider value='card'>
+      <div
+        data-state={isSelected ? 'selected' : undefined}
+        className='flex min-w-0 flex-col gap-3'
+      >
+        {/* Row 1: selection + type, with status badge + actions menu */}
+        <div className='flex items-center justify-between gap-2'>
+          <div className='flex min-w-0 flex-1 items-center gap-2'>
+            {reorderCell}
+            {!isTagRow && selectCell && (
+              <span className='shrink-0'>{selectCell}</span>
+            )}
+            <div className='min-w-0 overflow-hidden'>{typeCell}</div>
+          </div>
+          <div className='flex shrink-0 items-center gap-1.5'>
+            {showStatusBadge && statusCell}
+            {actionsCell}
+          </div>
+        </div>
+
+        {/* Both rows share their columns: identity/balance on the left,
+          priority/response and weight/last tested on the right. */}
+        <StatusBadgeTypeContext.Provider value='text'>
+          <div className='grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-3'>
+            <div className='min-w-0 overflow-hidden text-sm'>
+              {!isTagRow && (
+                <div className={labelClass}>
+                  #{sensitiveVisible ? row.original.id : SENSITIVE_MASK}
+                </div>
+              )}
+              {nameCell}
+            </div>
+            <div
+              data-column-id='priority'
+              className='flex min-w-0 flex-col gap-1'
+            >
+              <span className={labelClass}>{t('Priority')}</span>
+              {priorityCell}
+            </div>
+            <div className='flex min-w-0 flex-col gap-1'>
+              <span className={labelClass}>{t('Weight')}</span>
+              {weightCell}
+            </div>
+            <dl className='col-span-3 grid grid-cols-subgrid gap-y-1'>
+              <div className='row-span-2 grid min-w-0 grid-rows-subgrid'>
+                <dt className={labelClass}>{t('Used / Remaining')}</dt>
+                <dd className='min-w-0 text-sm tabular-nums [&_[data-slot=status-badge]]:!ml-0 [&>div]:ml-0 [&>div]:flex-wrap [&>div]:gap-x-3'>
+                  {balanceCell ?? (
+                    <span className='text-muted-foreground'>-</span>
+                  )}
+                </dd>
+              </div>
+              <div className='row-span-2 grid min-w-0 grid-rows-subgrid'>
+                <dt className={labelClass}>{t('Response')}</dt>
+                <dd className='min-w-0 text-sm tabular-nums [&_[data-slot=status-badge]]:!ml-0'>
+                  {responseCell ?? (
+                    <span className='text-muted-foreground'>-</span>
+                  )}
+                </dd>
+              </div>
+              <div className='row-span-2 grid min-w-0 grid-rows-subgrid'>
+                <dt className={labelClass}>{t('Last Tested')}</dt>
+                <dd className='min-w-0 text-sm [&_[data-slot=status-badge]]:!ml-0'>
+                  {testCell ?? <span className='text-muted-foreground'>-</span>}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </StatusBadgeTypeContext.Provider>
+
+        {groupRatioCell && (
+          <div className='flex flex-wrap items-center gap-2'>
+            <span className={labelClass}>{t('Group Ratio')}</span>
+            {groupRatioCell}
+          </div>
+        )}
+        {upstreamRateCell && (
+          <div className='flex flex-wrap items-center gap-2'>
+            <span className={labelClass}>{t('Upstream rates')}</span>
+            {upstreamRateCell}
+          </div>
+        )}
+        {/* Groups retain their compact, full-width footer. */}
+        <div className='min-w-0'>
+          {groups.length > 0 ? (
+            <div className='-ml-1.5 flex min-w-0 flex-wrap gap-1'>
+              {groups.map((g) => (
+                <GroupBadge
+                  key={g}
+                  group={g}
+                  label={sensitiveVisible ? undefined : SENSITIVE_MASK}
+                  size='sm'
+                />
+              ))}
+            </div>
+          ) : (
+            <span className='text-muted-foreground text-sm'>-</span>
+          )}
+        </div>
+      </div>
+    </ChannelRowActionsLayoutContext.Provider>
+  )
+>>>>>>> 9c7f9ac03 (feat(channels): 分组倍率改为单独一列展示)
 }
 
 // Selection and expansion are captured by the grid. Both can change while
