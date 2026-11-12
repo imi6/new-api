@@ -1221,7 +1221,7 @@ func applyChannelHealthCheck(channel *model.Channel, result testResult, millisec
 		case slow:
 			failure.Reason = "slow"
 			failure.ThresholdMS = disableThreshold
-		case !service.ShouldEnableChannel(nil, channel.Status):
+		case !service.ShouldEnableChannel(nil, channel.Status) || channel.GetOtherInfo()["status_reason"] == service.UpstreamRateGuardReason:
 			failure.Reason = "disabled"
 		case !service.EnableChannel(channel.Id, usingKey, channel.Name):
 			failure.Reason = "unchanged"
@@ -1449,6 +1449,10 @@ func selectChannelsForAutomaticTest(channels []*model.Channel, payload channelTe
 				continue
 			}
 		default:
+			continue
+		}
+		// 倍率守护停用的渠道由上游倍率决定何时恢复，测试成功不能让它重新亏本接单。
+		if channel.Status == common.ChannelStatusAutoDisabled && channel.GetOtherInfo()["status_reason"] == service.UpstreamRateGuardReason {
 			continue
 		}
 		selected = append(selected, channel)
