@@ -67,6 +67,7 @@ import {
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
 } from '../constants'
+import { useGroupRatios } from '../hooks/use-group-ratios'
 import {
   useChannelBalanceQueryable,
   useChannelModelFetchable,
@@ -774,6 +775,7 @@ export function useChannelsColumns(
 ): ColumnDef<Channel>[] {
   const { t, i18n } = useTranslation()
   const { sensitiveVisible } = useChannels()
+  const groupRatios = useGroupRatios()
   const enableSelection = options.enableSelection ?? true
   const card = options.card ?? false
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -1219,6 +1221,7 @@ export function useChannelsColumns(
                   group={g}
                   className={card ? 'bg-current/10 text-xs' : undefined}
                   label={sensitiveVisible ? undefined : SENSITIVE_MASK}
+                  ratio={sensitiveVisible ? groupRatios[g] : undefined}
                   size='sm'
                 />
               ))}
@@ -1233,7 +1236,7 @@ export function useChannelsColumns(
           const groupArray = parseGroupsList(group)
           return groupArray.some((g) => value.includes(g))
         },
-        size: 150,
+        size: 200,
         enableSorting: false,
       },
 
@@ -1389,6 +1392,10 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
+<<<<<<< HEAD
     [card, enableSelection, t, locale, sensitiveVisible]
+=======
+    [enableSelection, t, locale, sensitiveVisible, groupRatios]
+>>>>>>> 5aa451edf (feat(channels): 渠道分组旁显示分组倍率)
   )
 }
