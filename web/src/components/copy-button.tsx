@@ -40,6 +40,8 @@ interface CopyButtonProps {
   notify?: boolean
   tooltip?: string
   successTooltip?: string
+  /** 是否显示复制成功或失败提示，默认关闭。 */
+  notify?: boolean
   'aria-label'?: string
 }
 
@@ -54,6 +56,7 @@ export function CopyButton({
   notify = false,
   tooltip,
   successTooltip,
+  notify = false,
   'aria-label': ariaLabel,
 }: CopyButtonProps) {
   const { t } = useTranslation()
