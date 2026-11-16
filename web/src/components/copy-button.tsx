@@ -38,6 +38,8 @@ interface CopyButtonProps {
   size?: 'default' | 'sm' | 'lg' | 'icon'
   tooltip?: string
   successTooltip?: string
+  /** 是否显示复制成功或失败提示，默认关闭。 */
+  notify?: boolean
   'aria-label'?: string
 }
 
@@ -50,10 +52,11 @@ export function CopyButton({
   size = 'icon',
   tooltip,
   successTooltip,
+  notify = false,
   'aria-label': ariaLabel,
 }: CopyButtonProps) {
   const { t } = useTranslation()
-  const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
+  const { copiedText, copyToClipboard } = useCopyToClipboard({ notify })
   const isCopied = copiedText === value
   const resolvedTooltip = tooltip ?? t('Copy to clipboard')
   const resolvedSuccessTooltip = successTooltip ?? t('Copied!')
