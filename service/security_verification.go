@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -40,7 +41,8 @@ const (
 	VerificationScopeAccountDelete       = "account.delete"
 	VerificationScopeSubsiteAction       = "subsite.action"
 
-	VerificationScopeSubsiteApplicationFee = "subsite.application_fee"
+	VerificationScopeSubsiteApplicationFee    = "subsite.application_fee"
+	VerificationScopeSubsiteApplicationReview = "subsite.application_review"
 
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
@@ -183,7 +185,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	}
 	var normalized any
 	switch operation.Scope {
-	case VerificationScopeSubsiteAction, VerificationScopeSubsiteApplicationFee:
+	case VerificationScopeSubsiteAction, VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview:
 		var context SubsiteActionContext
 		if len(fields) != 3 || common.Unmarshal(operation.Context, &context) != nil || context.SiteID < 0 ||
 			context.Action == "" || len(context.Action) > 64 || !validSubsiteActionDigest(context.Digest) {
@@ -191,6 +193,13 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		}
 		if operation.Scope == VerificationScopeSubsiteApplicationFee && (context.SiteID != 0 || context.Action != "application_fee") {
 			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if operation.Scope == VerificationScopeSubsiteApplicationReview {
+			applicationID, hasPrefix := strings.CutPrefix(context.Action, "application_review/")
+			id, err := strconv.Atoi(applicationID)
+			if context.SiteID != 0 || !hasPrefix || err != nil || id <= 0 || strconv.Itoa(id) != applicationID {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
 		}
 		normalized = context
 	case VerificationScopeChannelKeyRead:
@@ -350,7 +359,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 	}
 	switch scope {
 	case VerificationScopeChannelKeyRead, VerificationScopePasskeyDelete, VerificationScopeLogin, VerificationScopeSubsiteAction:
-	case VerificationScopeSubsiteApplicationFee:
+	case VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview:
 		if len(methods) == 0 && state.HasPassword {
 			methods = append(methods, VerificationMethodPassword)
 		}
@@ -409,8 +418,11 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeSubsiteApplicationFee) && state.Role != common.RoleRootUser {
-		return nil, ErrVerificationForbidden
+	if state.Role != common.RoleRootUser {
+		switch scope {
+		case VerificationScopeChannelKeyRead, VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview:
+			return nil, ErrVerificationForbidden
+		}
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
 		return nil, ErrVerificationForbidden
@@ -427,7 +439,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
-				VerificationScopeSubsiteApplicationFee,
+				VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
