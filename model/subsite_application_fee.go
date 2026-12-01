@@ -1,0 +1,191 @@
+package model
+
+import (
+	"context"
+	"errors"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+)
+
+const SubsiteApplicationFeeOptionKey = "SubsiteApplicationFee"
+
+type SubsiteApplicationFeeSettings struct {
+	Enabled            bool   `json:"enabled"`
+	MinimumPaidQuota   int    `json:"minimum_paid_quota"`
+	FeeQuota           int    `json:"fee_quota"`
+	ApplicationEnabled *bool  `json:"application_enabled"`
+	Version            *int64 `json:"version"`
+}
+
+type SubsiteApplicationFeeOffer struct {
+	SubsiteApplicationFeeSettings
+	VerifiedPaidQuota int  `json:"verified_paid_quota"`
+	ChargeQuota       int  `json:"charge_quota"`
+	CanApply          bool `json:"can_apply"`
+}
+
+type SubsiteOpeningFee struct {
+	ApplicationID     int    `json:"application_id" gorm:"primaryKey;autoIncrement:false"`
+	UserID            int    `json:"-" gorm:"not null;index"`
+	MinimumPaidQuota  int    `json:"minimum_paid_quota" gorm:"type:bigint;not null"`
+	VerifiedPaidQuota int    `json:"verified_paid_quota" gorm:"type:bigint;not null"`
+	ChargedQuota      int    `json:"charged_quota" gorm:"type:bigint;not null"`
+	UnpaidQuota       int    `json:"-" gorm:"type:bigint;not null"`
+	Status            string `json:"status" gorm:"size:16;not null"`
+	RefundedAt        int64  `json:"refunded_at,omitempty"`
+}
+
+func GetSubsiteApplicationFeeSettings(ctx context.Context) (SubsiteApplicationFeeSettings, error) {
+	settings, _, err := readSubsiteApplicationFeeSettings(DB.WithContext(ctx))
+	return settings, err
+}
+
+func readSubsiteApplicationFeeSettings(tx *gorm.DB) (SubsiteApplicationFeeSettings, *Option, error) {
+	var settings SubsiteApplicationFeeSettings
+	var option Option
+	err := tx.Where(&Option{Key: SubsiteApplicationFeeOptionKey}).First(&option).Error
+	if err == nil {
+		err = common.UnmarshalJsonStr(option.Value, &settings)
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return settings, nil, err
+	}
+	if settings.ApplicationEnabled == nil {
+		settings.ApplicationEnabled = new(true)
+	}
+	if settings.Version == nil {
+		settings.Version = new(int64)
+	}
+	if option.Key == "" {
+		return settings, nil, nil
+	}
+	return settings, &option, err
+}
+
+func SaveSubsiteApplicationFeeSettings(ctx context.Context, actor int, settings SubsiteApplicationFeeSettings) error {
+	if actor <= 0 || settings.MinimumPaidQuota < 0 || settings.MinimumPaidQuota > common.MaxWalletQuota ||
+		settings.FeeQuota < 0 || settings.FeeQuota > common.MaxWalletQuota ||
+		(settings.Enabled && settings.MinimumPaidQuota == 0 && settings.FeeQuota == 0) {
+		return ErrSubsiteInvalid
+	}
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, option, err := readSubsiteApplicationFeeSettings(lockForUpdate(tx))
+		if err != nil {
+			return err
+		}
+		if settings.Version != nil && *settings.Version != *current.Version {
+			return ErrSubsiteConflict
+		}
+		if settings.ApplicationEnabled == nil {
+			settings.ApplicationEnabled = current.ApplicationEnabled
+		}
+		if *settings.ApplicationEnabled && settings.Enabled && settings.FeeQuota > 0 && !SubsitePlatformFundingAvailable() {
+			return ErrSubsiteInvalid
+		}
+		settings.Version = new(*current.Version + 1)
+		value, err := common.Marshal(settings)
+		if err != nil {
+			return err
+		}
+		if option == nil {
+			if err := tx.Create(&Option{Key: SubsiteApplicationFeeOptionKey, Value: string(value)}).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Model(option).Update("value", string(value)).Error; err != nil {
+			return err
+		}
+		return tx.Create(&SubsiteAudit{ActorID: actor, Action: "application_fee_settings"}).Error
+	})
+}
+
+func GetSubsiteApplicationFeeOffer(ctx context.Context, userID int) (SubsiteApplicationFeeOffer, error) {
+	return subsiteApplicationFeeOffer(DB.WithContext(ctx), userID)
+}
+
+func subsiteApplicationFeeOffer(tx *gorm.DB, userID int) (SubsiteApplicationFeeOffer, error) {
+	settings, _, err := readSubsiteApplicationFeeSettings(tx)
+	offer := SubsiteApplicationFeeOffer{SubsiteApplicationFeeSettings: settings}
+	if err != nil || !*settings.ApplicationEnabled {
+		return offer, err
+	}
+	if !settings.Enabled {
+		offer.CanApply = true
+		return offer, nil
+	}
+	if settings.MinimumPaidQuota > 0 {
+		var paid int64
+		if err := tx.Model(&TopUp{}).Where("user_id = ? AND site_id = ? AND status = ? AND verified_paid_quota > ?", userID, 0, common.TopUpStatusSuccess, 0).
+			Select("COALESCE(SUM(verified_paid_quota), 0)").Scan(&paid).Error; err != nil {
+			return offer, err
+		}
+		offer.VerifiedPaidQuota = int(min(paid, common.MaxWalletQuota))
+		if offer.VerifiedPaidQuota >= settings.MinimumPaidQuota {
+			offer.CanApply = true
+			return offer, nil
+		}
+	}
+	offer.ChargeQuota = settings.FeeQuota
+	offer.CanApply = offer.ChargeQuota > 0 && SubsitePlatformFundingAvailable()
+	return offer, nil
+}
+
+func loadSubsiteOpeningFee(tx *gorm.DB, application *SubsiteApplication) error {
+	var fee SubsiteOpeningFee
+	err := tx.Where("application_id = ?", application.ID).First(&fee).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err == nil {
+		application.Fee = &fee
+	}
+	return err
+}
+
+func chargeSubsiteOpeningFeeTx(tx *gorm.DB, application *SubsiteApplication, offer SubsiteApplicationFeeOffer) error {
+	fee := &SubsiteOpeningFee{ApplicationID: application.ID, UserID: application.UserID, MinimumPaidQuota: offer.MinimumPaidQuota,
+		VerifiedPaidQuota: offer.VerifiedPaidQuota, ChargedQuota: offer.ChargeQuota, Status: "waived"}
+	if offer.ChargeQuota > 0 {
+		var user User
+		if err := lockForUpdate(tx).Select("id", "quota", "unpaid_quota_balance").First(&user, application.UserID).Error; err != nil {
+			return err
+		}
+		if user.Quota < offer.ChargeQuota || user.UnpaidQuotaBalance < 0 {
+			return ErrSubsiteInsufficientQuota
+		}
+		fee.UnpaidQuota = min(offer.ChargeQuota, user.UnpaidQuotaBalance)
+		fee.Status = "held"
+		if err := tx.Model(&user).Updates(map[string]any{"quota": gorm.Expr("quota - ?", fee.ChargedQuota),
+			"unpaid_quota_balance": gorm.Expr("unpaid_quota_balance - ?", fee.UnpaidQuota)}).Error; err != nil {
+			return err
+		}
+	}
+	if err := tx.Create(fee).Error; err != nil {
+		return err
+	}
+	application.Fee = fee
+	return nil
+}
+
+func settleSubsiteOpeningFeeTx(tx *gorm.DB, application *SubsiteApplication, approved bool) (int, error) {
+	var fee SubsiteOpeningFee
+	err := lockForUpdate(tx).Where("application_id = ?", application.ID).First(&fee).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	application.Fee = &fee
+	if fee.Status != "held" {
+		return 0, nil
+	}
+	if approved {
+		fee.Status = "paid"
+		return 0, tx.Model(&fee).Update("status", fee.Status).Error
+	}
+	if err := creditTopUpQuota(tx, fee.UserID, fee.ChargedQuota, fee.ChargedQuota-fee.UnpaidQuota, nil); err != nil {
+		return 0, err
+	}
+	fee.Status, fee.RefundedAt = "refunded", common.GetTimestamp()
+	return fee.ChargedQuota, tx.Model(&fee).Updates(map[string]any{"status": fee.Status, "refunded_at": fee.RefundedAt}).Error
+}

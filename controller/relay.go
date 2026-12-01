@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -333,7 +334,9 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		return nil, types.NewError(errors.New(i18n.T(c, i18n.MsgRelayRetryNoAvailableChannel, map[string]any{"Group": selectGroup, "Model": info.OriginModelName})), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
 
-	info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
+	if apiErr := relay.RefreshRequestGroupBilling(c, info); apiErr != nil {
+		return nil, apiErr
+	}
 
 	service.RequestPolicy(c).BeginAttempt(channel, selectGroup)
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, info.OriginModelName)
@@ -599,6 +602,11 @@ func executeTaskSubmissionWith(
 		// The client of a relayed event stream already holds the vendor's
 		// work, so the submission is billed instead of refunded.
 		if !durable && relayInfo.Billing != nil && !c.Writer.Written() {
+			// 上游已接单时保留分站预扣，入库失败的请求由财务复核。
+			if relayInfo.BillingSource == service.BillingSourceSubsiteWallet && result != nil &&
+				(result.Immediate == nil || result.Immediate.Status != model.TaskStatusFailure) {
+				return
+			}
 			diagnostics.refund(stage)
 			relayInfo.Billing.Refund(c)
 		}
@@ -749,11 +757,8 @@ func executeTaskSubmissionWith(
 		return nil, service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
 	}
 
-	// Reserve any submit-time upward billing adjustment before persistence.
-	// This keeps insertion failures fully refundable while ensuring settlement
-	// after the barrier normally has a zero positive delta. A relayed event
-	// stream is billed even when this reserve fails: settlement then charges
-	// past the available quota, as it does for any usage above its reservation.
+	// 入库前补足提交后调整的预扣，使后续结算通常无须再补扣。
+	// 流式响应已经交付时，预扣失败也应按结算流程处理。
 	if relayInfo.Billing != nil {
 		stage = "reserve"
 		diagnostics.reserve("reserve_start", result.Quota)
@@ -818,6 +823,24 @@ func executeTaskSubmissionWith(
 	// need it in storage for polling and retrieval.
 	var insertOmits []string
 	immediateTerminal := result.Immediate != nil && (result.Immediate.Status == model.TaskStatusSuccess || result.Immediate.Status == model.TaskStatusFailure)
+	if task.SiteID != 0 {
+		bc := task.PrivateData.BillingContext
+		bc.SubsiteReference = relayInfo.RequestId
+		bc.SubsiteHost = middleware.SubsiteRequestHost(c)
+		bc.SubsiteQuote = &relayInfo.SubsiteQuote
+		bc.SubsiteReservedQuota = relayInfo.Billing.GetPreConsumedQuota()
+		bc.SubsiteClamp = relayInfo.QuotaClamp
+		if relayInfo.IsPlayground {
+			task.PrivateData.TokenId = 0
+		}
+		task.SubsiteSettlementPending = immediateTerminal
+		if task.Status == model.TaskStatusFailure {
+			task.Quota = 0
+		}
+		if result.Immediate != nil && result.Immediate.Url == "" && task.Status == model.TaskStatusSuccess {
+			task.PrivateData.ResultURL = taskcommon.BuildTaskProxyURL(task)
+		}
+	}
 	if pluginruntime.DiscardsImmediateResult(c) {
 		if immediateTerminal {
 			task.PrivateData.ResultDiscarded = true
@@ -844,7 +867,7 @@ func executeTaskSubmissionWith(
 	}
 	durable = true
 	requestplugin.TaskCreated(c)
-	if immediateTerminal {
+	if immediateTerminal && task.SiteID == 0 {
 		// Reported once settled, whatever the settlement did.
 		defer requestplugin.ReportTask(task)
 	}
@@ -852,7 +875,17 @@ func executeTaskSubmissionWith(
 	diagnostics.durable(task)
 	diagnostics.settleStart(task, result.Quota)
 
-	if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
+	var settleErr error
+	if task.SiteID == 0 {
+		settleErr = service.SettleBilling(c, relayInfo, result.Quota)
+	} else if immediateTerminal {
+		settleErr = service.FinishSubsiteTaskSettlement(context.WithoutCancel(c.Request.Context()), task)
+	}
+	if settleErr != nil {
+		if task.SiteID != 0 && errors.Is(settleErr, model.ErrSubsiteInsufficientQuota) {
+			logger.LogWarn(c, common.LogText("task %s is waiting for settlement: %v", task.TaskID, settleErr))
+			return &taskSubmissionOutcome{Result: result, Task: task, RelayInfo: relayInfo}, nil
+		}
 		common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
 		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to settle task billing"), "task_billing_settlement_failed", http.StatusInternalServerError)
 		diagnostics.failed("settle", "billing_error", taskErr, true)
@@ -864,7 +897,9 @@ func executeTaskSubmissionWith(
 	} else {
 		policy.AddEvent(service.PolicyEvent{Decision: service.PolicyDecision{Action: "stop", Reason: "task_failed", Source: "upstream"}})
 	}
-	service.LogTaskConsumption(c, relayInfo, task)
+	if task.SiteID == 0 {
+		service.LogTaskConsumption(c, relayInfo, task)
+	}
 	diagnostics.complete(task, result.Quota)
 
 	return &taskSubmissionOutcome{Result: result, Task: task, RelayInfo: relayInfo}, nil

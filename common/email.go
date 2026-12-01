@@ -1,11 +1,13 @@
 package common
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"net"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,12 +50,16 @@ func generateMessageID(from string) (string, error) {
 	return fmt.Sprintf("<%d.%s@%s>", time.Now().UnixNano(), GetRandomString(12), domain), nil
 }
 
-func (s smtpSettings) newClient(addr string) (*smtp.Client, error) {
+func (s smtpSettings) newClient(ctx context.Context, addr string) (*smtp.Client, error) {
 	// Bound the whole exchange, including the greeting, TLS handshake and DATA.
 	deadline := time.Now().Add(20 * time.Second)
+	if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
+		deadline = callerDeadline
+	}
 	dialer := net.Dialer{Deadline: deadline}
-	conn, err := dialer.Dial("tcp", addr)
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
+		_ = conn.Close()
 		return nil, err
 	}
 	if err := conn.SetDeadline(deadline); err != nil {
@@ -86,6 +92,10 @@ func (s smtpSettings) newClient(addr string) (*smtp.Client, error) {
 }
 
 func SendEmail(subject string, receiver string, content string) error {
+	return SendEmailContext(context.Background(), subject, receiver, content)
+}
+
+func SendEmailContext(ctx context.Context, subject, receiver, content string) error {
 	OptionMapRWMutex.RLock()
 	provider := OptionMap["EmailProvider"]
 	resendKey := OptionMap["ResendApiKey"]
@@ -96,7 +106,7 @@ func SendEmail(subject string, receiver string, content string) error {
 	// a failed response does not prove that the first provider did not send.
 	switch provider {
 	case "resend":
-		return sendResendEmail(resendKey, resendFrom, systemName, subject, receiver, content)
+		return sendResendEmail(ctx, resendKey, resendFrom, systemName, subject, receiver, content)
 	case "", "smtp": // Preserve existing installations without a selector.
 	default:
 		return NewMessage("Email sending method must be SMTP or Resend")
@@ -120,8 +130,8 @@ func SendEmail(subject string, receiver string, content string) error {
 		"Message-ID: %s\r\n"+ // 添加 Message-ID 头
 		"Content-Type: text/html; charset=UTF-8\r\n\r\n%s\r\n",
 		receiver, systemName, settings.from, encodedSubject, time.Now().Format(time.RFC1123Z), id, content))
-	addr := fmt.Sprintf("%s:%d", settings.server, settings.port)
-	client, err := settings.newClient(addr)
+	addr := net.JoinHostPort(settings.server, strconv.Itoa(settings.port))
+	client, err := settings.newClient(ctx, addr)
 	if err != nil {
 		return err
 	}

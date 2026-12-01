@@ -68,12 +68,43 @@ func supportTicketError(c *gin.Context, err error) {
 }
 
 func supportTicketID(c *gin.Context, field string) (int, bool) {
+	if field == "id" && c.Param("ticketId") != "" {
+		field = "ticketId"
+	}
 	id, err := strconv.Atoi(c.Param(field))
 	if err != nil || id <= 0 {
 		common.ApiErrorT(c, "Invalid support ticket request")
 		return 0, false
 	}
 	return id, true
+}
+
+func SubsiteSupportTicketOwner(c *gin.Context) {
+	siteID := subsiteParam(c, "id")
+	if siteID == 0 {
+		c.Abort()
+		return
+	}
+	var site model.Subsite
+	if err := model.DB.Select("id").Where("owner_id = ? AND status = ?", c.GetInt("id"), model.SubsiteActive).First(&site, siteID).Error; err != nil {
+		subsiteError(c, err)
+		c.Abort()
+		return
+	}
+	c.Set("support_ticket_owner_site", siteID)
+	c.Next()
+}
+
+func EscalateOwnedSubsiteSupportTicket(c *gin.Context) {
+	id, ok := supportTicketID(c, "id")
+	if !ok {
+		return
+	}
+	if err := model.EscalateSubsiteSupportTicket(c.GetInt("support_ticket_owner_site"), id, c.GetInt("id")); err != nil {
+		supportTicketError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
 }
 
 func ListSupportTickets(c *gin.Context) {
@@ -105,10 +136,18 @@ func listSupportTickets(c *gin.Context, admin bool) {
 		}
 		filter.UserID = id
 	}
+	if admin && c.Query("site_id") != "" {
+		id, err := strconv.Atoi(c.Query("site_id"))
+		if err != nil || id <= 0 {
+			common.ApiErrorT(c, "Invalid support ticket request")
+			return
+		}
+		filter.SiteID = id
+	}
 	page := common.GetPageQuery(c)
 	page.Page = min(max(page.Page, 1), 1_000_000)
 	page.PageSize = min(max(page.PageSize, 1), 100)
-	tickets, total, err := model.ListSupportTickets(c.GetInt("id"), admin, filter, page)
+	tickets, total, err := model.ListSupportTickets(c.GetInt("id"), admin, filter, page, c.GetInt("support_ticket_owner_site"))
 	if err != nil {
 		supportTicketError(c, err)
 		return
@@ -138,11 +177,14 @@ func getSupportTicketReminders(c *gin.Context, admin bool) {
 	if _, ok := requireBrowserSession(c); !ok {
 		return
 	}
-	getReminders := model.GetUserSupportTicketReminders
+	userID := c.GetInt("id")
+	var reminders *model.SupportTicketReminderSummary
+	var err error
 	if admin {
-		getReminders = model.GetSupportTicketReminders
+		reminders, err = model.GetSupportTicketReminders(userID, c.GetInt("support_ticket_owner_site"))
+	} else {
+		reminders, err = model.GetUserSupportTicketReminders(userID)
 	}
-	reminders, err := getReminders(c.GetInt("id"))
 	if err != nil {
 		supportTicketError(c, err)
 		return
@@ -174,11 +216,13 @@ func markSupportTicketRead(c *gin.Context, admin bool) {
 		common.ApiErrorT(c, "Invalid support ticket request")
 		return
 	}
-	markRead := model.MarkUserSupportTicketRead
+	var err error
 	if admin {
-		markRead = model.MarkSupportTicketRead
+		err = model.MarkSupportTicketRead(id, c.GetInt("id"), input.MessageID, c.GetInt("support_ticket_owner_site"))
+	} else {
+		err = model.MarkUserSupportTicketRead(id, c.GetInt("id"), input.MessageID)
 	}
-	if err := markRead(id, c.GetInt("id"), input.MessageID); err != nil {
+	if err != nil {
 		supportTicketError(c, err)
 		return
 	}
@@ -193,7 +237,7 @@ func getSupportTicket(c *gin.Context, admin bool) {
 	if !ok {
 		return
 	}
-	detail, err := model.GetSupportTicketDetail(id, c.GetInt("id"), admin)
+	detail, err := model.GetSupportTicketDetail(id, c.GetInt("id"), admin, c.GetInt("support_ticket_owner_site"))
 	if err != nil {
 		supportTicketError(c, err)
 		return
@@ -202,7 +246,7 @@ func getSupportTicket(c *gin.Context, admin bool) {
 }
 
 // readSupportTicketSubmission 先生成原始内容摘要，幂等命中后无需再次解码或保存截图。
-func readSupportTicketSubmission(c *gin.Context, creating bool) (*supportTicketSubmission, error) {
+func readSupportTicketSubmission(c *gin.Context, creating bool, platformSiteID int) (*supportTicketSubmission, error) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, supportTicketBodyLimit)
 	if err := c.Request.ParseMultipartForm(supportTicketBodyLimit); err != nil {
 		if os.IsTimeout(err) {
@@ -265,10 +309,11 @@ func readSupportTicketSubmission(c *gin.Context, creating bool) (*supportTicketS
 		submission.images = append(submission.images, supportTicketImage{name: header.Filename, data: data})
 	}
 	encoded, err := common.Marshal(struct {
-		Category string   `json:"category"`
-		Content  string   `json:"content"`
-		Images   []string `json:"images"`
-	}{Category: submission.category, Content: submission.content, Images: imageHashes})
+		Category       string   `json:"category"`
+		Content        string   `json:"content"`
+		Images         []string `json:"images"`
+		PlatformSiteID int      `json:"platform_site_id,omitempty"`
+	}{Category: submission.category, Content: submission.content, Images: imageHashes, PlatformSiteID: platformSiteID})
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +342,21 @@ func cleanupSupportTicketForm(c *gin.Context) {
 }
 
 func CreateSupportTicket(c *gin.Context) {
+	createSupportTicket(c, 0)
+}
+
+func CreateOwnedSubsitePlatformTicket(c *gin.Context) {
+	if siteID := subsiteParam(c, "id"); siteID > 0 {
+		var site model.Subsite
+		if err := model.DB.Select("id").Where("owner_id = ?", c.GetInt("id")).First(&site, siteID).Error; err != nil {
+			subsiteError(c, err)
+			return
+		}
+		createSupportTicket(c, siteID)
+	}
+}
+
+func createSupportTicket(c *gin.Context, platformSiteID int) {
 	if _, ok := requireBrowserSession(c); !ok {
 		return
 	}
@@ -307,7 +367,7 @@ func CreateSupportTicket(c *gin.Context) {
 	}
 	defer release()
 	defer cleanupSupportTicketForm(c)
-	submission, err := readSupportTicketSubmission(c, true)
+	submission, err := readSupportTicketSubmission(c, true, platformSiteID)
 	if err != nil {
 		supportTicketError(c, err)
 		return
@@ -331,7 +391,7 @@ func CreateSupportTicket(c *gin.Context) {
 		supportTicketError(c, err)
 		return
 	}
-	ticket, replayed, err := model.CreateSupportTicket(c.GetInt("id"), submission.category, submission.content, attachments, submission.requestID, submission.requestHash)
+	ticket, replayed, err := model.CreateSupportTicket(c.GetInt("id"), submission.category, submission.content, attachments, submission.requestID, submission.requestHash, platformSiteID)
 	if err != nil {
 		service.RemoveUnreferencedSupportScreenshots(attachments)
 	} else if replayed {
@@ -360,7 +420,8 @@ func replySupportTicket(c *gin.Context, admin bool) {
 	if !ok {
 		return
 	}
-	ticket, err := model.GetSupportTicket(id, c.GetInt("id"), admin)
+	ownerSite := c.GetInt("support_ticket_owner_site")
+	ticket, err := model.GetSupportTicket(id, c.GetInt("id"), admin, ownerSite)
 	if err != nil {
 		supportTicketError(c, err)
 		return
@@ -372,12 +433,12 @@ func replySupportTicket(c *gin.Context, admin bool) {
 	}
 	defer release()
 	defer cleanupSupportTicketForm(c)
-	submission, err := readSupportTicketSubmission(c, false)
+	submission, err := readSupportTicketSubmission(c, false, 0)
 	if err != nil {
 		supportTicketError(c, err)
 		return
 	}
-	previous, err := model.FindSupportTicketSubmission(c.GetInt("id"), submission.requestID, submission.requestHash, id, false)
+	previous, err := model.FindSupportTicketSubmission(c.GetInt("id"), submission.requestID, submission.requestHash, id, false, ownerSite)
 	if err != nil {
 		supportTicketError(c, err)
 		return
@@ -399,7 +460,7 @@ func replySupportTicket(c *gin.Context, admin bool) {
 		supportTicketError(c, err)
 		return
 	}
-	message, replayed, err := model.ReplySupportTicket(id, c.GetInt("id"), admin, submission.content, attachments, submission.requestID, submission.requestHash)
+	message, replayed, err := model.ReplySupportTicket(id, c.GetInt("id"), admin, submission.content, attachments, submission.requestID, submission.requestHash, ownerSite)
 	if err != nil {
 		service.RemoveUnreferencedSupportScreenshots(attachments)
 	} else if replayed {
@@ -465,7 +526,7 @@ func setSupportTicketStatus(c *gin.Context, admin bool) {
 		}
 		status = input.Status
 	}
-	ticket, err := model.SetSupportTicketStatus(id, c.GetInt("id"), admin, status)
+	ticket, err := model.SetSupportTicketStatus(id, c.GetInt("id"), admin, status, c.GetInt("support_ticket_owner_site"))
 	if err != nil {
 		supportTicketError(c, err)
 		return
@@ -493,7 +554,7 @@ func downloadSupportTicketAttachment(c *gin.Context, admin bool) {
 	if !ok {
 		return
 	}
-	attachment, err := model.GetSupportTicketAttachment(id, attachmentID, c.GetInt("id"), admin)
+	attachment, err := model.GetSupportTicketAttachment(id, attachmentID, c.GetInt("id"), admin, c.GetInt("support_ticket_owner_site"))
 	if err != nil {
 		supportTicketError(c, err)
 		return

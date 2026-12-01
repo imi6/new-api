@@ -21,13 +21,32 @@ import { createContext, useContext } from 'react'
 import type { GroupLabel } from '@/lib/group-labels'
 
 // 页面将现有请求结果注入，列表单元格仅消费数据，不额外发送请求。
-export const GroupLabelsContext = createContext<Record<string, GroupLabel[]>>(
-  {}
-)
+export const GroupLabelsContext = createContext<{
+  labels: Record<string, GroupLabel[]>
+  presentation?: GroupPresentation
+}>({ labels: {} })
 
 export function useGroupLabels(
   group?: string | null
 ): GroupLabel[] | undefined {
-  const labels = useContext(GroupLabelsContext)
+  const { labels } = useContext(GroupLabelsContext)
   return group && Object.hasOwn(labels, group) ? labels[group] : undefined
+}
+
+export type GroupPresentation = Record<
+  string,
+  { display_name?: string; sort_order: number }
+>
+
+export function useGroupPresentation(): GroupPresentation | undefined {
+  return useContext(GroupLabelsContext).presentation
+}
+
+export function getGroupDisplayName(
+  presentation: GroupPresentation | undefined,
+  group: string
+): string {
+  return presentation && Object.hasOwn(presentation, group)
+    ? presentation[group].display_name || group
+    : group
 }

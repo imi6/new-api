@@ -496,6 +496,13 @@ func telegramBotAccount(cfg *model.TelegramBotConfig, row *model.TelegramBotInbo
 	if user.Status != common.UserStatusEnabled || user.TelegramId != conn.TelegramID {
 		return nil, nil, model.ErrTelegramBotNotConnected
 	}
+	available, err := model.SubsiteTelegramBotAvailable(model.DB, user.HomeSiteID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !available {
+		return nil, nil, model.ErrTelegramBotNotConnected
+	}
 	return user, conn, nil
 }
 
@@ -577,7 +584,15 @@ func processTelegramBotInbox(cfg *model.TelegramBotConfig, row *model.TelegramBo
 	case "/start", "/help":
 		text = i18n.Translate(lang, "telegram.bot.help")
 	case "/balance":
-		text = i18n.Translate(lang, "telegram.bot.balance", map[string]any{"Amount": logger.FormatQuota(user.Quota)})
+		balance := user.Quota
+		if user.HomeSiteID > 0 {
+			wallet, err := model.GetSubsiteWallet(user.HomeSiteID, user.Id)
+			if err != nil {
+				return err
+			}
+			balance = wallet.Spendable()
+		}
+		text = i18n.Translate(lang, "telegram.bot.balance", map[string]any{"Amount": logger.FormatQuota(balance)})
 	case "/usage":
 		text = telegramBotUsage(user, lang)
 	case "/subs":

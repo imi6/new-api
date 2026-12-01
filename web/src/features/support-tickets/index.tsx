@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import {
   getCoreRowModel,
   useReactTable,
@@ -49,14 +50,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useStatus } from '@/hooks/use-status'
 import { formatDateTimeStr } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getTickets, submitTicket } from './api'
+import { getTickets, submitTicket, ticketQueryKey } from './api'
 import { ticketCategoryLabel, ticketStatusLabel } from './labels'
 import { useTicketReminderStore } from './reminder-store'
 import { TicketComposer } from './ticket-composer'
 import { TicketDeleteDialog } from './ticket-delete-dialog'
+import { TicketDetailDialog } from './ticket-detail-dialog'
 import { TicketStatusBadge } from './ticket-status-badge'
 import {
   TICKET_CATEGORIES,
@@ -65,14 +68,19 @@ import {
   type TicketFilters,
   type TicketStatus,
 } from './types'
+import { useTicketReminders } from './use-ticket-reminders'
 
 const EMPTY_TICKETS: SupportTicket[] = []
 const STATUS_OPTIONS: TicketStatus[] = ['open', 'waiting_user', 'closed']
 
-export function SupportTickets() {
+export function SupportTickets(
+  props: { invoiceRequested?: boolean; onInvoiceRequestClose?: () => void } = {}
+) {
   const userId = useAuthStore((state) => state.auth.user?.id)
   if (!userId) return null
-  return <TicketWorkspace key={userId} userId={userId} admin={false} />
+  return (
+    <TicketWorkspace key={userId} userId={userId} admin={false} {...props} />
+  )
 }
 
 export function SupportTicketManagement() {
@@ -81,9 +89,29 @@ export function SupportTicketManagement() {
   return <TicketWorkspace key={userId} userId={userId} admin />
 }
 
-function TicketWorkspace(props: { userId: number; admin: boolean }) {
+export function SubsiteTicketManagement({ siteId }: { siteId: number }) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  if (!userId) return null
+  return (
+    <TicketWorkspace
+      key={`${userId}:${siteId}`}
+      userId={userId}
+      admin
+      siteId={siteId}
+    />
+  )
+}
+
+function TicketWorkspace(props: {
+  userId: number
+  admin: boolean
+  siteId?: number
+  invoiceRequested?: boolean
+  onInvoiceRequestClose?: () => void
+}) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const { status } = useStatus()
   const [filters, setFilters] = useState<TicketFilters>({
     page: 1,
     pageSize: 20,
@@ -94,15 +122,22 @@ function TicketWorkspace(props: { userId: number; admin: boolean }) {
   const [createOpen, setCreateOpen] = useState(false)
   const [createBusy, setCreateBusy] = useState(false)
   const [userIdInput, setUserIdInput] = useState('')
+  const [siteIdInput, setSiteIdInput] = useState('')
   const [selection, setSelection] = useState<{
     filters: TicketFilters
     rows: RowSelectionState
   } | null>(null)
   const [deleteTargets, setDeleteTargets] = useState<number[] | null>(null)
-  const rootKey = ['support-tickets', props.userId, props.admin] as const
+  const [detailId, setDetailId] = useState<number | null>(null)
+  const isSubsite = props.siteId !== undefined
+  const invoiceAvailable = !props.admin && Boolean(status?.subsite_id)
+  const invoiceRequested = invoiceAvailable && props.invoiceRequested
+  const canDelete = props.admin && !isSubsite
+  const rootKey = ticketQueryKey(props.userId, props.admin, props.siteId)
   const query = useQuery({
     queryKey: [...rootKey, 'list', filters],
-    queryFn: ({ signal }) => getTickets(props.admin, filters, signal),
+    queryFn: ({ signal }) =>
+      getTickets(props.admin, filters, signal, props.siteId),
     staleTime: 15_000,
     refetchInterval: 30_000,
     meta: { errorToast: false, errorRedirect: false },
@@ -115,7 +150,7 @@ function TicketWorkspace(props: { userId: number; admin: boolean }) {
     columns: [],
     getRowId: (ticket) => String(ticket.id),
     getCoreRowModel: getCoreRowModel(),
-    enableRowSelection: props.admin,
+    enableRowSelection: canDelete,
     onRowSelectionChange: (updater) =>
       setSelection({
         filters,
@@ -190,11 +225,15 @@ function TicketWorkspace(props: { userId: number; admin: boolean }) {
           type='button'
           variant='outline'
           size='sm'
-          onClick={() =>
+          onClick={() => {
+            if (isSubsite) {
+              setDetailId(ticket.id)
+              return
+            }
             useTicketReminderStore
               .getState()
               .openDetail(props.userId, ticket.id, props.admin)
-          }
+          }}
         >
           {t('View')}
         </Button>
@@ -207,6 +246,15 @@ function TicketWorkspace(props: { userId: number; admin: boolean }) {
       header: t('User ID'),
       cell: (ticket) => ticket.user_id,
     })
+  }
+  if (!isSubsite && (props.admin || tickets.some((ticket) => ticket.site_id))) {
+    columns.splice(1, 0, {
+      id: 'site_id',
+      header: t('Subsite'),
+      cell: (ticket) => (ticket.site_id ? `#${ticket.site_id}` : '—'),
+    })
+  }
+  if (canDelete) {
     columns.unshift({
       id: 'select',
       className: 'w-12',
@@ -260,6 +308,7 @@ function TicketWorkspace(props: { userId: number; admin: boolean }) {
         filters.status !== '' ||
         filters.category !== '' ||
         filters.userId !== '' ||
+        Boolean(filters.siteId) ||
         filters.page > 1
       content = (
         <EmptyState
@@ -302,190 +351,289 @@ function TicketWorkspace(props: { userId: number; admin: boolean }) {
     }
   }
 
+  const actions = (
+    <>
+      <Button
+        type='button'
+        size='sm'
+        variant='outline'
+        onClick={() => void query.refetch()}
+        disabled={query.isFetching}
+      >
+        <RefreshCw
+          className={query.isFetching ? 'animate-spin' : undefined}
+          aria-hidden='true'
+        />
+        {t('Refresh')}
+      </Button>
+      {(!props.admin || isSubsite) && (
+        <Button type='button' size='sm' onClick={() => setCreateOpen(true)}>
+          <Plus aria-hidden='true' />
+          {isSubsite ? t('Contact platform support') : t('Submit a ticket')}
+        </Button>
+      )}
+    </>
+  )
+  const workspace = (
+    <>
+      <div className='mx-auto w-full max-w-7xl space-y-5'>
+        {!props.admin && (
+          <p className='text-muted-foreground text-sm'>
+            {t('Support hours: 09:00–22:00 daily. Replies will appear here.')}
+          </p>
+        )}
+        <div className='flex flex-wrap items-center gap-3'>
+          <Select
+            items={filterStatusItems}
+            value={filters.status || 'all'}
+            onValueChange={(value) =>
+              setFilters((previous) => ({
+                ...previous,
+                page: 1,
+                status: value === 'all' ? '' : (value as TicketStatus),
+              }))
+            }
+          >
+            <SelectTrigger aria-label={t('Status')} className='min-w-36'>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {filterStatusItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          {props.admin && (
+            <>
+              <Select
+                items={filterCategoryItems}
+                value={filters.category || 'all'}
+                onValueChange={(value) =>
+                  setFilters((previous) => ({
+                    ...previous,
+                    page: 1,
+                    category: value === 'all' ? '' : (value as TicketCategory),
+                  }))
+                }
+              >
+                <SelectTrigger
+                  aria-label={t('Ticket category')}
+                  className='min-w-36'
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {filterCategoryItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <form
+                className='flex items-center gap-2'
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  setFilters((previous) => ({
+                    ...previous,
+                    page: 1,
+                    userId: userIdInput,
+                    siteId: siteIdInput,
+                  }))
+                }}
+              >
+                <Input
+                  aria-label={t('User ID')}
+                  placeholder={t('User ID')}
+                  inputMode='numeric'
+                  className='w-28'
+                  value={userIdInput}
+                  onChange={(event) =>
+                    setUserIdInput(
+                      event.target.value.replaceAll(/\D/g, '').slice(0, 10)
+                    )
+                  }
+                />
+                {!isSubsite && (
+                  <Input
+                    aria-label={t('Subsite')}
+                    placeholder={t('Subsite')}
+                    inputMode='numeric'
+                    className='w-28'
+                    value={siteIdInput}
+                    onChange={(event) =>
+                      setSiteIdInput(
+                        event.target.value.replaceAll(/\D/g, '').slice(0, 10)
+                      )
+                    }
+                  />
+                )}
+                <Button type='submit' variant='outline' size='sm'>
+                  {t('Search')}
+                </Button>
+              </form>
+            </>
+          )}
+        </div>
+        {canDelete && (
+          <DataTableBulkActions
+            table={table}
+            placement='inline'
+            entityName={t('Support tickets')}
+          >
+            <Button
+              type='button'
+              size='sm'
+              variant='destructive'
+              onClick={() =>
+                setDeleteTargets(
+                  table
+                    .getFilteredSelectedRowModel()
+                    .rows.map((row) => row.original.id)
+                )
+              }
+            >
+              <Trash2 aria-hidden='true' />
+              {t('Delete selected tickets')}
+            </Button>
+          </DataTableBulkActions>
+        )}
+        {content}
+        {query.data && (query.data.total > 0 || filters.page > 1) && (
+          <DataTablePagination table={table} />
+        )}
+      </div>
+      {canDelete && deleteTargets && (
+        <TicketDeleteDialog
+          ids={deleteTargets}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTargets(null)
+          }}
+          onDeleted={() => {
+            setSelection(null)
+            setDeleteTargets(null)
+            setFilters((previous) => ({ ...previous, page: 1 }))
+          }}
+        />
+      )}
+      {(createOpen || invoiceRequested) && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !createBusy) {
+              setCreateOpen(false)
+              if (invoiceRequested) props.onInvoiceRequestClose?.()
+            }
+          }}
+          title={
+            isSubsite ? t('Contact platform support') : t('Submit a ticket')
+          }
+          contentClassName='sm:max-w-xl'
+          showCloseButton={!createBusy}
+        >
+          <TicketComposer
+            key={invoiceRequested ? 'invoice' : 'default'}
+            creating
+            invoiceAvailable={invoiceAvailable}
+            platformReport={isSubsite}
+            initialCategory={invoiceRequested ? 'invoice' : undefined}
+            submit={(payload) => submitTicket(payload, props.siteId)}
+            onBusyChange={setCreateBusy}
+            onCancel={() => {
+              setCreateOpen(false)
+              if (invoiceRequested) props.onInvoiceRequestClose?.()
+            }}
+            onSuccess={async () => {
+              await client.invalidateQueries({
+                queryKey: ticketQueryKey(props.userId, false),
+              })
+              setCreateOpen(false)
+              if (invoiceRequested) props.onInvoiceRequestClose?.()
+              if (!isSubsite) {
+                setFilters((previous) => ({ ...previous, page: 1, status: '' }))
+              }
+              toast.success(t('Ticket submitted'))
+            }}
+          />
+        </Dialog>
+      )}
+    </>
+  )
+  if (props.siteId !== undefined) {
+    return (
+      <div className='space-y-4'>
+        <div className='flex flex-wrap items-center gap-2'>
+          {actions}
+          <Button
+            variant='outline'
+            size='sm'
+            render={<Link to='/support-tickets' />}
+          >
+            {t('My support tickets')}
+          </Button>
+        </div>
+        <SubsiteTicketReminders
+          siteId={props.siteId}
+          userId={props.userId}
+          onOpen={setDetailId}
+        />
+        {workspace}
+        {detailId !== null && (
+          <TicketDetailDialog
+            key={detailId}
+            id={detailId}
+            userId={props.userId}
+            siteId={props.siteId}
+            admin
+            onClose={() => setDetailId(null)}
+          />
+        )}
+      </div>
+    )
+  }
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>
         {props.admin ? t('Support ticket management') : t('My support tickets')}
       </SectionPageLayout.Title>
-      <SectionPageLayout.Actions>
+      <SectionPageLayout.Actions>{actions}</SectionPageLayout.Actions>
+      <SectionPageLayout.Content>{workspace}</SectionPageLayout.Content>
+    </SectionPageLayout>
+  )
+}
+
+function SubsiteTicketReminders({
+  siteId,
+  userId,
+  onOpen,
+}: {
+  siteId: number
+  userId: number
+  onOpen: (ticketId: number) => void
+}) {
+  const { t } = useTranslation()
+  const { data } = useTicketReminders(userId, true, true, siteId)
+  if (!data?.unread_count || !data.items.length) return null
+  return (
+    <div className='bg-muted/50 flex flex-wrap items-center gap-2 rounded-lg border p-3'>
+      <span className='text-sm font-medium'>{t('Unread tickets')}</span>
+      {data.items.map((item) => (
         <Button
+          key={item.ticket_id}
           type='button'
           size='sm'
           variant='outline'
-          onClick={() => void query.refetch()}
-          disabled={query.isFetching}
+          onClick={() => onOpen(item.ticket_id)}
         >
-          <RefreshCw
-            className={query.isFetching ? 'animate-spin' : undefined}
-            aria-hidden='true'
-          />
-          {t('Refresh')}
+          {t('Ticket #{{id}}', { id: item.ticket_id })} · {item.unread_count}
         </Button>
-        {!props.admin && (
-          <Button type='button' size='sm' onClick={() => setCreateOpen(true)}>
-            <Plus aria-hidden='true' />
-            {t('Submit a ticket')}
-          </Button>
-        )}
-      </SectionPageLayout.Actions>
-      <SectionPageLayout.Content>
-        <div className='mx-auto w-full max-w-7xl space-y-5'>
-          {!props.admin && (
-            <p className='text-muted-foreground text-sm'>
-              {t('Support hours: 09:00–22:00 daily. Replies will appear here.')}
-            </p>
-          )}
-          <div className='flex flex-wrap items-center gap-3'>
-            <Select
-              items={filterStatusItems}
-              value={filters.status || 'all'}
-              onValueChange={(value) =>
-                setFilters((previous) => ({
-                  ...previous,
-                  page: 1,
-                  status: value === 'all' ? '' : (value as TicketStatus),
-                }))
-              }
-            >
-              <SelectTrigger aria-label={t('Status')} className='min-w-36'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {filterStatusItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            {props.admin && (
-              <>
-                <Select
-                  items={filterCategoryItems}
-                  value={filters.category || 'all'}
-                  onValueChange={(value) =>
-                    setFilters((previous) => ({
-                      ...previous,
-                      page: 1,
-                      category:
-                        value === 'all' ? '' : (value as TicketCategory),
-                    }))
-                  }
-                >
-                  <SelectTrigger
-                    aria-label={t('Ticket category')}
-                    className='min-w-36'
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {filterCategoryItems.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-                <form
-                  className='flex items-center gap-2'
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    setFilters((previous) => ({
-                      ...previous,
-                      page: 1,
-                      userId: userIdInput,
-                    }))
-                  }}
-                >
-                  <Input
-                    aria-label={t('User ID')}
-                    placeholder={t('User ID')}
-                    inputMode='numeric'
-                    className='w-28'
-                    value={userIdInput}
-                    onChange={(event) =>
-                      setUserIdInput(
-                        event.target.value.replaceAll(/\D/g, '').slice(0, 10)
-                      )
-                    }
-                  />
-                  <Button type='submit' variant='outline' size='sm'>
-                    {t('Search')}
-                  </Button>
-                </form>
-              </>
-            )}
-          </div>
-          {props.admin && (
-            <DataTableBulkActions
-              table={table}
-              placement='inline'
-              entityName={t('Support tickets')}
-            >
-              <Button
-                type='button'
-                size='sm'
-                variant='destructive'
-                onClick={() =>
-                  setDeleteTargets(
-                    table
-                      .getFilteredSelectedRowModel()
-                      .rows.map((row) => row.original.id)
-                  )
-                }
-              >
-                <Trash2 aria-hidden='true' />
-                {t('Delete selected tickets')}
-              </Button>
-            </DataTableBulkActions>
-          )}
-          {content}
-          {query.data && (query.data.total > 0 || filters.page > 1) && (
-            <DataTablePagination table={table} />
-          )}
-        </div>
-        {props.admin && deleteTargets && (
-          <TicketDeleteDialog
-            ids={deleteTargets}
-            onOpenChange={(open) => {
-              if (!open) setDeleteTargets(null)
-            }}
-            onDeleted={() => {
-              setSelection(null)
-              setDeleteTargets(null)
-              setFilters((previous) => ({ ...previous, page: 1 }))
-            }}
-          />
-        )}
-        {!props.admin && createOpen && (
-          <Dialog
-            open
-            onOpenChange={(open) => {
-              if (!open && !createBusy) setCreateOpen(false)
-            }}
-            title={t('Submit a ticket')}
-            contentClassName='sm:max-w-xl'
-            showCloseButton={!createBusy}
-          >
-            <TicketComposer
-              creating
-              submit={submitTicket}
-              onBusyChange={setCreateBusy}
-              onCancel={() => setCreateOpen(false)}
-              onSuccess={async () => {
-                await client.invalidateQueries({ queryKey: rootKey })
-                setCreateOpen(false)
-                setFilters((previous) => ({ ...previous, page: 1, status: '' }))
-                toast.success(t('Ticket submitted'))
-              }}
-            />
-          </Dialog>
-        )}
-      </SectionPageLayout.Content>
-    </SectionPageLayout>
+      ))}
+    </div>
   )
 }

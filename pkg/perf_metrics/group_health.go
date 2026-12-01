@@ -32,7 +32,7 @@ func hourOf(ts int64) int64 {
 // [startTs, endTs] by hour. Stored buckets of any size are folded into whole
 // hours; the current, unflushed buckets of this node are added from memory,
 // as the model square does.
-func QueryGroupTraffic(groups []string, startTs int64, endTs int64) (GroupTraffic, error) {
+func QueryGroupTraffic(siteID int, groups []string, startTs int64, endTs int64) (GroupTraffic, error) {
 	result := GroupTraffic{
 		Enabled: perf_metrics_setting.GetSetting().Enabled,
 		Hours:   map[string]map[int64]GroupHourCounters{},
@@ -65,7 +65,7 @@ func QueryGroupTraffic(groups []string, startTs int64, endTs int64) (GroupTraffi
 		models[modelName] += requests
 	}
 
-	buckets, err := model.GetPerfMetricGroupBuckets(groups, startTs, endTs)
+	buckets, err := model.GetPerfMetricGroupBuckets(siteID, groups, startTs, endTs)
 	if err != nil {
 		return result, err
 	}
@@ -79,7 +79,7 @@ func QueryGroupTraffic(groups []string, startTs int64, endTs int64) (GroupTraffi
 			CacheReadTokens: row.CacheReadTokens,
 		})
 	}
-	models, err := model.GetPerfMetricGroupModels(groups, startTs, endTs)
+	models, err := model.GetPerfMetricGroupModels(siteID, groups, startTs, endTs)
 	if err != nil {
 		return result, err
 	}
@@ -90,7 +90,7 @@ func QueryGroupTraffic(groups []string, startTs int64, endTs int64) (GroupTraffi
 	allowed := allowedGroupSet(groups)
 	hotBuckets.Range(func(key, value any) bool {
 		k := key.(bucketKey)
-		if k.bucketTs < startTs || k.bucketTs > endTs {
+		if k.siteID != siteID || k.bucketTs < startTs || k.bucketTs > endTs {
 			return true
 		}
 		if _, ok := allowed[k.group]; !ok {

@@ -56,6 +56,9 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	common.RedisEnabled, common.MemoryCacheEnabled = false, false
 	common.OptionMap = map[string]string{}
 	if kind == "sqlite" {
+		connection, err := database.DB()
+		require.NoError(t, err)
+		require.NoError(t, connection.Close())
 		common.SQLitePath = isolatedDSN
 		isolatedDSN = "local"
 	}

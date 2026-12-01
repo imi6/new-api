@@ -317,7 +317,7 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			}
 		}
 		if len(queries) > 0 {
-			query, err := selectTaskPluginQuery(common.GetContextKeyInt(c, constant.ContextKeyUserId), queries, len(eligible) > 1, collectQuery)
+			query, err := selectTaskPluginQuery(common.GetContextKeyInt(c, constant.ContextKeyUserId), CurrentSubsiteID(c), queries, len(eligible) > 1, collectQuery)
 			if err != nil {
 				abortTaskPluginRouteError(c, http.StatusInternalServerError)
 				return
@@ -480,7 +480,7 @@ type taskPluginQuery struct {
 
 // selectTaskPluginQuery uses one user-scoped snapshot for ownership and
 // presentation. Only bindings that actually decoded a query participate.
-func selectTaskPluginQuery(userID int, queries []taskPluginQuery, shared, collect bool) (*taskPluginQuery, error) {
+func selectTaskPluginQuery(userID, subsiteID int, queries []taskPluginQuery, shared, collect bool) (*taskPluginQuery, error) {
 	var platforms []constant.TaskPlatform
 	var ids []string
 	for _, q := range queries {
@@ -489,7 +489,7 @@ func selectTaskPluginQuery(userID int, queries []taskPluginQuery, shared, collec
 	}
 	slices.Sort(platforms)
 	slices.Sort(ids)
-	rows, err := model.GetByTaskIdsForPlatforms(userID, slices.Compact(platforms), slices.Compact(ids))
+	rows, err := model.GetByTaskIdsForPlatforms(userID, slices.Compact(platforms), slices.Compact(ids), subsiteID)
 	if err != nil {
 		return nil, err
 	}
@@ -1414,7 +1414,7 @@ func applyOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginrun
 	tasks := make([]*model.Task, 0, len(ids))
 	channelID := 0
 	for _, id := range ids {
-		task, exist, err := model.GetByTaskId(userID, id)
+		task, exist, err := model.GetBySiteTaskID(userID, id, CurrentSubsiteID(c))
 		if err != nil {
 			return &originTaskIntentError{Code: "origin_task_not_found", Message: "origin task not found or not owned by you", StatusCode: http.StatusInternalServerError}
 		}
@@ -1517,7 +1517,14 @@ func renderTaskPluginQuery(c *gin.Context, pinned pluginruntime.PinnedRoute, req
 	presenterContext := requestContext.JSValue()
 	artifacts := map[string]any{}
 	if !multiple {
-		projected, projectErr := taskjsplugin.RendererArtifacts(pinned.Plugin, tasksByID[taskIDs[0]], service.BuildTaskArtifactContentURL)
+		artifactURL := service.BuildTaskArtifactContentURL
+		if CurrentSubsiteID(c) != 0 {
+			host := SubsiteRequestHost(c)
+			artifactURL = func(taskID, artifactKey string) (string, error) {
+				return service.SubsiteTaskArtifactContentURL(taskID, artifactKey, host)
+			}
+		}
+		projected, projectErr := taskjsplugin.RendererArtifacts(pinned.Plugin, tasksByID[taskIDs[0]], artifactURL)
 		if projectErr != nil {
 			logger.LogWarn(c, common.LogText("task_plugin subsystem=query event=artifacts_unavailable generation=%d plugin=%q err=%q", generation, pinned.Plugin.Meta.Key, projectErr.Error()))
 		} else {
