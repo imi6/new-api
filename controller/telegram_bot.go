@@ -63,6 +63,11 @@ func GetTelegramBotStatus(c *gin.Context) {
 		telegramBotError(c, err)
 		return
 	}
+	available, err := model.SubsiteTelegramBotAvailable(model.DB.WithContext(c.Request.Context()), user.HomeSiteID)
+	if err != nil {
+		telegramBotError(c, err)
+		return
+	}
 	status := conn.Status
 	if status == "" {
 		status = model.TelegramBotUnconnected
@@ -74,7 +79,7 @@ func GetTelegramBotStatus(c *gin.Context) {
 	if cfg.BotUsername != "" {
 		link = "https://t.me/" + cfg.BotUsername
 	}
-	common.ApiSuccess(c, gin.H{"available": cfg.Enabled, "bot_username": cfg.BotUsername, "connected": status == model.TelegramBotConnected, "status": status, "telegram_id": user.TelegramId, "version": conn.Version, "preferences_version": conn.PreferencesVersion, "preferences": conn.Preferences, "last_error": conn.LastError, "last_connected_at": conn.ConnectedAt, "deep_link": link})
+	common.ApiSuccess(c, gin.H{"available": cfg.Enabled && available, "bot_username": cfg.BotUsername, "connected": status == model.TelegramBotConnected, "status": status, "telegram_id": user.TelegramId, "version": conn.Version, "preferences_version": conn.PreferencesVersion, "preferences": conn.Preferences, "last_error": conn.LastError, "last_connected_at": conn.ConnectedAt, "deep_link": link})
 }
 
 func UpdateTelegramBotPreferences(c *gin.Context) {
@@ -170,6 +175,13 @@ func TestTelegramBot(c *gin.Context) {
 		return
 	}
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		available, err := model.SubsiteTelegramBotAvailable(tx, user.HomeSiteID)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return model.ErrTelegramBotUnavailable
+		}
 		return model.EnqueueTelegramBotMessageTx(tx, conn, "test", "test:"+strconv.Itoa(user.Id)+":"+common.GetUUID(), "", time.Now().Unix()+300)
 	})
 	if err != nil {

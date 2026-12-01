@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,13 +16,19 @@ import (
 )
 
 type TopUp struct {
-	Id              int     `json:"id"`
-	UserId          int     `json:"user_id" gorm:"index"`
-	Amount          int64   `json:"amount"`
-	Money           float64 `json:"money"`
-	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
-	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
+	Id                int     `json:"id"`
+	UserId            int     `json:"user_id" gorm:"index"`
+	Amount            int64   `json:"amount"`
+	Money             float64 `json:"money"`
+	SiteID            int     `json:"site_id" gorm:"not null;default:0;index"`
+	QuotaSnapshot     int     `json:"-" gorm:"type:bigint;not null;default:0"`
+	VerifiedPaidQuota int     `json:"-" gorm:"type:bigint;not null;default:0"`
+	PaidMinor         int64   `json:"paid_minor,omitempty" gorm:"type:bigint;not null;default:0"`
+	PaidCurrency      string  `json:"paid_currency,omitempty" gorm:"size:12;not null;default:''"`
+	EpayMerchantID    string  `json:"-" gorm:"size:191;not null;default:''"`
+	TradeNo           string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	PaymentMethod     string  `json:"payment_method" gorm:"type:varchar(50)"`
+	PaymentProvider   string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
 	// Gateway is the Epay site used when the order was created. Empty orders
 	// keep the older lookup by payment method type.
 	Gateway      string `json:"gateway" gorm:"type:varchar(64)"`
@@ -53,9 +60,10 @@ var (
 	ErrTopUpStatusInvalid    = errors.New("topup status invalid")
 	ErrEpayCallbackMismatch  = errors.New("epay callback does not match the order")
 	// The quota errors reach the web console, so they carry message keys.
-	ErrInvalidTopUpQuota        error = common.NewMessage("Invalid top-up quota")
-	ErrTopUpQuotaLimitExceeded  error = common.NewMessage("Top-up quota limit exceeded")
-	ErrWalletQuotaLimitExceeded error = common.NewMessage("Wallet quota limit exceeded")
+	ErrInvalidTopUpQuota         error = common.NewMessage("Invalid top-up quota")
+	ErrTopUpQuotaLimitExceeded   error = common.NewMessage("Top-up quota limit exceeded")
+	ErrWalletQuotaLimitExceeded  error = common.NewMessage("Wallet quota limit exceeded")
+	epaySubsitePaidAmountPattern       = regexp.MustCompile(`^[0-9]{1,16}(?:\.[0-9]{1,8})?$`)
 )
 
 func creditedTopUpQuota(usd decimal.Decimal, paymentMethod, gateway string) (int, error) {
@@ -93,9 +101,24 @@ func epayCallbackMatches(orderMoney float64, orderMethod, paidMoney, callbackGat
 }
 
 func (topUp *TopUp) Insert() error {
-	var err error
-	err = DB.Create(topUp).Error
-	return err
+	if topUp.SiteID == 0 {
+		return DB.Create(topUp).Error
+	}
+	if topUp.SiteID < 0 || topUp.PaymentProvider != PaymentProviderEpay || topUp.Status != common.TopUpStatusPending ||
+		topUp.QuotaSnapshot <= 0 || topUp.QuotaSnapshot > common.MaxWalletQuota || topUp.PaidMinor <= 0 ||
+		topUp.PaidMinor > common.MaxWalletQuota || topUp.PaidCurrency != "CNY" || topUp.Gateway == "" || topUp.EpayMerchantID == "" {
+		return ErrInvalidTopUpQuota
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var site Subsite
+		if err := lockForUpdate(tx).Select("id").Where("status = ?", SubsiteActive).First(&site, topUp.SiteID).Error; err != nil {
+			return err
+		}
+		if err := checkSubsiteWalletMember(tx, topUp.SiteID, topUp.UserId, true); err != nil {
+			return err
+		}
+		return tx.Create(topUp).Error
+	})
 }
 
 func topUpQuotaMaxCurrent(creditedQuota int) (int, error) {
@@ -221,7 +244,7 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 // 在同一个事务内完成，因此同一订单的并发/重复回调（包括多实例部署下）最多充值一次。
 // alreadyDone=true 表示订单此前已完成，本次为幂等重复回调。
 // 进程内的 LockOrder 只是优化，正确性由本函数的数据库行锁保证。
-func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, callbackGateway string, callerIp string) (alreadyDone bool, err error) {
+func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, callbackGateway string, callbackMerchantID string, callerIp string) (alreadyDone bool, err error) {
 	if tradeNo == "" {
 		return false, errors.New("payment order number not provided")
 	}
@@ -240,6 +263,19 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, 
 		if topUp.PaymentProvider != PaymentProviderEpay {
 			return ErrPaymentMethodMismatch
 		}
+		if topUp.SiteID > 0 {
+			// 分站订单使用创建时固定的原币金额。重复通知同样核验订单归属。
+			paidMoney = strings.TrimSpace(paidMoney)
+			if topUp.Gateway != callbackGateway || topUp.EpayMerchantID == "" || topUp.EpayMerchantID != callbackMerchantID ||
+				topUp.PaidCurrency != "CNY" || topUp.PaidMinor <= 0 ||
+				!epaySubsitePaidAmountPattern.MatchString(paidMoney) {
+				return ErrEpayCallbackMismatch
+			}
+			paid, parseErr := decimal.NewFromString(paidMoney)
+			if parseErr != nil || !paid.Shift(2).Equal(decimal.NewFromInt(topUp.PaidMinor)) {
+				return ErrEpayCallbackMismatch
+			}
+		}
 		if topUp.Status == common.TopUpStatusSuccess {
 			alreadyDone = true
 			return nil
@@ -247,21 +283,30 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, 
 		if topUp.Status != common.TopUpStatusPending {
 			return ErrTopUpStatusInvalid
 		}
-		if !epayCallbackMatches(topUp.Money, topUp.PaymentMethod, paidMoney, callbackGateway, topUp.Gateway) {
+		if topUp.SiteID == 0 && !epayCallbackMatches(topUp.Money, topUp.PaymentMethod, paidMoney, callbackGateway, topUp.Gateway) {
 			return ErrEpayCallbackMismatch
 		}
 		orderPaymentMethod := topUp.PaymentMethod
 		if actualPaymentMethod != "" && topUp.PaymentMethod != actualPaymentMethod {
 			topUp.PaymentMethod = actualPaymentMethod
 		}
-		var quotaErr error
-		quotaToAdd, quotaErr = creditedTopUpQuota(decimal.NewFromInt(topUp.Amount), orderPaymentMethod, topUp.Gateway)
-		if quotaErr != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
-		}
-		paidQuota, paidErr := paidQuotaForUSD(decimal.NewFromInt(topUp.Amount))
-		if paidErr != nil {
-			return paidErr
+		var paidQuota int
+		if topUp.SiteID > 0 {
+			var site Subsite
+			if err := lockForUpdate(tx).Select("id").First(&site, topUp.SiteID).Error; err != nil {
+				return err
+			}
+			quotaToAdd, paidQuota = topUp.QuotaSnapshot, topUp.QuotaSnapshot
+		} else {
+			var quotaErr error
+			quotaToAdd, quotaErr = creditedTopUpQuota(decimal.NewFromInt(topUp.Amount), orderPaymentMethod, topUp.Gateway)
+			if quotaErr != nil || quotaToAdd <= 0 {
+				return ErrInvalidTopUpQuota
+			}
+			paidQuota, quotaErr = paidQuotaForUSD(decimal.NewFromInt(topUp.Amount))
+			if quotaErr != nil {
+				return quotaErr
+			}
 		}
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
@@ -279,10 +324,12 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, 
 	if alreadyDone {
 		return true, nil
 	}
-	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("epay topup"))
+	if topUp.SiteID == 0 {
+		syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("epay topup"))
+	}
 
 	common.SysLog(common.LogText("Epay top-up succeeded trade_no=%s user_id=%d quota_to_add=%d money=%.2f", topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money))
-	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentProviderEpay)
+	recordTopupLog(topUp.SiteID, topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentProviderEpay)
 	return false, nil
 }
 
@@ -530,6 +577,9 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		}
 
 		if topUp.Status != common.TopUpStatusPending {
+			return common.NewMessage("Order is not pending payment and cannot be completed")
+		}
+		if topUp.SiteID > 0 {
 			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
 

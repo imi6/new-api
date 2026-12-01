@@ -178,6 +178,15 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if quota == 0 {
 		return true, nil
 	}
+	if common.SubsiteSQLWalletEnabled {
+		reserved, err := reserveUserQuotaDB(id, quota)
+		if reserved {
+			if cacheErr := cacheDecrUserQuota(id, int64(quota)); cacheErr != nil {
+				common.SysError(common.LogText("failed to decrease user quota: %s", cacheErr.Error()))
+			}
+		}
+		return reserved, err
+	}
 	if !common.RedisEnabled {
 		return reserveUserQuotaDB(id, quota)
 	}

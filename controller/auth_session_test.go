@@ -1,13 +1,25 @@
 package controller
 
 import (
+	"context"
+	"encoding/base64"
+	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -15,6 +27,583 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestSubsiteAuthenticationBoundary(t *testing.T) {
+	for _, database := range []struct {
+		name, env string
+		typ       common.DatabaseType
+	}{
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "AUDIT_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "AUDIT_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+	} {
+		t.Run(database.name, func(t *testing.T) {
+			dsn := os.Getenv(database.env)
+			if database.env != "" && dsn == "" {
+				t.Skip(database.env + " is not configured")
+			}
+			verifySubsiteAuthenticationBoundary(t, database.name, dsn, database.typ)
+		})
+	}
+}
+
+func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, databaseType common.DatabaseType) {
+	t.Helper()
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	previousRedis, previousSecure := common.RedisEnabled, common.SessionCookieSecure
+	previousRegister, previousPasswordRegister := common.RegisterEnabled, common.PasswordRegisterEnabled
+	previousVerification, previousPasswordLogin := common.EmailVerificationEnabled, common.PasswordLoginEnabled
+	previousTurnstile := common.TurnstileCheckEnabled
+	previousEncrypted, previousSecret := common.PasswordLoginEncryptionEnabled, common.SessionSecret
+	previousSMTPServer, previousSMTPFrom := common.SMTPServer, common.SMTPFrom
+	previousBonus := common.QuotaForNewUser
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMainType, previousLogType)
+		common.RedisEnabled, common.SessionCookieSecure = previousRedis, previousSecure
+		common.RegisterEnabled, common.PasswordRegisterEnabled = previousRegister, previousPasswordRegister
+		common.EmailVerificationEnabled, common.PasswordLoginEnabled = previousVerification, previousPasswordLogin
+		common.TurnstileCheckEnabled = previousTurnstile
+		common.PasswordLoginEncryptionEnabled, common.SessionSecret = previousEncrypted, previousSecret
+		common.SMTPServer, common.SMTPFrom = previousSMTPServer, previousSMTPFrom
+		common.QuotaForNewUser = previousBonus
+	})
+	t.Setenv("SUBSITE_MAIN_HOSTS", "main.example.com,api.example.com")
+	var db *gorm.DB
+	if databaseType == common.DatabaseTypeSQLite {
+		var err error
+		db, err = gorm.Open(sqlite.Open(t.TempDir()+"/auth.db?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)"), &gorm.Config{})
+		require.NoError(t, err)
+		connection, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = connection.Close() })
+	} else {
+		db, _ = newAuditTestDatabase(t, database, dsn)
+	}
+	common.SetDatabaseTypes(databaseType, databaseType)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserIDReservation{}, &model.UserSession{}, &model.AuthFlow{}, &model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteAudit{}, &model.SubsiteNotice{}, &model.SubsiteOAuthIdentity{}, &model.SubsiteTakeover{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.Log{}, &model.AuditLog{}, &model.Token{}))
+	model.DB, model.LOG_DB = db, db
+	common.RedisEnabled, common.SessionCookieSecure = false, true
+	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled, common.PasswordLoginEnabled = true, true, true, true
+	common.PasswordLoginEncryptionEnabled = false
+	common.TurnstileCheckEnabled = false
+	common.SessionSecret = "subsite-authentication-test-secret"
+	common.SMTPServer, common.SMTPFrom, common.QuotaForNewUser = "smtp.example.com", "sender@example.com", 9000
+
+	site := &model.Subsite{OwnerID: 12, Slug: "site", Name: "Site", Status: model.SubsiteActive, GitHubMode: "custom", GitHubClientID: "test-github-id", GitHubClientSecret: "site-specific-settings-version", GoogleMode: "custom", GoogleClientID: "test-google-id", GoogleClientSecret: "site-specific-google-version"}
+	site.LinuxDOMode, site.LinuxDOClientID, site.LinuxDOClientSecret = "custom", "test-linuxdo-id", "site-specific-linuxdo-version"
+	require.NoError(t, db.Create(site).Error)
+	domain := &model.SubsiteDomain{SiteID: site.ID, Host: "site.example.com", Status: model.SubsiteActive, TXTValue: "newapi-domain-proof"}
+	require.NoError(t, db.Create(domain).Error)
+	require.NoError(t, db.Create(&model.SubsiteDomain{SiteID: site.ID, Host: "alias.example.com", Status: model.SubsiteActive}).Error)
+	require.NoError(t, db.Create(&model.SubsiteDomain{SiteID: site.ID, Host: "disabled.example.com", Status: model.SubsiteSuspended}).Error)
+	boundary, err := middleware.SubsiteBoundaryFromEnvironment()
+	require.NoError(t, err)
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(boundary)
+	router.GET("/api/status", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.POST("/api/user/register", Register)
+	router.POST("/api/user/login", Login)
+	router.POST("/api/user/auth/refresh", RefreshAuth)
+	router.POST("/api/user/reset", ResetPassword)
+	router.POST("/api/oauth/state", GenerateOAuthCode)
+	router.POST("/api/oauth/subsite/enrollment/complete", CompleteSubsiteOAuthEnrollment)
+	router.GET("/api/oauth/subsite/start/:provider", StartInheritedSubsiteOAuth)
+	router.GET("/api/oauth/subsite/callback/:provider", FinishInheritedSubsiteOAuth)
+	router.GET("/api/oauth/wechat", WeChatAuth)
+	router.GET("/api/oauth/:provider", HandleOAuth)
+	router.GET("/api/user/self", middleware.UserAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/api/user/topup/self", middleware.UserAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.POST("/api/user/pay", middleware.UserAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	request := func(method, host, path, body, bearer string, options func(*http.Request)) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "https://"+host+path, strings.NewReader(body))
+		req.Header.Set("Origin", "https://"+host)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		if options != nil {
+			options(req)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, "unknown.example.com", "/api/status", "", "", func(req *http.Request) {
+		req.Header.Set("X-Forwarded-Host", "main.example.com")
+	}).Code)
+	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, "disabled.example.com", "/api/status", "", "", nil).Code)
+	assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "api.example.com", "/api/status", "", "", nil).Code)
+	proof := request(http.MethodGet, "site.example.com", "/.well-known/newapi-subsite", "", "", nil)
+	assert.Equal(t, http.StatusNoContent, proof.Code)
+	assert.Equal(t, "newapi-domain-proof", proof.Header().Get("X-NewAPI-Subsite-Verification"))
+	assert.Equal(t, "no-store", proof.Header().Get("Cache-Control"))
+	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, "unknown.example.com", "/.well-known/newapi-subsite", "", "", nil).Code)
+	t.Run("GitHub flow binds browser and exact domain", func(t *testing.T) {
+		response := request(http.MethodPost, "site.example.com", "/api/oauth/state", `{"provider":"github","intent":"login"}`, "", nil)
+		var result struct {
+			Success bool `json:"success"`
+			Data    struct {
+				State string `json:"flow_token"`
+				URL   string `json:"authorization_url"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		address, err := url.Parse(result.Data.URL)
+		require.NoError(t, err)
+		query := address.Query()
+		assert.Equal(t, "github.com", address.Host)
+		assert.Equal(t, "https://site.example.com/oauth/github", query.Get("redirect_uri"))
+		assert.Equal(t, "S256", query.Get("code_challenge_method"))
+		challenge, err := base64.RawURLEncoding.DecodeString(query.Get("code_challenge"))
+		require.NoError(t, err)
+		assert.Len(t, challenge, 32)
+		cookies := response.Result().Cookies()
+		require.Len(t, cookies, 1)
+		assert.True(t, cookies[0].Secure && cookies[0].HttpOnly)
+		path := "/api/oauth/github?error=access_denied&state=" + url.QueryEscape(result.Data.State)
+		withCookie := func(req *http.Request) { req.AddCookie(cookies[0]) }
+		match := model.AuthFlowMatch{Purpose: subsiteOAuthFlowPurpose, Provider: "github", Intent: model.AuthFlowIntentLogin}
+		request(http.MethodGet, "alias.example.com", path, "", "", withCookie)
+		request(http.MethodGet, "site.example.com", path, "", "", nil)
+		_, err = model.GetAuthFlow(result.Data.State, match)
+		require.NoError(t, err)
+		request(http.MethodGet, "site.example.com", path, "", "", withCookie)
+		_, err = model.GetAuthFlow(result.Data.State, match)
+		require.ErrorIs(t, err, model.ErrAuthFlowConsumed)
+	})
+	t.Run("Google includes a nonce and exact callback", func(t *testing.T) {
+		response := request(http.MethodPost, "site.example.com", "/api/oauth/state", `{"provider":"google","intent":"login"}`, "", nil)
+		var result struct {
+			Success bool `json:"success"`
+			Data    struct {
+				URL string `json:"authorization_url"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		address, err := url.Parse(result.Data.URL)
+		require.NoError(t, err)
+		assert.Equal(t, "accounts.google.com", address.Host)
+		assert.Equal(t, "https://site.example.com/oauth/google", address.Query().Get("redirect_uri"))
+		assert.NotEmpty(t, address.Query().Get("nonce"))
+		assert.Equal(t, "S256", address.Query().Get("code_challenge_method"))
+	})
+
+	t.Run("Inherited OAuth uses separate states, verifies both domains and redeems a ticket once", func(t *testing.T) {
+		t.Setenv("SUBSITE_OAUTH_CALLBACK_HOST", "main.example.com")
+		t.Setenv("SUBSITE_OAUTH_DINGTALK_CLIENT_ID", "platform-app")
+		t.Setenv("SUBSITE_OAUTH_DINGTALK_CLIENT_SECRET", "platform-secret")
+		require.NoError(t, db.Model(site).Update("dingtalk_mode", "inherit").Error)
+		response := request(http.MethodPost, "site.example.com", "/api/oauth/state", `{"provider":"dingtalk","intent":"login"}`, "", nil)
+		var started struct {
+			Success bool `json:"success"`
+			Data    struct {
+				State string `json:"flow_token"`
+				URL   string `json:"authorization_url"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &started))
+		require.True(t, started.Success, response.Body.String())
+		subsiteCookies := response.Result().Cookies()
+		require.Len(t, subsiteCookies, 1)
+		startURL, err := url.Parse(started.Data.URL)
+		require.NoError(t, err)
+		assert.Equal(t, "main.example.com", startURL.Host)
+		assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, "api.example.com", startURL.RequestURI(), "", "", nil).Code)
+		bridge := request(http.MethodGet, "main.example.com", startURL.RequestURI(), "", "", nil)
+		require.Equal(t, http.StatusFound, bridge.Code)
+		require.Len(t, bridge.Result().Cookies(), 1)
+		assert.Equal(t, subsiteOAuthBridgeCookie, bridge.Result().Cookies()[0].Name)
+		providerURL, err := url.Parse(bridge.Header().Get("Location"))
+		require.NoError(t, err)
+		assert.Equal(t, "login.dingtalk.com", providerURL.Host)
+		assert.Equal(t, "https://main.example.com/api/oauth/subsite/callback/dingtalk", providerURL.Query().Get("redirect_uri"))
+		assert.NotEqual(t, started.Data.State, providerURL.Query().Get("state"))
+		assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, "main.example.com", startURL.RequestURI(), "", "", nil).Code)
+		var bridgeFlow inheritedSubsiteOAuthFlow
+		bridgeMatch := model.AuthFlowMatch{Purpose: model.SubsiteOAuthBridgePurpose, Provider: "dingtalk", Intent: model.AuthFlowIntentLogin}
+		record, err := model.GetAuthFlow(providerURL.Query().Get("state"), bridgeMatch)
+		require.NoError(t, err)
+		require.NoError(t, common.UnmarshalJsonStr(record.Payload, &bridgeFlow))
+		path := "/api/oauth/subsite/callback/dingtalk?error=access_denied&state=" + url.QueryEscape(providerURL.Query().Get("state"))
+		assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, "main.example.com", path, "", "", nil).Code)
+		denied := request(http.MethodGet, "main.example.com", path, "", "", func(req *http.Request) { req.AddCookie(bridge.Result().Cookies()[0]) })
+		require.Equal(t, http.StatusFound, denied.Code)
+		assert.Contains(t, denied.Header().Get("Location"), "state="+url.QueryEscape(started.Data.State))
+
+		payload, err := common.Marshal(subsiteOAuthHandoff{Flow: bridgeFlow.subsiteOAuthFlow, Identity: oauth.OAuthUser{ProviderUserID: "dingtalk-subject"}, Emails: []string{"dingtalk@example.com"}})
+		require.NoError(t, err)
+		ticket, err := model.CreateSubsiteOAuthContinuation(db, model.SubsiteOAuthHandoffPurpose, "dingtalk", string(payload), time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		handoffPath := "/api/oauth/dingtalk?subsite_handoff=" + url.QueryEscape(ticket)
+		withCookie := func(req *http.Request) { req.AddCookie(subsiteCookies[0]) }
+		assert.NotContains(t, request(http.MethodGet, "alias.example.com", handoffPath, "", "", withCookie).Body.String(), `"success":true`)
+		assert.NotContains(t, request(http.MethodGet, "site.example.com", handoffPath, "", "", nil).Body.String(), `"success":true`)
+		t.Setenv("SUBSITE_OAUTH_DINGTALK_CLIENT_SECRET", "rotated-platform-secret")
+		assert.NotContains(t, request(http.MethodGet, "site.example.com", handoffPath, "", "", withCookie).Body.String(), `"success":true`)
+		t.Setenv("SUBSITE_OAUTH_DINGTALK_CLIENT_SECRET", "platform-secret")
+		require.Contains(t, request(http.MethodGet, "site.example.com", handoffPath, "", "", withCookie).Body.String(), `"success":true`)
+		assert.NotContains(t, request(http.MethodGet, "site.example.com", handoffPath, "", "", withCookie).Body.String(), `"success":true`)
+		var enrolled model.User
+		require.NoError(t, db.First(&enrolled, "email = ?", "dingtalk@example.com").Error)
+		assert.Equal(t, site.ID, enrolled.HomeSiteID)
+		staleTicket, err := model.CreateSubsiteOAuthContinuation(db, model.SubsiteOAuthHandoffPurpose, "dingtalk", string(payload), time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		require.NoError(t, db.Model(site).Updates(map[string]any{"dingtalk_mode": "off", "oauth_revision": 1}).Error)
+		require.NoError(t, db.Model(site).Updates(map[string]any{"dingtalk_mode": "inherit", "oauth_revision": 2}).Error)
+		stalePath := "/api/oauth/dingtalk?subsite_handoff=" + url.QueryEscape(staleTicket)
+		assert.NotContains(t, request(http.MethodGet, "site.example.com", stalePath, "", "", withCookie).Body.String(), `"success":true`)
+	})
+
+	const email = "subsite-user@example.com"
+	ctx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: "site.example.com", Site: site, Domain: domain})
+	mailKey := model.SubsiteVerificationKey(ctx, email)
+	common.RegisterVerificationCodeWithKey(mailKey, "abc123", common.EmailVerificationPurpose)
+	registration := `{"username":"site_user","password":"Passphrase-for-test","email":"subsite-user@example.com","verification_code":"abc123","home_site_id":999,"aff_code":"bad"}`
+	assert.Contains(t, request(http.MethodPost, "alias.example.com", "/api/user/register", registration, "", nil).Body.String(), "incorrect or has expired")
+	assert.Equal(t, http.StatusForbidden, request(http.MethodPost, "site.example.com", "/api/user/register", registration, "", func(req *http.Request) {
+		req.Header.Set("Origin", "https://alias.example.com")
+	}).Code)
+	response := request(http.MethodPost, "site.example.com", "/api/user/register", registration, "", nil)
+	require.Contains(t, response.Body.String(), `"success":true`)
+	var user model.User
+	require.NoError(t, db.First(&user, "username = ?", "site_user").Error)
+	assert.Equal(t, site.ID, user.HomeSiteID)
+	assert.Zero(t, user.Quota)
+	assert.Zero(t, user.InviterId)
+	var tokenCount int64
+	require.NoError(t, db.Model(&model.Token{}).Where("user_id = ?", user.Id).Count(&tokenCount).Error)
+	assert.Zero(t, tokenCount)
+	assert.False(t, common.VerifyCodeWithKey(mailKey, "abc123", common.EmailVerificationPurpose))
+	t.Run("Owner can issue a reset for a verified member on the platform domain once per minute", func(t *testing.T) {
+		main := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: "main.example.com"})
+		_, _, _, _, err := model.IssueOwnedSubsitePasswordReset(main, site.ID, user.Id, site.OwnerID+1)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		_, _, _, _, err = model.IssueOwnedSubsitePasswordReset(main, site.ID, user.Id+1000, site.OwnerID)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		platformDomain := model.SubsiteDomain{SiteID: site.ID, Host: "platform-site.example.com", Platform: true, Status: model.SubsiteActive}
+		require.NoError(t, db.Create(&platformDomain).Error)
+		actualSite, actualDomain, actualUser, token, err := model.IssueOwnedSubsitePasswordReset(main, site.ID, user.Id, site.OwnerID)
+		require.NoError(t, err)
+		assert.Equal(t, site.ID, actualSite.ID)
+		assert.Equal(t, platformDomain.Host, actualDomain.Host)
+		assert.Equal(t, email, actualUser.Email)
+		_, _, _, _, err = model.IssueOwnedSubsitePasswordReset(main, site.ID, user.Id, site.OwnerID)
+		require.ErrorIs(t, err, model.ErrSubsiteConflict)
+		var audit model.SubsiteAudit
+		require.NoError(t, db.Where("site_id = ? AND subject_id = ? AND action = ?", site.ID, user.Id, "user_reset_email").Take(&audit).Error)
+		assert.Equal(t, site.OwnerID, audit.ActorID)
+		target := model.WithSubsiteRequest(main, model.SubsiteRequest{Site: actualSite, Domain: actualDomain, Host: actualDomain.Host})
+		model.CancelSubsitePasswordReset(target, token)
+		payload, err := common.Marshal(PasswordResetRequest{Email: email, Token: token})
+		require.NoError(t, err)
+		assert.Contains(t, request(http.MethodPost, platformDomain.Host, "/api/user/reset", string(payload), "", nil).Body.String(), "invalid or has expired")
+	})
+	t.Run("OAuth registration keeps only the inviter from its own site", func(t *testing.T) {
+		inviter := model.User{Username: "platform-inviter", AffCode: "MAIN", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+		require.NoError(t, db.Transaction(inviter.CreateWithReservedID))
+		require.NoError(t, db.Model(&model.User{}).Where("id = ?", user.Id).Update("aff_code", "SITE").Error)
+		for _, trial := range []struct {
+			code string
+			want int
+		}{
+			{code: "MAIN", want: 0},
+			{code: "SITE", want: user.Id},
+		} {
+			candidate := &model.User{Username: "oauth-" + trial.code, Email: trial.code + "@example.com"}
+			err := db.Transaction(func(tx *gorm.DB) error {
+				_, err := model.ResolveSubsiteOAuthUser(tx, site.ID, "github", site.OAuthConfigVersion("github"), "subject-"+trial.code, trial.code, candidate)
+				return err
+			})
+			require.NoError(t, err)
+			assert.Equal(t, trial.want, candidate.InviterId)
+			assert.Zero(t, candidate.Quota)
+		}
+	})
+	t.Run("Linux DO registration requires a one-time platform email code on the originating domain", func(t *testing.T) {
+		const browser = "enrollment-browser"
+		const enrollmentEmail = "enrollment@example.com"
+		enrollment := subsiteOAuthEnrollment{
+			SiteID: site.ID, DomainScope: model.SubsiteAuthScope(ctx), BrowserProof: common.GenerateHMAC(browser), Version: site.OAuthConfigVersion("linuxdo"),
+			Provider: "linuxdo", Subject: "linuxdo-enrollment-subject", DisplayName: "Linux DO", Email: enrollmentEmail, EmailSentAt: time.Now().Unix(),
+		}
+		data, err := common.Marshal(enrollment)
+		require.NoError(t, err)
+		flowToken, err := model.CreateSubsiteOAuthEnrollment(db, string(data), time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		enrollment.EmailCodeMAC = subsiteOAuthEmailCodeMAC(flowToken, enrollmentEmail, "abc123")
+		confirmed, err := common.Marshal(enrollment)
+		require.NoError(t, err)
+		match := model.AuthFlowMatch{Purpose: model.SubsiteOAuthEnrollmentPurpose, Intent: model.AuthFlowIntentLogin}
+		updated, err := model.UpdateAuthFlowPayload(flowToken, match, string(data), string(confirmed))
+		require.NoError(t, err)
+		require.True(t, updated)
+		path := "/api/oauth/subsite/enrollment/complete"
+		validBody, err := common.Marshal(subsiteOAuthEnrollmentRequest{Token: flowToken, Email: enrollmentEmail, Code: "abc123"})
+		require.NoError(t, err)
+		withCookie := func(req *http.Request) { req.AddCookie(&http.Cookie{Name: subsiteOAuthCookie, Value: browser}) }
+		assert.NotContains(t, request(http.MethodPost, "alias.example.com", path, string(validBody), "", withCookie).Body.String(), `"success":true`)
+		assert.NotContains(t, request(http.MethodPost, "site.example.com", path, string(validBody), "", nil).Body.String(), `"success":true`)
+		wrongBody, err := common.Marshal(subsiteOAuthEnrollmentRequest{Token: flowToken, Email: enrollmentEmail, Code: "wrong1"})
+		require.NoError(t, err)
+		assert.Contains(t, request(http.MethodPost, "site.example.com", path, string(wrongBody), "", withCookie).Body.String(), "incorrect or has expired")
+		assert.Contains(t, request(http.MethodPost, "site.example.com", path, string(validBody), "", withCookie).Body.String(), `"success":true`)
+		assert.NotContains(t, request(http.MethodPost, "site.example.com", path, string(validBody), "", withCookie).Body.String(), `"success":true`)
+		var enrolledUser model.User
+		require.NoError(t, db.First(&enrolledUser, "email = ?", enrollmentEmail).Error)
+		assert.Equal(t, site.ID, enrolledUser.HomeSiteID)
+		_, err = model.GetAuthFlow(flowToken, match)
+		assert.ErrorIs(t, err, model.ErrAuthFlowConsumed)
+	})
+
+	login := `{"username":"site_user","password":"Passphrase-for-test"}`
+	logIn := func(host string) (string, *http.Cookie) {
+		t.Helper()
+		response := request(http.MethodPost, host, "/api/user/login", login, "", nil)
+		var result struct {
+			Success bool `json:"success"`
+			Data    struct {
+				AccessToken string `json:"access_token"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		require.NotEmpty(t, result.Data.AccessToken)
+		for _, cookie := range response.Result().Cookies() {
+			if cookie.Name == "__Host-new_api_refresh" {
+				assert.True(t, cookie.Secure)
+				assert.True(t, cookie.HttpOnly)
+				assert.Empty(t, cookie.Domain)
+				assert.Equal(t, "/", cookie.Path)
+				return result.Data.AccessToken, cookie
+			}
+		}
+		t.Fatal("未签发刷新 Cookie")
+		return "", nil
+	}
+	access, cookie := logIn("site.example.com")
+	assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "site.example.com", "/api/user/self", "", access, nil).Code)
+	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "alias.example.com", "/api/user/self", "", access, nil).Code)
+	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "main.example.com", "/api/user/self", "", access, nil).Code)
+	assert.Equal(t, http.StatusUnauthorized, request(http.MethodPost, "alias.example.com", "/api/user/auth/refresh", "", "", func(req *http.Request) { req.AddCookie(cookie) }).Code)
+	assert.Equal(t, http.StatusOK, request(http.MethodPost, "site.example.com", "/api/user/auth/refresh", "", "", func(req *http.Request) { req.AddCookie(cookie) }).Code)
+	assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodPost, "site.example.com", "/api/user/pay", "", access, nil).Code)
+	mainAccess, _ := logIn("main.example.com")
+	assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "main.example.com", "/api/user/self", "", mainAccess, nil).Code)
+	assert.Equal(t, http.StatusForbidden, request(http.MethodPost, "main.example.com", "/api/user/pay", "", mainAccess, nil).Code)
+
+	resetToken, err := model.CreateSubsitePasswordReset(ctx, &user)
+	require.NoError(t, err)
+	reset, err := common.Marshal(PasswordResetRequest{Email: email, Token: resetToken})
+	require.NoError(t, err)
+	assert.Contains(t, request(http.MethodPost, "alias.example.com", "/api/user/reset", string(reset), "", nil).Body.String(), "invalid or has expired")
+	assert.Contains(t, request(http.MethodPost, "site.example.com", "/api/user/reset", string(reset), "", nil).Body.String(), `"success":true`)
+	assert.Contains(t, request(http.MethodPost, "site.example.com", "/api/user/reset", string(reset), "", nil).Body.String(), "invalid or has expired")
+	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "main.example.com", "/api/user/self", "", mainAccess, nil).Code)
+	var activeSessions int64
+	require.NoError(t, db.Model(&model.UserSession{}).Where("user_id = ? AND status = ?", user.Id, model.UserSessionStatusActive).Count(&activeSessions).Error)
+	assert.Zero(t, activeSessions)
+
+	t.Run("platform recovery is host bound, expires, preserves MFA and is single use", func(t *testing.T) {
+		platformCtx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: "main.example.com"})
+		_, _, _, err := model.IssueSubsiteAccountRecovery(ctx, site.ID, user.Id, 99, "ticket-82")
+		require.ErrorIs(t, err, model.ErrSubsiteInvalid)
+		_, _, _, err = model.IssueSubsiteAccountRecovery(platformCtx, site.ID+1, user.Id, 99, "ticket-82")
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		require.NoError(t, db.Create(&model.TwoFA{UserId: user.Id, Secret: "test-mfa-secret", IsEnabled: true}).Error)
+
+		recipient, code, expiresAt, err := model.IssueSubsiteAccountRecovery(platformCtx, site.ID, user.Id, 99, "ticket-82")
+		require.NoError(t, err)
+		assert.Equal(t, email, recipient.Email)
+		assert.WithinDuration(t, time.Now().Add(10*time.Minute), expiresAt, time.Second)
+		_, _, _, err = model.IssueSubsiteAccountRecovery(platformCtx, site.ID, user.Id, 99, "ticket-82")
+		require.ErrorIs(t, err, model.ErrSubsiteConflict)
+		payload, err := common.Marshal(PasswordResetRequest{RecoveryCode: code})
+		require.NoError(t, err)
+		assert.Contains(t, request(http.MethodPost, "api.example.com", "/api/user/reset", string(payload), "", nil).Body.String(), "invalid or has expired")
+		assert.Contains(t, request(http.MethodPost, "site.example.com", "/api/user/reset", string(payload), "", nil).Body.String(), "invalid or has expired")
+		require.NoError(t, db.Model(&model.AuthFlow{}).Where("user_id = ? AND purpose = ?", user.Id, "subsite_account_recovery").Update("expires_at", time.Now().Add(-time.Second)).Error)
+		assert.Contains(t, request(http.MethodPost, "main.example.com", "/api/user/reset", string(payload), "", nil).Body.String(), "invalid or has expired")
+
+		_, code, _, err = model.IssueSubsiteAccountRecovery(platformCtx, site.ID, user.Id, 99, "ticket-82")
+		require.NoError(t, err)
+		payload, err = common.Marshal(PasswordResetRequest{RecoveryCode: code})
+		require.NoError(t, err)
+		result := request(http.MethodPost, "main.example.com", "/api/user/reset", string(payload), "", nil)
+		assert.Contains(t, result.Body.String(), `"success":true`)
+		assert.Equal(t, "no-store", result.Header().Get("Cache-Control"))
+		assert.Contains(t, request(http.MethodPost, "main.example.com", "/api/user/reset", string(payload), "", nil).Body.String(), "invalid or has expired")
+		mfa, err := model.GetTwoFAByUserId(user.Id)
+		require.NoError(t, err)
+		require.NotNil(t, mfa)
+		assert.True(t, mfa.IsEnabled)
+		var audit model.SubsiteAudit
+		require.NoError(t, db.Where("action = ? AND subject_id = ?", model.SubsiteRecoveryIssueAudit, user.Id).First(&audit).Error)
+		assert.Equal(t, 99, audit.ActorID)
+		assert.Equal(t, "ticket-82", audit.VerificationReference)
+	})
+
+	t.Run("platform recovery sends the credential only to the bound mailbox", func(t *testing.T) {
+		require.NoError(t, i18n.Init())
+		configureEmailDelivery(t, map[string]string{"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "sender@example.com"})
+		var sentCodes []string
+		http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
+			if len(sentCodes) == 2 {
+				t.Fatal("unexpected third delivery attempt")
+			}
+			var body struct {
+				To   []string `json:"to"`
+				HTML string   `json:"html"`
+			}
+			require.NoError(t, common.DecodeJson(request.Body, &body))
+			assert.Equal(t, []string{email}, body.To)
+			link := regexp.MustCompile(`href=['"]([^'"]+)['"]`).FindStringSubmatch(body.HTML)
+			require.Len(t, link, 2)
+			target, err := url.Parse(html.UnescapeString(link[1]))
+			require.NoError(t, err)
+			assert.Equal(t, "https", target.Scheme)
+			assert.Equal(t, "main.example.com", target.Host)
+			assert.Equal(t, "/reset", target.Path)
+			assert.Empty(t, target.RawQuery)
+			code, found := strings.CutPrefix(target.Fragment, "recovery=")
+			require.True(t, found)
+			require.NotEmpty(t, code)
+			sentCodes = append(sentCodes, code)
+			status := http.StatusOK
+			if len(sentCodes) == 1 {
+				status = http.StatusBadGateway
+			}
+			return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"id":"delivery-test-id"}`))}, nil
+		})
+		issue := func() (*httptest.ResponseRecorder, tokenAPIResponse) {
+			t.Helper()
+			c, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/admin/subsites/1/users/1/recovery", gin.H{"verification_reference": "ticket-83"}, 99)
+			c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}, {Key: "userId", Value: strconv.Itoa(user.Id)}}
+			c.Request = c.Request.WithContext(model.WithSubsiteRequest(c.Request.Context(), model.SubsiteRequest{Host: "main.example.com"}))
+			AdminIssueSubsiteAccountRecovery(c)
+			return recorder, decodeAPIResponse(t, recorder)
+		}
+		failed, result := issue()
+		require.False(t, result.Success)
+		require.Len(t, sentCodes, 1)
+		assert.NotContains(t, failed.Body.String(), sentCodes[0])
+		payload, err := common.Marshal(PasswordResetRequest{RecoveryCode: sentCodes[0]})
+		require.NoError(t, err)
+		assert.Contains(t, request(http.MethodPost, "main.example.com", "/api/user/reset", string(payload), "", nil).Body.String(), "invalid or has expired")
+		sent, result := issue()
+		require.True(t, result.Success, result.Message)
+		require.Len(t, sentCodes, 2)
+		assert.Equal(t, "no-store", sent.Header().Get("Cache-Control"))
+		assert.NotContains(t, sent.Body.String(), sentCodes[1])
+		var data map[string]int64
+		require.NoError(t, common.Unmarshal(result.Data, &data))
+		require.Len(t, data, 1)
+		assert.InDelta(t, time.Now().Add(model.SubsiteAccountRecoveryTTL).Unix(), data["expires_at"], 1)
+		payload, err = common.Marshal(PasswordResetRequest{RecoveryCode: sentCodes[1]})
+		require.NoError(t, err)
+		assert.Contains(t, request(http.MethodPost, "main.example.com", "/api/user/reset", string(payload), "", nil).Body.String(), `"success":true`)
+	})
+
+	t.Run("sustained DNS failure disables the route and invalidates old credentials", func(t *testing.T) {
+		// 重置后的凭证属于当前域名版本，停用后即使重新开通也不应使用。
+		bundle, err := service.CreateRequestLoginSession(ctx, user.Id, 0, "password", "", "")
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "site.example.com", "/api/user/self", "", bundle.AccessToken, nil).Code)
+		staleTime := time.Now().Unix()
+		disabled, err := model.RecordSubsiteDomainRecheck(ctx, *domain, false, staleTime)
+		require.NoError(t, err)
+		assert.False(t, disabled)
+		var current model.SubsiteDomain
+		require.NoError(t, db.First(&current, domain.ID).Error)
+		assert.Equal(t, model.SubsiteActive, current.Status)
+
+		// 旧任务探测结果不能跨检查轮次并停用当前域名。
+		disabled, err = model.RecordSubsiteDomainRecheck(ctx, *domain, false, staleTime+3600)
+		require.NoError(t, err)
+		assert.False(t, disabled)
+		disabled, err = model.RecordSubsiteDomainRecheck(ctx, current, false, staleTime+1800)
+		require.NoError(t, err)
+		assert.True(t, disabled)
+		assert.Equal(t, http.StatusNotFound, request(http.MethodGet, "site.example.com", "/api/status", "", "", nil).Code)
+		require.NoError(t, db.Model(domain).Update("status", model.SubsiteActive).Error)
+		assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "site.example.com", "/api/user/self", "", bundle.AccessToken, nil).Code)
+		assert.Equal(t, http.StatusUnauthorized, request(http.MethodPost, "site.example.com", "/api/user/auth/refresh", "", "", func(req *http.Request) {
+			req.AddCookie(&http.Cookie{Name: "__Host-new_api_refresh", Value: bundle.RefreshToken})
+		}).Code)
+	})
+
+	t.Run("platform takeover grants commerce on the platform and retains after-sales access on the original site", func(t *testing.T) {
+		mainCtx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: "main.example.com"})
+		mainSession, err := service.CreateRequestLoginSession(mainCtx, user.Id, 0, "password", "", "")
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusForbidden, request(http.MethodPost, "main.example.com", "/api/user/pay", "", mainSession.AccessToken, nil).Code)
+		require.NoError(t, db.Model(site).Update("status", model.SubsiteClosed).Error)
+		require.NoError(t, db.Create(&model.SubsiteTakeover{SiteID: site.ID, UserID: user.Id, AcceptedAt: time.Now().Unix()}).Error)
+		assert.Equal(t, http.StatusNoContent, request(http.MethodPost, "main.example.com", "/api/user/pay", "", mainSession.AccessToken, nil).Code)
+		require.NoError(t, db.First(domain, domain.ID).Error)
+		localCtx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: "site.example.com", Site: site, Domain: domain})
+		localSession, err := service.CreateRequestLoginSession(localCtx, user.Id, 0, "password", "", "")
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "site.example.com", "/api/user/topup/self", "", localSession.AccessToken, nil).Code)
+		assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodPost, "site.example.com", "/api/user/pay", "", localSession.AccessToken, nil).Code)
+	})
+
+	t.Run("concurrent session issuance keeps both account-wide limits", func(t *testing.T) {
+		previousActiveLimit, previousIssuanceLimit := common.UserSessionActiveLimit, common.UserSessionIssuanceLimit
+		t.Cleanup(func() {
+			common.UserSessionActiveLimit, common.UserSessionIssuanceLimit = previousActiveLimit, previousIssuanceLimit
+		})
+		for _, tc := range []struct {
+			name                 string
+			active, issued       int
+			withVerificationFlow bool
+			limitError           error
+		}{
+			{"active", 1, 5, false, model.ErrUserSessionLimit},
+			{"issuance", 5, 1, true, model.ErrUserSessionIssuanceLimit},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				common.UserSessionActiveLimit, common.UserSessionIssuanceLimit = tc.active, tc.issued
+				member := &model.User{Username: "login-limit-" + tc.name, AffCode: "limit-" + tc.name, HomeSiteID: site.ID, Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+				require.NoError(t, db.Transaction(member.CreateWithReservedID))
+				regularLogin := func() error {
+					_, err := service.CreateRequestLoginSession(ctx, member.Id, member.AuthVersion, "password", "", "")
+					return err
+				}
+				secondLogin := regularLogin
+				if tc.withVerificationFlow {
+					token, _, err := model.CreateAuthFlow(model.AuthFlowCreate{Purpose: model.AuthFlowPurposeLoginVerification, UserId: member.Id, ExpiresAt: time.Now().Add(time.Minute)})
+					require.NoError(t, err)
+					session := &model.UserSession{SID: "verified-limit-session", UserID: member.Id, UserAuthVersion: member.AuthVersion,
+						Status: model.UserSessionStatusActive, RefreshHash: "verification-test-digest", LoginMethod: "password", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+					secondLogin = func() error {
+						return model.CreateUserSessionFromLoginFlow(token, session, model.SubsiteOAuthLogin{}, func(*gorm.DB, *model.AuthFlow, *model.UserVerificationState) error { return nil })
+					}
+				}
+				start, results := make(chan struct{}), make(chan error, 2)
+				for _, login := range []func() error{regularLogin, secondLogin} {
+					go func() {
+						<-start
+						results <- login()
+					}()
+				}
+				close(start)
+				first, second := <-results, <-results
+				if first != nil {
+					first, second = second, first
+				}
+				assert.NoError(t, first)
+				assert.ErrorIs(t, second, tc.limitError)
+				var count int64
+				require.NoError(t, db.Model(&model.UserSession{}).Where("user_id = ?", member.Id).Count(&count).Error)
+				assert.EqualValues(t, 1, count)
+			})
+		}
+	})
+}
 
 func TestAuthLogoutRejectsRefreshCookieSessionMismatch(t *testing.T) {
 	previousDB := model.DB

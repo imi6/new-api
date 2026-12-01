@@ -403,11 +403,12 @@ func applyUserQuotaUsage(db *gorm.DB, id int, usedDelta int, walletDelta int, qu
 		args = append(args, requestDelta)
 	}
 	args = append(args, id)
+	table := db.NamingStrategy.TableName("User")
 	if quotaDelta <= 0 || !system_setting.TelegramBotEnabled() {
-		return db.Exec("UPDATE users SET "+strings.Join(sets, ", ")+" WHERE id = ?", args...).Error
+		return db.Exec("UPDATE "+table+" SET "+strings.Join(sets, ", ")+" WHERE id = ?", args...).Error
 	}
 	applyRefund := func(tx *gorm.DB) error {
-		result := tx.Exec("UPDATE users SET "+strings.Join(sets, ", ")+" WHERE id = ?", args...)
+		result := tx.Exec("UPDATE "+table+" SET "+strings.Join(sets, ", ")+" WHERE id = ?", args...)
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error
 		}

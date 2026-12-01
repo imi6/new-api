@@ -88,6 +88,11 @@ export interface ApiResponse<T = unknown> {
 // ============================================================================
 
 export interface SystemStatus {
+  subsite_id?: number
+  subsite_status?: 'pending' | 'active' | 'suspended' | 'closed'
+  subsite_commerce_enabled?: boolean
+  subsite_telegram_trial_enabled?: boolean
+  subsite_telegram_security_url?: string
   success?: boolean
   message?: string
   data?: {
@@ -143,6 +148,9 @@ export interface SystemStatus {
   logo?: string
   github_oauth?: boolean
   github_client_id?: string
+  google_oauth?: boolean
+  wechat_oauth?: boolean
+  dingtalk_oauth?: boolean
   discord_oauth?: boolean
   discord_client_id?: string
   oidc_enabled?: boolean
@@ -164,6 +172,8 @@ export interface SystemStatus {
   WeChatAccountQRCodeImageURL?: string
   turnstile_check?: boolean
   turnstile_site_key?: string
+  captcha_provider?: 'turnstile' | 'tencent' | 'aliyun'
+  captcha_prefix?: string
   email_verification?: boolean
   self_use_mode_enabled?: boolean
   display_in_currency?: boolean

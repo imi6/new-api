@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
@@ -14,7 +15,16 @@ import (
 // GetCheckinStatus 获取用户签到状态和历史记录
 func GetCheckinStatus(c *gin.Context) {
 	setting := operation_setting.GetCheckinSetting()
-	if !setting.Enabled {
+	minQuota, maxQuota, enabled := setting.MinQuota, setting.MaxQuota, setting.Enabled
+	if siteID := middleware.CurrentSubsiteID(c); siteID > 0 {
+		policy, err := model.GetSubsiteRewardPolicy(siteID)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		minQuota, maxQuota, enabled = policy.Checkin.Quota, policy.Checkin.Quota, policy.Checkin.Enabled
+	}
+	if !enabled {
 		common.ApiErrorT(c, "Check-in feature is not enabled")
 		return
 	}
@@ -31,9 +41,9 @@ func GetCheckinStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
-			"enabled":           setting.Enabled,
-			"min_quota":         setting.MinQuota,
-			"max_quota":         setting.MaxQuota,
+			"enabled":           enabled,
+			"min_quota":         minQuota,
+			"max_quota":         maxQuota,
 			"stats":             stats,
 			"business_date":     model.CheckinBusinessDate(time.Now()),
 			"business_timezone": time.Local.String(),
@@ -43,12 +53,6 @@ func GetCheckinStatus(c *gin.Context) {
 
 // DoCheckin 执行用户签到
 func DoCheckin(c *gin.Context) {
-	setting := operation_setting.GetCheckinSetting()
-	if !setting.Enabled {
-		common.ApiErrorT(c, "Check-in feature is not enabled")
-		return
-	}
-
 	userId := c.GetInt("id")
 
 	checkin, err := model.UserCheckin(userId)

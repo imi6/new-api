@@ -40,11 +40,14 @@ export type ResetPasswordSearchParams = {
   token?: string
 }
 
-type ResetPasswordConfirmProps = ResetPasswordSearchParams
+type ResetPasswordConfirmProps = ResetPasswordSearchParams & {
+  recoveryCode?: string
+}
 
 export function ResetPasswordConfirm({
   email,
   token,
+  recoveryCode,
 }: ResetPasswordConfirmProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -57,10 +60,10 @@ export function ResetPasswordConfirm({
     start: startCountdown,
   } = useCountdown({ initialSeconds: 30 })
 
-  const isValidResetLink = Boolean(email && token)
+  const isValidResetLink = Boolean(recoveryCode || (email && token))
 
   async function handleSubmit() {
-    if (!isValidResetLink || !email || !token) {
+    if (!isValidResetLink) {
       toast.error(t('Invalid reset link, please request a new password reset'))
       return
     }
@@ -68,15 +71,24 @@ export function ResetPasswordConfirm({
     startCountdown()
     setLoading(true)
     try {
-      const res = await api.post('/api/user/reset', { email, token }, {
+      const resetRequest = recoveryCode
+        ? { recovery_code: recoveryCode }
+        : { email, token }
+      const res = await api.post('/api/user/reset', resetRequest, {
+        skipAuthRefresh: true,
+        skipErrorHandler: true,
         skipBusinessError: true,
-      } as Record<string, unknown>)
+      })
 
       if (res?.data?.success) {
         const password = res.data.data
         setNewPassword(password)
         const copySuccess = await copyToClipboard(password)
-        if (copySuccess) {
+        if (recoveryCode) {
+          if (copySuccess) {
+            toast.success(t('Password has been copied to clipboard'))
+          }
+        } else if (copySuccess) {
           toast.success(
             t('Password reset and copied to clipboard: {{password}}', {
               password,
@@ -101,11 +113,7 @@ export function ResetPasswordConfirm({
     const copySuccess = await copyToClipboard(newPassword)
     if (copySuccess) {
       setCopied(true)
-      toast.success(
-        t('Password copied to clipboard: {{password}}', {
-          password: newPassword,
-        })
-      )
+      toast.success(t('Password has been copied to clipboard'))
       setTimeout(() => setCopied(false), 2000)
     }
   }
@@ -133,16 +141,18 @@ export function ResetPasswordConfirm({
             </Alert>
           )}
 
-          <div className='space-y-2'>
-            <Label htmlFor='email'>{t('Email')}</Label>
-            <Input
-              id='email'
-              type='email'
-              value={email || ''}
-              disabled
-              placeholder={t('Waiting for email...')}
-            />
-          </div>
+          {!recoveryCode && (
+            <div className='space-y-2'>
+              <Label htmlFor='email'>{t('Email')}</Label>
+              <Input
+                id='email'
+                type='email'
+                value={email || ''}
+                disabled
+                placeholder={t('Waiting for email...')}
+              />
+            </div>
+          )}
 
           {newPassword && (
             <div className='space-y-2'>

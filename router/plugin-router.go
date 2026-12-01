@@ -444,6 +444,10 @@ func pluginRouteRecovery() gin.HandlerFunc {
 func (d *pluginRouteDispatcher) dispatch(c *gin.Context) {
 	generation := d.registry.Generation()
 	if generation == nil || generation.RuntimeHandler() == nil {
+		if c.GetBool(middleware.SubsitePluginRouteOnlyKey) {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
 		c.Next()
 		return
 	}
@@ -468,6 +472,10 @@ func (d *pluginRouteDispatcher) dispatch(c *gin.Context) {
 		c.Abort()
 		return
 	}
+	if c.GetBool(middleware.SubsitePluginRouteOnlyKey) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
 
 	c.Request = c.Request.WithContext(originalContext)
 	if hadPreviousTag {
@@ -488,7 +496,7 @@ func (d *pluginRouteDispatcher) handOffNativeTaskQuery(c *gin.Context) {
 	if generation == nil || generation.RuntimeHandler() == nil {
 		return
 	}
-	task, exists, err := model.GetByTaskId(c.GetInt("id"), c.Param("task_id"))
+	task, exists, err := model.GetBySiteTaskID(c.GetInt("id"), c.Param("task_id"), middleware.CurrentSubsiteID(c))
 	if err != nil || !exists || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil {
 		return
 	}

@@ -240,6 +240,7 @@ export interface UserWalletData {
   username: string
   /** Current quota balance */
   quota: number
+  disputed_quota?: number
   /** Total used quota */
   used_quota: number
   /** Total request count */
