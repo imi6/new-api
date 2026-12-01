@@ -13,11 +13,12 @@ const SubsiteApplicationFeeOptionKey = "SubsiteApplicationFee"
 var ErrSubsiteApplicationFeeAmountRequired = errors.New("subsite application fee or threshold required")
 
 type SubsiteApplicationFeeSettings struct {
-	Enabled            bool   `json:"enabled"`
-	MinimumPaidQuota   int    `json:"minimum_paid_quota"`
-	FeeQuota           int    `json:"fee_quota"`
-	ApplicationEnabled *bool  `json:"application_enabled"`
-	Version            *int64 `json:"version"`
+	Enabled             bool   `json:"enabled"`
+	MinimumPaidQuota    int    `json:"minimum_paid_quota"`
+	FeeQuota            int    `json:"fee_quota"`
+	ApplicationEnabled  *bool  `json:"application_enabled"`
+	Version             *int64 `json:"version"`
+	DefaultMixedRebates *bool  `json:"default_mixed_rebates,omitempty"`
 }
 
 type SubsiteApplicationFeeOffer struct {
@@ -55,6 +56,9 @@ func readSubsiteApplicationFeeSettings(tx *gorm.DB) (SubsiteApplicationFeeSettin
 	if settings.ApplicationEnabled == nil {
 		settings.ApplicationEnabled = new(true)
 	}
+	if settings.DefaultMixedRebates == nil {
+		settings.DefaultMixedRebates = new(false)
+	}
 	if settings.Version == nil {
 		settings.Version = new(int64)
 	}
@@ -83,6 +87,9 @@ func SaveSubsiteApplicationFeeSettings(ctx context.Context, actor int, settings 
 		if settings.ApplicationEnabled == nil {
 			settings.ApplicationEnabled = current.ApplicationEnabled
 		}
+		if settings.DefaultMixedRebates == nil {
+			settings.DefaultMixedRebates = current.DefaultMixedRebates
+		}
 		settings.Version = new(*current.Version + 1)
 		value, err := common.Marshal(settings)
 		if err != nil {
@@ -106,6 +113,7 @@ func GetSubsiteApplicationFeeOffer(ctx context.Context, userID int) (SubsiteAppl
 func subsiteApplicationFeeOffer(tx *gorm.DB, userID int) (SubsiteApplicationFeeOffer, error) {
 	settings, _, err := readSubsiteApplicationFeeSettings(tx)
 	offer := SubsiteApplicationFeeOffer{SubsiteApplicationFeeSettings: settings}
+	offer.DefaultMixedRebates = nil
 	if err != nil || !*settings.ApplicationEnabled {
 		return offer, err
 	}

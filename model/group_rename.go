@@ -244,8 +244,21 @@ func UpdateGroupOption(key, value, expectedRevision string) error {
 		if expectedRevision != "" && expectedRevision != strconv.FormatInt(config.Revision, 10) {
 			return common.NewMessage("Group settings changed; reload the page before saving")
 		}
-		if raw, ok := values["GroupRatio"]; ok {
-			if err := checkGroupRatioChanges(tx, config, raw); err != nil {
+		rawRatios, changesBase := values["GroupRatio"]
+		_, changesSpecial := values["GroupGroupRatio"]
+		if changesBase || changesSpecial {
+			previous, err := loadGroupRenameOptionValues(tx)
+			if err != nil {
+				return err
+			}
+			if changesBase {
+				if err := checkGroupRatioChanges(tx, config, previous["GroupRatio"], rawRatios); err != nil {
+					return err
+				}
+			}
+			next := maps.Clone(previous)
+			maps.Copy(next, values)
+			if err := recordMainGroupWatchEvents(tx, previous, next); err != nil {
 				return err
 			}
 		}
@@ -265,17 +278,13 @@ func UpdateGroupOption(key, value, expectedRevision string) error {
 }
 
 // checkGroupRatioChanges 保护仍参与路由或结算的分组，也拒绝复用刚改掉的旧名。
-func checkGroupRatioChanges(tx *gorm.DB, config *common.GroupRenameAliasConfig, raw string) error {
+func checkGroupRatioChanges(tx *gorm.DB, config *common.GroupRenameAliasConfig, currentRaw, raw string) error {
 	var proposed map[string]float64
 	if common.UnmarshalJsonStr(raw, &proposed) != nil {
 		return common.NewMessage("Invalid group settings")
 	}
-	values, err := loadGroupRenameOptionValues(tx)
-	if err != nil {
-		return err
-	}
 	var current map[string]float64
-	_ = common.UnmarshalJsonStr(values["GroupRatio"], &current)
+	_ = common.UnmarshalJsonStr(currentRaw, &current)
 	for name := range proposed {
 		if _, existed := current[name]; !existed && config.ReservesName(name) {
 			return common.NewMessage("The group name {{group}} was renamed recently and cannot be used again yet", map[string]any{"group": name})
@@ -374,6 +383,15 @@ func checkGroupDeletion(tx *gorm.DB, config *common.GroupRenameAliasConfig, name
 			if slices.Contains(names, strings.TrimSpace(item)) {
 				return common.NewMessage("The group {{group}} is still assigned to channels; remove it from all channels before deleting it", map[string]any{"group": name})
 			}
+		}
+	}
+	keys := make([]string, 0, len(names))
+	for _, name := range names {
+		keys = append(keys, groupWatchKey(name))
+	}
+	for _, item := range []any{&GroupWatch{}, &GroupWatchEvent{}} {
+		if err := tx.Where("group_key IN ?", keys).Delete(item).Error; err != nil {
+			return err
 		}
 	}
 	return nil
@@ -515,6 +533,12 @@ func migrateGroupReferences(tx *gorm.DB, oldName, newName string) (*groupReferen
 			if err := tx.Model(reference.model).Where(groupExactMatch(column, oldName)).UpdateColumn(column, newName).Error; err != nil {
 				return nil, err
 			}
+		}
+	}
+	for _, item := range []any{&GroupWatch{}, &GroupWatchEvent{}} {
+		if err := tx.Model(item).Where("group_key = ?", groupWatchKey(oldName)).
+			UpdateColumns(map[string]any{"group_key": groupWatchKey(newName), "group_name": newName}).Error; err != nil {
+			return nil, err
 		}
 	}
 
