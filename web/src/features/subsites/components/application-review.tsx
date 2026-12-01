@@ -80,6 +80,16 @@ export function ApplicationReview(props: {
           <dt className='text-muted-foreground text-sm'>{t('Contact')}</dt>
           <dd className='break-words'>{props.application.contact || '—'}</dd>
         </div>
+        {props.application.reason && (
+          <div className='sm:col-span-2'>
+            <dt className='text-muted-foreground text-sm'>
+              {t('Application reason')}
+            </dt>
+            <dd className='break-words whitespace-pre-wrap'>
+              {props.application.reason}
+            </dd>
+          </div>
+        )}
       </dl>
       <div>
         <SubsiteStatusBadge status={props.application.status} />
