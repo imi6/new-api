@@ -46,6 +46,8 @@ export function useSubsiteVerification() {
       scope = 'subsite.application_fee'
     } else if (action.startsWith('application_review/')) {
       scope = 'subsite.application_review'
+    } else if (action.startsWith('domain_delete/')) {
+      scope = 'subsite.domain_delete'
     }
     const result = await verification.requestVerification({
       ...prompt,
