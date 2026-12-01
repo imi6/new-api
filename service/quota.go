@@ -333,7 +333,12 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
 	}
 	var tieredResult *billingexpr.TieredResult
-	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, BuildTieredTokenParams(usage, false, tieredUsedVars))
+	var tieredOk bool
+	var tieredQuota int
+	var tieredRes *billingexpr.TieredResult
+	if !responsesFailureWithoutUsage(relayInfo, usage) {
+		tieredOk, tieredQuota, tieredRes = TryTieredSettle(relayInfo, BuildTieredTokenParams(usage, false, tieredUsedVars))
+	}
 	if tieredOk {
 		tieredResult = tieredRes
 	}

@@ -35,8 +35,10 @@ export type SubsiteApplication = {
   name: string
   slug: string
   contact: string
+  reason?: string
   status: string
   review_note: string
+  created_at?: number
   fee?: { charged_quota: number; status: string }
 }
 
@@ -48,6 +50,7 @@ export type SubsiteApplicationFee = {
   version: number
 }
 export type SubsiteApplicationFeePolicy = SubsiteApplicationFee & {
+  default_mixed_rebates?: boolean
   platform_funding_enabled?: boolean
 }
 export type SubsiteApplicationOffer = SubsiteApplicationFee & {
@@ -108,6 +111,10 @@ export type SubsiteGroup = {
   description: string
   enabled: boolean
   authorized: boolean
+  configured?: boolean
+  platform?: string
+  revision?: number
+  create_only?: boolean
   base_ratio: number
   retail_ratio: number
   procurement_rate?: number | null
@@ -393,7 +400,7 @@ export type SubsiteSecurity = {
 
 export type ApplicationInput = Pick<
   SubsiteApplication,
-  'name' | 'slug' | 'contact'
+  'name' | 'slug' | 'contact' | 'reason'
 >
 export type CreateSubsiteInput = Pick<Subsite, 'name' | 'slug' | 'owner_id'>
 export type ReviewInput = {
@@ -423,6 +430,8 @@ async function read<T>(
 ): Promise<T> {
   return requireServerSuccess((await request).data).data
 }
+
+export const maxSubsiteGroupBatchSize = 300
 
 export const subsiteKeys = {
   applicationOffer: (userId: number | undefined) =>

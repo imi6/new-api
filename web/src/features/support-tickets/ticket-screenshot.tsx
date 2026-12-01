@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { ImageOff } from 'lucide-react'
+import { Download, ImageOff } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -123,6 +123,7 @@ export function TicketScreenshot(props: TicketScreenshotProps) {
     )
   }
   const label = t('Screenshot {{number}}', { number: props.number })
+  const extension = preview.blob.type === 'image/jpeg' ? 'jpg' : 'png'
   return (
     <div ref={holder}>
       <Dialog
@@ -130,6 +131,21 @@ export function TicketScreenshot(props: TicketScreenshotProps) {
         onOpenChange={setOpen}
         title={label}
         contentClassName='sm:max-w-4xl'
+        footer={
+          <Button
+            nativeButton={false}
+            variant='outline'
+            render={
+              <a
+                href={preview.url}
+                download={`screenshot-${props.number}.${extension}`}
+              />
+            }
+          >
+            <Download className='size-4' aria-hidden='true' />
+            {t('Download')}
+          </Button>
+        }
         trigger={
           <Button
             type='button'
