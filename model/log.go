@@ -57,8 +57,9 @@ func sanitizeClickHouseLikePattern(input string) (string, error) {
 
 type Log struct {
 	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
+	SiteID            int    `json:"site_id" gorm:"not null;default:0;index:idx_logs_site_created,priority:1"`
 	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
-	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
+	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_logs_site_created,priority:2"`
 	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
 	Content           string `json:"content"`
 	Username          string `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
@@ -100,6 +101,16 @@ func ensureLogRequestId(log *Log) {
 func createLog(log *Log) error {
 	ensureLogRequestId(log)
 	return LOG_DB.Create(log).Error
+}
+
+func recordLogSite(c *gin.Context) int {
+	if c != nil && c.Request != nil {
+		request, _ := GetSubsiteRequest(c.Request.Context())
+		if request.Site != nil {
+			return request.Site.ID
+		}
+	}
+	return 0
 }
 
 func clickHouseLogOrder(prefix string) string {
@@ -251,6 +262,10 @@ func RecordOperationAuditLog(logUserId, actorRole int, content string, ip string
 }
 
 func RecordTopupLog(userId int, content *common.Message, callerIp string, paymentMethod string, callbackPaymentMethod string) {
+	recordTopupLog(0, userId, content, callerIp, paymentMethod, callbackPaymentMethod)
+}
+
+func recordTopupLog(siteID, userId int, content *common.Message, callerIp string, paymentMethod string, callbackPaymentMethod string) {
 	username, _ := GetUsernameById(userId, false)
 	other := NewLogOther()
 	other.MergeAdmin(map[string]any{
@@ -266,6 +281,7 @@ func RecordTopupLog(userId int, content *common.Message, callerIp string, paymen
 		Username:  username,
 		CreatedAt: common.GetTimestamp(),
 		Type:      LogTypeTopup,
+		SiteID:    siteID,
 		Content:   other.setContent([]*common.Message{content}),
 		Ip:        callerIp,
 		Other:     other.JSONString(),
@@ -295,6 +311,7 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		Username:         username,
 		CreatedAt:        common.GetTimestamp(),
 		Type:             LogTypeError,
+		SiteID:           recordLogSite(c),
 		Content:          content,
 		PromptTokens:     0,
 		CompletionTokens: 0,
@@ -364,6 +381,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		Username:         username,
 		CreatedAt:        createdAt,
 		Type:             LogTypeConsume,
+		SiteID:           recordLogSite(c),
 		Content:          content,
 		PromptTokens:     params.PromptTokens,
 		CompletionTokens: params.CompletionTokens,
@@ -398,6 +416,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 			cacheCreationTokens, _ = other.public["cache_write_tokens"].(int)
 		}
 		LogQuotaData(QuotaDataLogParams{
+			SiteID:              log.SiteID,
 			UserID:              userId,
 			Username:            username,
 			ModelName:           params.ModelName,
@@ -416,6 +435,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 
 type RecordTaskBillingLogParams struct {
 	UserId    int
+	SiteID    int
 	LogType   int
 	Content   []*common.Message
 	ChannelId int
@@ -442,6 +462,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 	other := params.Other
 	log := &Log{
 		UserId:    params.UserId,
+		SiteID:    params.SiteID,
 		Username:  username,
 		CreatedAt: createdAt,
 		Type:      params.LogType,
@@ -464,6 +485,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 			nodeName = common.NodeName
 		}
 		LogQuotaData(QuotaDataLogParams{
+			SiteID:    params.SiteID,
 			UserID:    params.UserId,
 			Username:  username,
 			ModelName: params.ModelName,
@@ -480,6 +502,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 // LogFilter is the usage-log search shared by the log list and the log export.
 // Username and Channel are administrator filters.
 type LogFilter struct {
+	SiteID            *int
 	Type              int
 	StartTimestamp    int64
 	EndTimestamp      int64
@@ -494,6 +517,9 @@ type LogFilter struct {
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	var err error
+	if f.SiteID != nil {
+		tx = tx.Where("logs.site_id = ?", *f.SiteID)
+	}
 	if f.Type != LogTypeUnknown {
 		tx = tx.Where("logs.type = ?", f.Type)
 	}
@@ -690,11 +716,20 @@ type Stat struct {
 	Tpm   int `json:"tpm"`
 }
 
-func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string) (stat Stat, err error) {
+type UserLogScope struct {
+	UserID int
+	SiteID int
+}
+
+func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, scope ...UserLogScope) (stat Stat, err error) {
 	tx := LOG_DB.Table("logs").Select("COALESCE(sum(quota), 0) quota")
 
 	// 为rpm和tpm创建单独的查询
 	rpmTpmQuery := LOG_DB.Table("logs").Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
+	if len(scope) > 0 {
+		tx = tx.Where("user_id = ? AND site_id = ?", scope[0].UserID, scope[0].SiteID)
+		rpmTpmQuery = rpmTpmQuery.Where("user_id = ? AND site_id = ?", scope[0].UserID, scope[0].SiteID)
+	}
 
 	if tx, err = applyExplicitLogTextFilter(tx, "username", username); err != nil {
 		return stat, err

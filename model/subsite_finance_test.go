@@ -1,0 +1,1340 @@
+package model
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	commonRelay "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
+)
+
+func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
+	for _, database := range []common.DatabaseType{common.DatabaseTypeSQLite, common.DatabaseTypeMySQL, common.DatabaseTypePostgreSQL} {
+		t.Run(string(database), func(t *testing.T) {
+			var driver gorm.Dialector
+			switch database {
+			case common.DatabaseTypeSQLite:
+				driver = sqlite.Open(":memory:")
+			case common.DatabaseTypeMySQL:
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case common.DatabaseTypePostgreSQL:
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: fmt.Sprintf("sf%x_", time.Now().UnixNano())}})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1)
+			oldDB, oldLogDB, oldType, oldLogType := DB, LOG_DB, common.MainDatabaseType(), common.LogDatabaseType()
+			oldQuotaPerUnit, oldRedis, oldBatch := common.QuotaPerUnit, common.RedisEnabled, common.BatchUpdateEnabled
+			DB, LOG_DB = db, db
+			common.SetMainDatabaseType(database)
+			common.SetLogDatabaseType(database)
+			common.QuotaPerUnit, common.RedisEnabled, common.BatchUpdateEnabled = 1, false, false
+			initCol()
+			models := []any{&User{}, &Option{}, &TopUp{}, &Log{}, &Subsite{}, &SubsiteApplication{}, &SubsiteOpeningFee{}, &SubsiteAudit{}, &SubsiteNotice{}, &SubsiteDomain{}, &GroupCacheStat{}, &PerfMetric{},
+				&SubsiteOwnerTransfer{}, &SubsiteGroup{}, &SubsiteUserGroup{}, &SupportTicket{}, &Task{}, &QuotaData{},
+				&SubsiteWallet{}, &SubsiteRechargeBatch{}, &SubsiteWalletHold{}, &SubsiteWalletAllocation{},
+				&SubsiteTeam{}, &SubsiteTeamMember{}, &SubsiteTeamFunding{}, &Token{},
+				&SubsiteCommissionEntry{}, &SubsiteCommissionTransfer{}, &SubsiteCommissionTransferAllocation{}, &SubsiteRefund{}, &SubsiteRefundAllocation{},
+				&SubsiteOperatingCredit{}, &SubsiteRedeemCode{}, &AffiliateWithdrawal{}, &AffiliateWithdrawalEvent{}, &AffiliateWithdrawalProof{},
+				&SubsiteWithdrawal{}, &SubsiteWithdrawalEvent{}, &SubsiteTakeover{}, &SubsiteRewardPolicy{}, &SubsiteRewardGrant{},
+				&SubsiteSubscriptionOffer{}, &SubsiteSubscriptionRefund{}, &SubsiteSubscriptionSettlementResolution{}, &SubscriptionPlan{}, &SubscriptionOrder{}, &UserSubscription{}, &SubscriptionPreConsumeRecord{},
+				&SubsiteInvitationRebate{}, &SubsitePaymentDispute{}, &SubsiteDisputeCorrection{}, &SubsiteUsageCorrection{},
+				&TelegramBotTrialConfig{}, &TelegramBotTrialDay{}, &TelegramBotTrialClaim{}, &TelegramBotConfig{}, &TelegramBotConnection{}, &TelegramBotOutbox{}, &TelegramLowBalanceState{}, &Checkin{}}
+			t.Cleanup(func() {
+				assert.NoError(t, db.Migrator().DropTable(models...))
+				DB, LOG_DB = oldDB, oldLogDB
+				common.SetMainDatabaseType(oldType)
+				common.SetLogDatabaseType(oldLogType)
+				common.QuotaPerUnit, common.RedisEnabled, common.BatchUpdateEnabled = oldQuotaPerUnit, oldRedis, oldBatch
+				initCol()
+				assert.NoError(t, sqlDB.Close())
+			})
+			versionQuery := "SELECT version()"
+			if database == common.DatabaseTypeSQLite {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("database=%s version=%s", database, version)
+			// 保留旧账单和付款凭证，再验证两次迁移以及新增分站字段。
+			type previousTopUp struct {
+				Id              int
+				UserId          int `gorm:"index"`
+				Amount          int64
+				Money           float64
+				TradeNo         string `gorm:"unique;type:varchar(255);index"`
+				PaymentMethod   string `gorm:"type:varchar(50)"`
+				PaymentProvider string `gorm:"type:varchar(50);default:''"`
+				Gateway         string `gorm:"type:varchar(64)"`
+				CreateTime      int64
+				CompleteTime    int64
+				Status          string
+			}
+			type previousProof struct {
+				TransactionID string `gorm:"size:64;primaryKey"`
+				WithdrawalID  int64  `gorm:"not null;uniqueIndex"`
+			}
+			legacyTopUps := db.NamingStrategy.TableName("TopUp")
+			legacyProofs := db.NamingStrategy.TableName("AffiliateWithdrawalProof")
+			require.NoError(t, db.Table(legacyTopUps).AutoMigrate(&previousTopUp{}))
+			require.NoError(t, db.Table(legacyProofs).AutoMigrate(&previousProof{}))
+			historicHash := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+			require.NoError(t, db.Table(legacyProofs).Create(&previousProof{TransactionID: historicHash, WithdrawalID: 1}).Error)
+			require.NoError(t, db.Table(legacyTopUps).Create(&previousTopUp{UserId: 1, TradeNo: "historical", Amount: 100,
+				Status: common.TopUpStatusSuccess, PaymentMethod: "alipay", PaymentProvider: PaymentProviderEpay}).Error)
+			type previousGroupCacheStat struct {
+				Id              int
+				GroupName       string `gorm:"type:varchar(64);uniqueIndex:idx_group_cache_stat_minute,priority:1"`
+				MinuteTs        int64  `gorm:"uniqueIndex:idx_group_cache_stat_minute,priority:2;index:idx_group_cache_stat_ts"`
+				InputTokens     int64
+				CacheReadTokens int64
+			}
+			cacheTable := db.NamingStrategy.TableName("GroupCacheStat")
+			require.NoError(t, db.Table(cacheTable).AutoMigrate(&previousGroupCacheStat{}))
+			require.NoError(t, db.Table(cacheTable).Create(&previousGroupCacheStat{GroupName: "default", MinuteTs: 60, InputTokens: 120, CacheReadTokens: 100}).Error)
+			for range 2 {
+				require.NoError(t, migrateSubsiteWithdrawalProof(db))
+				require.NoError(t, db.AutoMigrate(models...))
+				require.NoError(t, dropLegacyGroupCacheIndex(db))
+			}
+			verifySubsiteGroupMetrics(t, db)
+			historicTask := Task{TaskID: "shared-task", UserId: 41, Platform: "history"}
+			subsiteTask := Task{TaskID: "shared-task", UserId: 41, Platform: "history", SiteID: 42, Status: TaskStatusInProgress}
+			require.NoError(t, db.Create(&historicTask).Error)
+			require.NoError(t, db.Create(&subsiteTask).Error)
+			subsiteTask.Status = TaskStatusSuccess
+			subsiteTask.SubsiteSettlementPending = true
+			subsiteTask.Quota = 9
+			won, err := subsiteTask.UpdateWithStatus(TaskStatusInProgress)
+			require.NoError(t, err)
+			require.True(t, won)
+			pending, err := ListPendingSubsiteTaskSettlements(t.Context(), 0)
+			require.NoError(t, err)
+			require.Len(t, pending, 1)
+			assert.Equal(t, subsiteTask.ID, pending[0].ID)
+			assert.Equal(t, 9, pending[0].Quota)
+			listed := TaskGetAllUserTask(41, 0, 10, SyncTaskQueryParams{SiteID: 42})
+			require.Len(t, listed, 1)
+			assert.Equal(t, subsiteTask.ID, listed[0].ID)
+			mainTask, exists, err := GetByTaskId(41, "shared-task")
+			require.NoError(t, err)
+			require.True(t, exists)
+			assert.Equal(t, historicTask.ID, mainTask.ID)
+			for _, row := range []QuotaDataLogParams{{UserID: 41, CreatedAt: 3600, UseGroup: "default", Quota: 10}, {UserID: 41, SiteID: 42, CreatedAt: 3600, UseGroup: "default", Quota: 3}} {
+				LogQuotaData(row)
+			}
+			SaveQuotaDataCache()
+			quotaRows, err := GetQuotaDataByUserId(41, 42, 0, 7200)
+			require.NoError(t, err)
+			require.Len(t, quotaRows, 1)
+			assert.Equal(t, 3, quotaRows[0].Quota)
+			flowRows, err := GetSelfFlowQuotaData(0, 7200, 41, 42)
+			require.NoError(t, err)
+			require.Len(t, flowRows, 1)
+			assert.Equal(t, 3, flowRows[0].Quota)
+			var legacyProof AffiliateWithdrawalProof
+			require.NoError(t, db.First(&legacyProof, "transaction_id = ?", historicHash).Error)
+			require.NotNil(t, legacyProof.WithdrawalID)
+			assert.EqualValues(t, 1, *legacyProof.WithdrawalID)
+			assert.Nil(t, legacyProof.SubsiteWithdrawalID)
+			historical := GetTopUpByTradeNo("historical")
+			require.NotNil(t, historical)
+			assert.Zero(t, historical.SiteID)
+			assert.Zero(t, historical.VerifiedPaidQuota)
+			owner := createRebateTestUser(t, "site-owner", User{Quota: 30})
+			site := Subsite{OwnerID: owner.Id, Name: "Site", Slug: "site", Status: SubsiteActive,
+				CommissionBPS: 10_000, SettlementDays: 7, WithdrawalsEnabled: true, MaxRedeemQuota: 4}
+			require.NoError(t, db.Create(&site).Error)
+			t.Run("domain-lifecycle", func(t *testing.T) {
+				now := time.Now()
+				first := SubsiteDomain{SiteID: site.ID, Host: "initial.example.com", Status: SubsiteActive, Platform: true}
+				previous := SubsiteDomain{SiteID: site.ID, Host: "old.example.com", Status: SubsiteActive, TXTValue: "old-proof"}
+				require.NoError(t, db.Create(&first).Error)
+				require.NoError(t, db.Create(&previous).Error)
+				preferred, err := PreferredSubsiteDomain(db, &site)
+				require.NoError(t, err)
+				assert.Equal(t, first.ID, preferred.ID)
+				override := site
+				override.PrimaryDomainID = previous.ID
+				preferred, err = PreferredSubsiteDomain(db, &override)
+				require.NoError(t, err)
+				assert.Equal(t, previous.ID, preferred.ID)
+				assert.ErrorIs(t, RetireSubsiteDomainTx(db, &override, &previous, true, now), ErrSubsiteConflict)
+				assert.ErrorIs(t, RetireSubsiteDomainTx(db, &site, &previous, false, now), ErrSubsiteConflict)
+				require.NoError(t, RetireSubsiteDomainTx(db, &site, &previous, true, now))
+				_, _, err = ResolveSubsiteHost(context.Background(), previous.Host)
+				require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+				preferred, err = PreferredSubsiteDomain(db, &override)
+				require.NoError(t, err)
+				assert.Equal(t, first.ID, preferred.ID)
+				replacement := SubsiteDomain{SiteID: site.ID, Host: previous.Host, Status: SubsitePending, TXTValue: "new-proof"}
+				require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+					return AddSubsiteDomainTx(tx, &replacement, now.Add(24*time.Hour))
+				}), ErrSubsiteConflict)
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					return AddSubsiteDomainTx(tx, &replacement, now.Add(subsiteDomainReuseDelay))
+				}))
+				require.NoError(t, db.First(&previous, previous.ID).Error)
+				assert.Equal(t, replacement.Host, previous.RetiredHost)
+				assert.Empty(t, previous.TXTValue)
+				assert.NotEqual(t, replacement.ID, previous.ID)
+			})
+			member := createRebateTestUser(t, "site-member", User{HomeSiteID: site.ID})
+			verifySubsiteSubscriptionIsolation(t, db, site, member)
+			verifySubsiteMixRebates(t, db, member)
+			t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+			policy := SubsiteRewardPolicy{
+				Checkin:       SubsiteRewardRule{Enabled: true, Quota: 2, DailyLimit: 2, TotalLimit: 2},
+				TelegramTrial: SubsiteRewardRule{Enabled: true, Quota: 3, DailyLimit: 3, TotalLimit: 3},
+			}
+			require.NoError(t, SaveSubsiteRewardPolicy(site.ID, owner.Id, policy))
+			firstCheckin, err := UserCheckin(member.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 2, firstCheckin.QuotaAwarded)
+			_, err = UserCheckin(member.Id)
+			require.Error(t, err)
+			rewardMember := createRebateTestUser(t, "reward-member", User{HomeSiteID: site.ID})
+			_, err = UserCheckin(rewardMember.Id)
+			assert.ErrorIs(t, err, ErrTelegramTrialBudgetExceeded)
+			rewardWallet, err := GetSubsiteWallet(site.ID, member.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 2, rewardWallet.Available)
+			require.NoError(t, db.Create(&TelegramBotConfig{ID: 1, Enabled: true, BotID: 123, BotUsername: "trial_test_bot", Version: 1}).Error)
+			t.Run("Telegram connection follows site policy", func(t *testing.T) {
+				t.Setenv("SUBSITE_COMMERCE_ENABLED", "false")
+				_, err := BeginTelegramBotOAuth(member.Id, TelegramBotPreferences{})
+				require.ErrorIs(t, err, ErrTelegramBotUnavailable)
+				t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+				intent, err := BeginTelegramBotOAuth(member.Id, TelegramBotPreferences{})
+				require.NoError(t, err)
+				assert.Equal(t, int64(123), intent.BotID)
+				require.NoError(t, db.Model(member).Update("telegram_id", "123456789").Error)
+				t.Setenv("SUBSITE_COMMERCE_ENABLED", "false")
+				require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+					return CompleteTelegramBotOAuthTx(tx, member.Id, "123456789", intent, true)
+				}), ErrTelegramBotUnavailable)
+				connection, err := GetTelegramBotConnection(member.Id)
+				require.NoError(t, err)
+				assert.Equal(t, TelegramBotUnconnected, connection.Status)
+			})
+			_, err = SaveTelegramBotTrialConfig(TelegramBotTrialConfig{Enabled: true, MinUserID: 1, Quota: 10, DailyLimit: 10, TotalLimit: 10})
+			require.NoError(t, err)
+			trialMember, trialIdentity := telegramTrialAccountFixture(t, 120)
+			require.NoError(t, db.Model(trialMember).Update("home_site_id", site.ID).Error)
+			trial, err := GetTelegramBotTrialConfigForSite(site.ID)
+			require.NoError(t, err)
+			assert.Equal(t, 3, trial.Quota)
+			_, granted, err := GrantTelegramTrial(trialIdentity, 99, trial.Version, TelegramTrialMembershipProof{})
+			require.ErrorIs(t, err, ErrTelegramTrialChanged)
+			assert.False(t, granted)
+			trialProof := TelegramTrialMembershipProof{ConfigVersion: trial.Version, SitePolicyVersion: trial.SitePolicyVersion}
+			claim, granted, err := GrantTelegramTrial(trialIdentity, 99, trial.Version, trialProof)
+			require.NoError(t, err)
+			assert.True(t, granted)
+			assert.Equal(t, 3, claim.Quota)
+			_, granted, err = GrantTelegramTrial(trialIdentity, 99, trial.Version, trialProof)
+			require.NoError(t, err)
+			assert.False(t, granted)
+			var mainAccount User
+			require.NoError(t, db.First(&mainAccount, trialMember.Id).Error)
+			assert.Equal(t, trialMember.Quota, mainAccount.Quota)
+			rewardWallet, err = GetSubsiteWallet(site.ID, trialMember.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 3, rewardWallet.Available)
+			mainTrial, err := GetTelegramBotTrialConfig()
+			require.NoError(t, err)
+			assert.Zero(t, mainTrial.TotalGranted)
+			otherTrial, otherIdentity := telegramTrialAccountFixture(t, 121)
+			require.NoError(t, db.Model(otherTrial).Update("home_site_id", site.ID).Error)
+			_, _, err = GrantTelegramTrial(otherIdentity, 100, trial.Version, trialProof)
+			assert.ErrorIs(t, err, ErrTelegramTrialBudgetExceeded)
+			oldBotEnabled := system_setting.TelegramBotEnabled()
+			t.Cleanup(func() { system_setting.SetTelegramBotEnabled(oldBotEnabled) })
+			system_setting.SetTelegramBotEnabled(true)
+			require.NoError(t, db.Model(&TelegramBotConnection{}).Where("user_id = ?", trialMember.Id).
+				Updates(map[string]any{"notify_enabled": true, "notify_top_up": true, "enabled_version": 1, "top_up_version": 1}).Error)
+			announcement := TelegramBusinessEvent{Key: "site-test-topup", Kind: "topup", SiteID: site.ID, UserID: trialMember.Id, AmountQuota: 3}
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return EnqueueTelegramBusinessEventTx(tx, &announcement) }))
+			var queued int64
+			require.NoError(t, db.Model(&TelegramBotOutbox{}).Count(&queued).Error)
+			assert.Zero(t, queued)
+			policy.Version, policy.TelegramNotifications = trial.SitePolicyVersion, true
+			require.NoError(t, SaveSubsiteRewardPolicy(site.ID, owner.Id, policy))
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return EnqueueTelegramBusinessEventTx(tx, &announcement) }))
+			require.NoError(t, db.Model(&TelegramBotOutbox{}).Count(&queued).Error)
+			assert.EqualValues(t, 1, queued)
+			policy.Version, policy.TelegramNotifications = policy.Version+1, false
+			require.NoError(t, SaveSubsiteRewardPolicy(site.ID, owner.Id, policy))
+			dispatch, err := TelegramBusinessEventStillValid(&announcement)
+			require.NoError(t, err)
+			assert.False(t, dispatch)
+			system_setting.SetTelegramBotEnabled(false)
+			// 后续回归使用独立成员，确保签到赠额不会计入实付佣金测试。
+			member = createRebateTestUser(t, "finance-member", User{HomeSiteID: site.ID})
+			orderNo := "checkout"
+			recharge := &TopUp{UserId: member.Id, SiteID: site.ID, Amount: 100, Money: 100,
+				TradeNo: orderNo, PaymentMethod: "alipay", PaymentProvider: PaymentProviderEpay, Gateway: "epay",
+				Status: common.TopUpStatusPending, QuotaSnapshot: 100, PaidMinor: 10_000, PaidCurrency: "CNY", EpayMerchantID: "merchant"}
+			require.NoError(t, recharge.Insert())
+			for _, invalid := range []struct{ amount, gateway, merchant string }{
+				{"99.999", "epay", "merchant"}, {"100", "other", "merchant"}, {"100.00", "epay", "other"},
+			} {
+				_, err := RechargeEpay(orderNo, "alipay", invalid.amount, invalid.gateway, invalid.merchant, "127.0.0.1")
+				assert.ErrorIs(t, err, ErrEpayCallbackMismatch)
+			}
+			require.Error(t, ManualCompleteTopUp(orderNo, "127.0.0.1"))
+			for replay := range 2 {
+				alreadyDone, err := RechargeEpay(orderNo, "alipay", "100.000", "epay", "merchant", "127.0.0.1")
+				require.NoError(t, err)
+				assert.Equal(t, replay == 1, alreadyDone)
+			}
+			var rechargeLogs []Log
+			require.NoError(t, LOG_DB.Where("user_id = ? AND type = ?", member.Id, LogTypeTopup).Find(&rechargeLogs).Error)
+			require.Len(t, rechargeLogs, 1)
+			assert.Equal(t, site.ID, rechargeLogs[0].SiteID)
+			require.NoError(t, db.First(&member, member.Id).Error)
+			assert.Zero(t, member.Quota)
+			assert.ErrorIs(t, ReserveSubsiteQuota(site.ID, owner.Id, "unexpected", 1, 0, 0), ErrSubsiteInvalidFinance)
+			require.NoError(t, ReserveSubsiteQuota(site.ID, member.Id, "usage", 35, 0, 0))
+			require.NoError(t, ResizeSubsiteQuota(site.ID, member.Id, "usage", 45))
+			require.NoError(t, ResizeSubsiteQuota(site.ID, member.Id, "usage", 25))
+			assert.ErrorIs(t, ResizeSubsiteQuota(site.ID, member.Id, "usage", 200), ErrSubsiteInsufficientQuota)
+			settlement := SubsiteUsageSettlement{SiteID: site.ID, UserID: member.Id, Reference: "usage", Quota: 20,
+				FloorUnits: 14 * SubsiteMoneyScale, ProcurementUnits: 17 * SubsiteMoneyScale, CommissionEligible: true}
+			for range 2 {
+				require.NoError(t, SettleSubsiteQuota(settlement))
+			}
+			assert.ErrorIs(t, ReleaseSubsiteQuota(site.ID, member.Id, "usage"), ErrSubsiteFinanceConflict)
+			refund, err := ReserveSubsiteRefund(site.ID, member.Id, orderNo, "refund", 80)
+			require.NoError(t, err)
+			assert.EqualValues(t, 8000, refund.PaidMinor)
+			assert.Equal(t, "CNY", refund.Currency)
+			assert.Equal(t, "queued", refund.Status)
+			assert.ErrorIs(t, ReserveSubsiteQuota(site.ID, member.Id, "excess", 1, 0, 0), ErrSubsiteInsufficientQuota)
+			assert.ErrorIs(t, ResolveSubsiteRefund(site.ID, member.Id, owner.Id, refund.Reference, "receipt", true), ErrSubsiteFinanceConflict)
+			firstOperator := createRebateTestUser(t, "refund-operator-one", User{})
+			secondOperator := createRebateTestUser(t, "refund-operator-two", User{})
+			operatorIDs := []int{firstOperator.Id, secondOperator.Id}
+			require.NoError(t, db.Model(&User{}).Where("id IN ?", operatorIDs).Update("role", common.RoleRootUser).Error)
+			if database != common.DatabaseTypeSQLite {
+				sqlDB.SetMaxOpenConns(len(operatorIDs))
+			}
+			startRefunds := make(chan struct{})
+			results := make(chan error, len(operatorIDs))
+			for _, operatorID := range operatorIDs {
+				go func() {
+					<-startRefunds
+					results <- StartSubsiteRefund(site.ID, member.Id, operatorID, refund.Reference)
+				}()
+			}
+			close(startRefunds)
+			started := 0
+			for range operatorIDs {
+				if err := <-results; err == nil {
+					started++
+				} else {
+					assert.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+				}
+			}
+			sqlDB.SetMaxOpenConns(1)
+			require.Equal(t, 1, started)
+			var startAudits []SubsiteAudit
+			require.NoError(t, db.Where("site_id = ? AND action = ? AND subject_id = ?", site.ID, "refund_start", refund.ID).Find(&startAudits).Error)
+			require.Len(t, startAudits, 1)
+			assert.Contains(t, operatorIDs, startAudits[0].ActorID)
+			assert.ErrorIs(t, StartSubsiteRefund(site.ID, member.Id, owner.Id, refund.Reference), ErrSubsiteFinanceConflict)
+			for range 2 {
+				require.NoError(t, ResolveSubsiteRefund(site.ID, member.Id, owner.Id, "refund", "receipt", true))
+			}
+			wallet, err := GetSubsiteWallet(site.ID, member.Id)
+			require.NoError(t, err)
+			assert.Zero(t, wallet.Available)
+			assert.Zero(t, wallet.Held)
+			cleared := common.GetTimestamp()
+			for range 2 {
+				require.NoError(t, MarkSubsiteRechargeCleared(site.ID, owner.Id, orderNo, 98*SubsiteMoneyScale, cleared))
+			}
+			assert.ErrorIs(t, MarkSubsiteRechargeCleared(site.ID, owner.Id, orderNo, 99*SubsiteMoneyScale, cleared), ErrSubsiteFinanceConflict)
+			var clearanceAudits int64
+			require.NoError(t, db.Model(&SubsiteAudit{}).Where("site_id = ? AND actor_id = ? AND action = ?", site.ID, owner.Id, "recharge_clear").Count(&clearanceAudits).Error)
+			assert.EqualValues(t, 1, clearanceAudits)
+			summary, err := GetSubsiteCommissionSummary(site.ID, owner.Id)
+			require.NoError(t, err)
+			assert.Zero(t, summary.AvailableUnits)
+			assert.EqualValues(t, 6*SubsiteMoneyScale, summary.PendingUnits)
+			require.NoError(t, db.Model(&SubsiteCommissionEntry{}).Where("reference = ?", "usage").Update("available_at", cleared-1).Error)
+			summary, err = GetSubsiteCommissionSummary(site.ID, owner.Id)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2_600_000, summary.AvailableUnits)
+			for range 2 {
+				require.NoError(t, TransferSubsiteCommissionToPlatform(site.ID, owner.Id, "payout-credit", SubsiteMoneyScale))
+			}
+			require.NoError(t, db.First(&owner, owner.Id).Error)
+			assert.Equal(t, 31, owner.Quota)
+			assert.Equal(t, 1, owner.UnpaidQuotaBalance)
+			codes, err := CreateSubsiteRedeemCodes(site.ID, owner.Id, 1, 2, 0, "platform", "operating", "customer reward")
+			require.NoError(t, err)
+			require.Len(t, codes, 2)
+			assert.NotEmpty(t, codes[0].Code)
+			replayed, err := CreateSubsiteRedeemCodes(site.ID, owner.Id, 1, 2, 0, "platform", "operating", "customer reward")
+			require.NoError(t, err)
+			assert.Equal(t, codes, replayed)
+			_, err = CreateSubsiteRedeemCodes(site.ID, owner.Id, 1, 2, 0, "platform", "operating", "other reward")
+			require.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+			for range 2 {
+				quota, err := RedeemSubsiteCode(site.ID, member.Id, codes[0].Code)
+				require.NoError(t, err)
+				assert.Equal(t, 1, quota)
+			}
+			require.NoError(t, RevokeSubsiteRedeemCode(site.ID, owner.Id, codes[1].ID))
+			require.NoError(t, db.First(&owner, owner.Id).Error)
+			assert.Equal(t, 30, owner.Quota)
+			expiresAt := common.GetTimestamp() + 3600
+			firstExpiry, err := CreateSubsiteRedeemCodes(site.ID, owner.Id, 1, 1, expiresAt, "platform", "expiry-first", "")
+			require.NoError(t, err)
+			secondExpiry, err := CreateSubsiteRedeemCodes(site.ID, owner.Id, 1, 1, expiresAt, "platform", "expiry-second", "")
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&SubsiteRedeemCode{}).Where("id IN ?", []int64{firstExpiry[0].ID, secondExpiry[0].ID}).Update("expires_at", common.GetTimestamp()-1).Error)
+			// 模拟首个批次入账失败，验证后续独立批次仍会归还资金。
+			require.NoError(t, db.Model(&SubsiteRedeemCode{}).Where("id = ?", firstExpiry[0].ID).Update("operation_id", 0).Error)
+			require.ErrorIs(t, ExpireSubsiteRedeemCodes(), gorm.ErrRecordNotFound)
+			var expired SubsiteRedeemCode
+			require.NoError(t, db.First(&expired, secondExpiry[0].ID).Error)
+			assert.Equal(t, "expired", expired.Status)
+			require.NoError(t, db.Model(&SubsiteRedeemCode{}).Where("id = ?", firstExpiry[0].ID).Update("operation_id", firstExpiry[0].OperationID).Error)
+			require.NoError(t, ExpireSubsiteRedeemCodes())
+			require.NoError(t, db.First(&owner, owner.Id).Error)
+			assert.Equal(t, 30, owner.Quota)
+			currentSettings, err := GetAffiliateCashSettings()
+			require.NoError(t, err)
+			settings, err := SaveAffiliateCashSettings(AffiliateCashSettings{WithdrawalEnabled: true, ExchangeRate: "1.5", MinimumWithdrawal: "1",
+				MinimumBasis: "requested", FeeMode: "fixed", FeeFixed: "0.1", CancelFeePolicy: "refund", FailedFeePolicy: "refund",
+				Currency: "USDT", Precision: 6, Version: currentSettings.Version, Networks: []AffiliateCashNetwork{{ID: "ethereum", Name: "Ethereum", Enabled: true}}})
+			require.NoError(t, err)
+			request := AffiliateWithdrawalRequest{Amount: "1.5", Network: "ethereum", Address: "account", RequestID: "payout", ConfigVersion: settings.Version}
+			order, err := CreateSubsiteWithdrawal(site.ID, owner.Id, request)
+			require.NoError(t, err)
+			assert.EqualValues(t, SubsiteMoneyScale, order.CommissionDebitUnits)
+			assert.Equal(t, "1.4", order.NetAmount)
+			replay, err := CreateSubsiteWithdrawal(site.ID, owner.Id, request)
+			require.NoError(t, err)
+			assert.Equal(t, order.ID, replay.ID)
+			approve := AffiliateWithdrawalAction{Action: "approve", RequestID: "approve", ExpectedVersion: order.Version}
+			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, approve)
+			require.NoError(t, err)
+			start := AffiliateWithdrawalAction{Action: "start", RequestID: "start", ExpectedVersion: order.Version}
+			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, start)
+			require.NoError(t, err)
+			summary, err = GetSubsiteCommissionSummary(site.ID, owner.Id)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1_000_000, summary.TransferredUnits)
+			assert.EqualValues(t, 1_000_000, summary.WithdrawalFrozenUnits)
+			assert.Zero(t, summary.WithdrawalPaidUnits)
+			_, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, false, AffiliateWithdrawalAction{Action: "cancel", RequestID: "cancel", ExpectedVersion: order.Version})
+			assert.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+			failure := AffiliateWithdrawalAction{Action: "fail_release", RequestID: "failed", Reason: "verified", UnpaidConfirmed: true, ExpectedVersion: order.Version}
+			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, failure)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", order.Status)
+			summary, err = GetSubsiteCommissionSummary(site.ID, owner.Id)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1_600_000, summary.AvailableUnits)
+			request.RequestID = "payable"
+			order, err = CreateSubsiteWithdrawal(site.ID, owner.Id, request)
+			require.NoError(t, err)
+			approve.ExpectedVersion = order.Version
+			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, approve)
+			require.NoError(t, err)
+			start.ExpectedVersion = order.Version
+			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, start)
+			require.NoError(t, err)
+			complete := AffiliateWithdrawalAction{Action: "complete", RequestID: "complete", ExpectedVersion: order.Version,
+				TransactionID: historicHash, Network: order.Network, Address: order.Address, ActualAmount: "1.4"}
+			_, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, complete)
+			require.Error(t, err)
+			complete.TransactionID = "aaaaaa0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, complete)
+			require.NoError(t, err)
+			assert.Equal(t, "completed", order.Status)
+			withdrawalReplay, err := ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, complete)
+			require.NoError(t, err)
+			assert.Equal(t, order.Version, withdrawalReplay.Version)
+			var proof AffiliateWithdrawalProof
+			require.NoError(t, db.First(&proof, "transaction_id = ?", complete.TransactionID).Error)
+			assert.Nil(t, proof.WithdrawalID)
+			require.NotNil(t, proof.SubsiteWithdrawalID)
+			assert.Equal(t, order.ID, *proof.SubsiteWithdrawalID)
+			summary, err = GetSubsiteCommissionSummary(site.ID, owner.Id)
+			require.NoError(t, err)
+			assert.Zero(t, summary.WithdrawalFrozenUnits)
+			assert.EqualValues(t, 1_400_000, summary.WithdrawalPaidUnits)
+			verifySubsitePaymentDisputes(t, db, settings.Version)
+			verifySubsiteOwnershipAndQuoteImpact(t, db)
+			verifySubsiteUsageCorrection(t, db)
+			verifySubsiteWalletHoldRecovery(t, db)
+
+			ctx := context.Background()
+			defaultOffer, err := GetSubsiteApplicationFeeOffer(ctx, owner.Id)
+			require.NoError(t, err)
+			require.NotNil(t, defaultOffer.ApplicationEnabled)
+			assert.True(t, *defaultOffer.ApplicationEnabled)
+			assert.True(t, defaultOffer.CanApply)
+			require.NoError(t, db.Create(&Option{Key: SubsiteApplicationFeeOptionKey, Value: `{"enabled":false,"minimum_paid_quota":0,"fee_quota":0}`}).Error)
+			defaultOffer, err = GetSubsiteApplicationFeeOffer(ctx, owner.Id)
+			require.NoError(t, err)
+			assert.True(t, *defaultOffer.ApplicationEnabled)
+			require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, SubsiteApplicationFeeSettings{Enabled: true, FeeQuota: 5, MinimumPaidQuota: 20}))
+			applicant := createRebateTestUser(t, "applicant", User{Quota: 15, UnpaidQuotaBalance: 2})
+			// 历史订单和人工补单都不能自动免除开站费。
+			require.NoError(t, db.Model(historical).Update("user_id", applicant.Id).Error)
+			input := SubsiteApplication{UserID: applicant.Id, Name: "Applicant", Slug: "applicant",
+				RequestID: new("6a73dc90-31b7-4d02-8d6b-a19f1c241505")}
+			application := input
+			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &application, true, 4), ErrSubsiteConflict)
+			require.NoError(t, SubmitSubsiteApplication(ctx, &application, true, 5))
+			assert.Equal(t, "held", application.Fee.Status)
+			applicationReplay := input
+			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5))
+			assert.Equal(t, application.ID, applicationReplay.ID)
+			applicationReplay = input
+			applicationReplay.Name = "Changed"
+			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5), ErrSubsiteConflict)
+			applicationReplay = input
+			applicationReplay.RequestID = new("b385126c-e862-4ad3-8ba8-928ede1b2a21")
+			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5), ErrSubsiteConflict)
+			require.NoError(t, db.First(&applicant, applicant.Id).Error)
+			assert.Equal(t, 10, applicant.Quota)
+			assert.Zero(t, applicant.UnpaidQuotaBalance)
+			applicationPolicy, err := GetSubsiteApplicationFeeSettings(ctx)
+			require.NoError(t, err)
+			applicationPolicy.ApplicationEnabled = new(false)
+			applicationPolicy.FeeQuota = 6
+			require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, applicationPolicy))
+			stalePolicy := applicationPolicy
+			stalePolicy.ApplicationEnabled = new(true)
+			assert.ErrorIs(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, stalePolicy), ErrSubsiteConflict)
+			closedOffer, err := GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
+			require.NoError(t, err)
+			assert.False(t, *closedOffer.ApplicationEnabled)
+			assert.False(t, closedOffer.CanApply)
+			applicationReplay = input
+			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5))
+			assert.Equal(t, application.ID, applicationReplay.ID)
+			require.NotNil(t, applicationReplay.Fee)
+			assert.Equal(t, 5, applicationReplay.Fee.ChargedQuota)
+			otherApplicant := createRebateTestUser(t, "other-applicant", User{Quota: 15})
+			other := input
+			other.UserID = otherApplicant.Id
+			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &other, true, 6), ErrSubsiteApplicationsClosed)
+			directOwner := createRebateTestUser(t, "direct-owner", User{})
+			require.NoError(t, CreateSubsite(ctx, &Subsite{OwnerID: directOwner.Id, Name: "Direct", Slug: "direct"}, owner.Id, ""))
+			for range 2 {
+				withdrawn, err := WithdrawSubsiteApplication(ctx, application.ID, applicant.Id)
+				require.NoError(t, err)
+				assert.Equal(t, "refunded", withdrawn.Fee.Status)
+			}
+			require.NoError(t, db.First(&applicant, applicant.Id).Error)
+			assert.Equal(t, 15, applicant.Quota)
+			assert.Equal(t, 2, applicant.UnpaidQuotaBalance)
+			applicationReplay = input
+			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5))
+			assert.Equal(t, application.ID, applicationReplay.ID)
+			assert.Equal(t, "withdrawn", applicationReplay.Status)
+			assert.Equal(t, "refunded", applicationReplay.Fee.Status)
+			applicationPolicy, err = GetSubsiteApplicationFeeSettings(ctx)
+			require.NoError(t, err)
+			applicationPolicy.ApplicationEnabled = new(true)
+			require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, applicationPolicy))
+			require.NoError(t, SubmitSubsiteApplication(ctx, &other, true, 6))
+			assert.NotEqual(t, application.ID, other.ID)
+			mainPayment := TopUp{UserId: applicant.Id, Amount: 20, Money: 20, TradeNo: "verified", PaymentMethod: "alipay",
+				PaymentProvider: PaymentProviderEpay, Gateway: "epay", Status: common.TopUpStatusPending}
+			require.NoError(t, mainPayment.Insert())
+			_, err = RechargeEpay(mainPayment.TradeNo, "alipay", "20", "epay", "", "127.0.0.1")
+			require.NoError(t, err)
+			var mainLog Log
+			require.NoError(t, LOG_DB.Where("user_id = ? AND type = ?", applicant.Id, LogTypeTopup).First(&mainLog).Error)
+			assert.Zero(t, mainLog.SiteID)
+			application = SubsiteApplication{UserID: applicant.Id, Name: "Applicant", Slug: "applicant"}
+			require.NoError(t, SubmitSubsiteApplication(ctx, &application, false, 0))
+			assert.Equal(t, "waived", application.Fee.Status)
+			assert.Equal(t, 20, application.Fee.VerifiedPaidQuota)
+
+			unusedCodes, err := CreateSubsiteRedeemCodes(site.ID, owner.Id, 1, 1, 0, "platform", "closure-code", "")
+			require.NoError(t, err)
+			require.Len(t, unusedCodes, 1)
+			latePayment := &TopUp{UserId: member.Id, SiteID: site.ID, Amount: 3, Money: 3, TradeNo: "closure-order",
+				PaymentMethod: "alipay", PaymentProvider: PaymentProviderEpay, Gateway: "epay", Status: common.TopUpStatusPending,
+				QuotaSnapshot: 3, PaidMinor: 300, PaidCurrency: "CNY", EpayMerchantID: "merchant"}
+			require.NoError(t, latePayment.Insert())
+			verifySubsiteTeamSettlement(t, db, site.ID)
+			verifySubsiteOverview(t, db)
+			beforeClosure, err := GetSubsiteClosureFinance(site.ID)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, beforeClosure.UnusedCodes)
+			assert.EqualValues(t, 1, beforeClosure.PendingTopUps)
+			require.NoError(t, db.Model(&site).Update("status", SubsiteClosed).Error)
+			require.NoError(t, ReconcileClosedSubsite(site.ID))
+			require.NoError(t, db.First(&owner, owner.Id).Error)
+			assert.Equal(t, 30, owner.Quota)
+			_, err = RechargeEpay(latePayment.TradeNo, "alipay", "3", "epay", "merchant", "127.0.0.1")
+			require.NoError(t, err)
+			for range 2 {
+				require.NoError(t, ReconcileClosedSubsites())
+			}
+			var lateBatch SubsiteRechargeBatch
+			require.NoError(t, db.Where("order_no = ?", latePayment.TradeNo).First(&lateBatch).Error)
+			var closureRefund SubsiteRefund
+			require.NoError(t, db.Where("site_id = ? AND status = ? AND batch_id = ?", site.ID, "queued", lateBatch.ID).First(&closureRefund).Error)
+			assert.EqualValues(t, 300, closureRefund.PaidMinor)
+			assert.Equal(t, 3, closureRefund.Quota)
+			afterClosure, err := GetSubsiteClosureFinance(site.ID)
+			require.NoError(t, err)
+			assert.Zero(t, afterClosure.UnusedCodes)
+			assert.Zero(t, afterClosure.PendingTopUps)
+			assert.Positive(t, afterClosure.PendingRefunds)
+			// 模拟旧版已冻结、是否实际发起付款未知的退款单。
+			require.NoError(t, db.Model(&closureRefund).Update("status", "pending").Error)
+			assert.ErrorIs(t, StartSubsiteRefund(site.ID, closureRefund.UserID, owner.Id, closureRefund.Reference), ErrSubsiteFinanceConflict)
+			require.NoError(t, ResolveSubsiteRefund(site.ID, closureRefund.UserID, owner.Id, closureRefund.Reference, "closure-refund", true))
+			wallet, err = GetSubsiteWallet(site.ID, member.Id)
+			require.NoError(t, err)
+			assert.Zero(t, wallet.Held)
+
+			takeoverOwner := createRebateTestUser(t, "takeover-owner", User{})
+			takeoverSite := Subsite{OwnerID: takeoverOwner.Id, Name: "Takeover", Slug: "takeover", Status: SubsiteActive, TakeoverEnabled: true}
+			require.NoError(t, db.Create(&takeoverSite).Error)
+			takeoverUser := createRebateTestUser(t, "takeover-user", User{HomeSiteID: takeoverSite.ID})
+			takeoverOrder := TopUp{UserId: takeoverUser.Id, SiteID: takeoverSite.ID, Amount: 6, Money: 6, TradeNo: "takeover-order",
+				PaymentMethod: "alipay", PaymentProvider: PaymentProviderEpay, Gateway: "epay", Status: common.TopUpStatusPending,
+				QuotaSnapshot: 6, PaidMinor: 600, PaidCurrency: "CNY", EpayMerchantID: "merchant"}
+			require.NoError(t, takeoverOrder.Insert())
+			lateTakeoverOrder := takeoverOrder
+			lateTakeoverOrder.Id, lateTakeoverOrder.TradeNo = 0, "late-takeover-order"
+			require.NoError(t, lateTakeoverOrder.Insert())
+			_, err = RechargeEpay(takeoverOrder.TradeNo, "alipay", "6", "epay", "merchant", "127.0.0.1")
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&takeoverSite).Update("status", SubsiteClosed).Error)
+			for range 2 {
+				require.NoError(t, AcceptSubsiteTakeover(ctx, takeoverUser.Id))
+			}
+			require.NoError(t, db.First(&takeoverUser, takeoverUser.Id).Error)
+			assert.Equal(t, 6, takeoverUser.Quota)
+			var transferred SubsiteRechargeBatch
+			require.NoError(t, db.First(&transferred, "order_no = ?", takeoverOrder.TradeNo).Error)
+			assert.Equal(t, 6, transferred.Transferred)
+			assert.Zero(t, transferred.Available)
+			_, err = RechargeEpay(lateTakeoverOrder.TradeNo, "alipay", "6", "epay", "merchant", "127.0.0.1")
+			require.NoError(t, err)
+			require.NoError(t, ReconcileClosedSubsite(takeoverSite.ID))
+			var lateTakeoverRefund SubsiteRefund
+			require.NoError(t, db.First(&lateTakeoverRefund, "site_id = ? AND status = ?", takeoverSite.ID, "queued").Error)
+			assert.EqualValues(t, 600, lateTakeoverRefund.PaidMinor)
+		})
+	}
+}
+
+func verifySubsiteGroupMetrics(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	group := []string{"default"}
+	for range 2 {
+		require.NoError(t, AddGroupCacheStat(&GroupCacheStat{SiteID: 42, GroupName: group[0], MinuteTs: 60, InputTokens: 20, CacheReadTokens: 5}))
+	}
+	mainCache, err := GetGroupCacheTotals(0, group, 60)
+	require.NoError(t, err)
+	require.Equal(t, []GroupCacheTotal{{GroupName: group[0], InputTokens: 120, CacheReadTokens: 100}}, mainCache)
+	subsiteCache, err := GetGroupCacheTotals(42, group, 60)
+	require.NoError(t, err)
+	require.Equal(t, []GroupCacheTotal{{GroupName: group[0], InputTokens: 40, CacheReadTokens: 10}}, subsiteCache)
+	for _, metric := range []PerfMetric{
+		{Group: group[0], BucketTs: 3600, ModelName: "main", RequestCount: 15},
+		{SiteID: 42, Group: group[0], BucketTs: 3600, ModelName: "subsite", RequestCount: 2},
+	} {
+		require.NoError(t, db.Create(&metric).Error)
+	}
+	buckets, err := GetPerfMetricGroupBuckets(42, group, 3600, 3600)
+	require.NoError(t, err)
+	require.Len(t, buckets, 1)
+	assert.EqualValues(t, 2, buckets[0].RequestCount)
+	models, err := GetPerfMetricGroupModels(42, group, 3600, 3600)
+	require.NoError(t, err)
+	require.Equal(t, []PerfMetricGroupModel{{GroupName: group[0], ModelName: "subsite", RequestCount: 2}}, models)
+}
+
+func verifySubsiteWalletHoldRecovery(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	owner := createRebateTestUser(t, "hold-review-owner", User{})
+	site := Subsite{OwnerID: owner.Id, Name: "Hold review", Slug: "hold-review", Status: SubsiteActive, SettlementDays: 7, CommissionBPS: 10000}
+	require.NoError(t, db.Create(&site).Error)
+	member := createRebateTestUser(t, "hold-review-member", User{HomeSiteID: site.ID})
+	ctx := t.Context()
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: member.Id, OrderNo: "hold-review-payment",
+			Quota: 60, Currency: "CNY", PaidMinor: 6000})
+	}))
+	quote := commonRelay.SubsiteRequestQuote{GroupID: 18, GroupName: "default", Revision: 4, RetailRatio: 2, FloorRatio: 1, ProcurementRate: new(0.8)}
+	for _, ref := range []string{"review-release", "review-charge", "review-known", "review-task"} {
+		require.NoError(t, ReserveSubsiteQuota(site.ID, member.Id, ref, 10, 0, 0, quote))
+	}
+	var release, charge SubsiteWalletHold
+	require.NoError(t, db.Where("reference = ?", "review-release").Take(&release).Error)
+	require.NoError(t, db.Where("reference = ?", "review-charge").Take(&charge).Error)
+	assert.ErrorIs(t, ResolveSubsiteWalletHold(ctx, site.ID, release.ID, owner.Id, "release", nil, "未扣费凭证"), ErrSubsiteFinanceConflict)
+	task := Task{SiteID: site.ID, UserId: member.Id, TaskID: "review-task-id", Status: TaskStatusQueued,
+		PrivateData: TaskPrivateData{BillingSource: SubsiteWalletBillingSource, BillingContext: &TaskBillingContext{SubsiteReference: "review-task"}}}
+	require.NoError(t, task.InsertWithContext(ctx))
+	taskCharge, err := SubsiteUsageForQuote(site.ID, member.Id, 0, "review-task", 3, quote)
+	require.NoError(t, err)
+	assert.ErrorIs(t, ReleaseSubsiteQuota(site.ID, member.Id, "review-task"), ErrSubsiteFinanceConflict)
+	assert.ErrorIs(t, ResizeSubsiteQuota(site.ID, member.Id, "review-task", 0), ErrSubsiteFinanceConflict)
+	assert.ErrorIs(t, SettleSubsiteQuota(taskCharge), ErrSubsiteFinanceConflict)
+	assert.ErrorIs(t, StageSubsiteSettlement(taskCharge), ErrSubsiteFinanceConflict)
+	assert.ErrorIs(t, ReleaseSubsiteTaskQuota(site.ID, member.Id, "review-task", task.ID+1), ErrSubsiteFinanceConflict)
+	known, err := SubsiteUsageForQuote(site.ID, member.Id, 0, "review-known", 3, quote)
+	require.NoError(t, err)
+	require.NoError(t, StageSubsiteSettlement(known))
+	known.TaskID = task.ID
+	require.NoError(t, StageSubsiteSettlement(known))
+	then := common.GetTimestamp() - subsiteHoldLeaseSeconds - 60
+	require.NoError(t, db.Model(&SubsiteWalletHold{}).Where("site_id = ?", site.ID).Updates(map[string]any{"lease_until": then, "created_at": then}).Error)
+
+	renewed, err := RenewSubsiteHoldLease(ctx, site.ID, member.Id, "review-task")
+	require.NoError(t, err)
+	assert.False(t, renewed)
+	var candidates []SubsiteWalletHold
+	require.NoError(t, SubsiteHoldReviewQuery(db, site.ID, common.GetTimestamp()).Order("id ASC").Find(&candidates).Error)
+	items, err := FormatSubsiteHoldReviews(db, candidates, common.GetTimestamp())
+	require.NoError(t, err)
+	require.Len(t, items, 3)
+	assert.True(t, items[0].CanReview)
+	assert.True(t, items[1].CanSettle)
+	assert.True(t, items[2].KnownResult)
+	assert.False(t, items[2].CanReview)
+	assert.ErrorIs(t, ResolveSubsiteWalletHold(ctx, site.ID, items[2].ID, owner.Id, "release", nil, "冲突凭证"), ErrSubsiteFinanceConflict)
+	require.NoError(t, RetrySubsiteSettlements(ctx))
+	assert.ErrorIs(t, ResolveSubsiteWalletHold(ctx, site.ID+10000, release.ID, owner.Id, "release", nil, "未扣费凭证"), gorm.ErrRecordNotFound)
+	for range 2 {
+		require.NoError(t, ResolveSubsiteWalletHold(ctx, site.ID, release.ID, owner.Id, "release", nil, "未扣费凭证"))
+		require.NoError(t, ResolveSubsiteWalletHold(ctx, site.ID, charge.ID, owner.Id, "settle", new(6), "上游结算单"))
+	}
+	assert.ErrorIs(t, ResolveSubsiteWalletHold(ctx, site.ID, charge.ID, owner.Id, "release", nil, "冲突凭证"), ErrSubsiteFinanceConflict)
+	require.NoError(t, db.First(&charge, charge.ID).Error)
+	assert.Equal(t, "settled", charge.Status)
+	assert.Equal(t, 6, charge.Quota)
+	assert.EqualValues(t, 4, charge.QuoteRevision)
+	assert.Equal(t, "上游结算单", charge.ReviewEvidence)
+	wallet, err := GetSubsiteWallet(site.ID, member.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 41, wallet.Available)
+	assert.Equal(t, 10, wallet.Held)
+	for range 2 {
+		require.NoError(t, ReleaseSubsiteTaskQuota(site.ID, member.Id, "review-task", task.ID))
+	}
+	wallet, err = GetSubsiteWallet(site.ID, member.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 51, wallet.Available)
+	assert.Zero(t, wallet.Held)
+	var auditCount int64
+	require.NoError(t, db.Model(&SubsiteAudit{}).Where("site_id = ? AND action IN ?", site.ID, []string{"wallet_hold_settle", "wallet_hold_release"}).Count(&auditCount).Error)
+	assert.EqualValues(t, 2, auditCount)
+}
+
+func verifySubsiteTeamSettlement(t *testing.T, db *gorm.DB, siteID int) {
+	t.Helper()
+	ctx := context.Background()
+	first := createRebateTestUser(t, "team-owner", User{HomeSiteID: siteID})
+	second := createRebateTestUser(t, "team-admin", User{HomeSiteID: siteID})
+	member := createRebateTestUser(t, "team-member", User{HomeSiteID: siteID})
+	outsider := createRebateTestUser(t, "team-outsider", User{})
+	team, err := CreateSubsiteTeam(ctx, siteID, first.Id, "Team")
+	require.NoError(t, err)
+	require.Error(t, MutateSubsiteTeamMembership(ctx, siteID, team.ID, first.Id, outsider.Id, 20, "member", "admin"))
+	require.NoError(t, MutateSubsiteTeamMembership(ctx, siteID, team.ID, first.Id, second.Id, 20, "member", "admin"))
+	require.Error(t, FundSubsiteTeam(ctx, siteID, team.ID, second.Id, 10, "team-before-join"))
+	require.NoError(t, MutateSubsiteTeamMembership(ctx, siteID, team.ID, second.Id, second.Id, 0, "join", ""))
+	require.NoError(t, MutateSubsiteTeamMembership(ctx, siteID, team.ID, first.Id, member.Id, 20, "member", "member"))
+	page := &common.PageInfo{Page: 1, PageSize: 10}
+	_, _, err = ListSubsiteTeamUsage(ctx, siteID, member.Id, team.ID, page)
+	require.ErrorIs(t, err, ErrSubsiteConflict)
+	require.NoError(t, MutateSubsiteTeamMembership(ctx, siteID, team.ID, member.Id, member.Id, 0, "join", ""))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		for _, input := range []SubsiteTopUpCredit{
+			{SiteID: siteID, UserID: first.Id, Quota: 10, OrderNo: "team-pay-first", PaidMinor: 1000, Currency: "CNY", NetUnits: 10_000_000, ClearedAt: common.GetTimestamp()},
+			{SiteID: siteID, UserID: second.Id, Quota: 10, OrderNo: "team-pay-second", PaidMinor: 1000, Currency: "CNY", NetUnits: 10_000_000, ClearedAt: common.GetTimestamp()},
+		} {
+			if err := CreditSubsiteTopUpTx(tx, input); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	for range 2 {
+		require.NoError(t, FundSubsiteTeam(ctx, siteID, team.ID, first.Id, 8, "team-first"))
+	}
+	require.NoError(t, FundSubsiteTeam(ctx, siteID, team.ID, second.Id, 5, "team-second"))
+	var teamBatch SubsiteRechargeBatch
+	require.NoError(t, db.Where("site_id = ? AND user_id = ? AND source = ?", siteID, -team.ID, "payment").Take(&teamBatch).Error)
+	assert.ErrorIs(t, MarkSubsiteRechargeCleared(siteID, first.Id, teamBatch.OrderNo, teamBatch.NetUnits, teamBatch.ClearedAt), gorm.ErrRecordNotFound)
+	token := &Token{UserId: second.Id, SiteID: siteID, TeamID: team.ID, Key: "team-matrix-test-key", RemainQuota: 20, Status: common.TokenStatusEnabled}
+	require.NoError(t, token.Insert())
+	for range 2 {
+		require.NoError(t, ReserveSubsiteQuota(siteID, second.Id, "team-use", 8, team.ID, token.Id))
+	}
+	require.ErrorIs(t, CloseSubsiteTeam(ctx, siteID, team.ID, first.Id, false), ErrSubsiteFinanceConflict)
+	input := SubsiteUsageSettlement{SiteID: siteID, UserID: second.Id, Reference: "team-use", Quota: 12, TokenID: token.Id}
+	require.NoError(t, StageSubsiteSettlement(input))
+	require.ErrorIs(t, ReleaseSubsiteQuota(siteID, second.Id, "team-use"), ErrSubsiteFinanceConflict)
+	for range 2 {
+		require.NoError(t, SettleSubsiteQuota(input))
+	}
+	require.NoError(t, db.First(token, token.Id).Error)
+	assert.Equal(t, 8, token.RemainQuota)
+	assert.Equal(t, 12, token.UsedQuota)
+	correction := SubsiteUsageCorrection{Reference: "team-use", Evidence: "team-correction-proof", RemainingQuota: 6}
+	for range 2 {
+		require.NoError(t, CorrectSubsiteUsage(ctx, siteID, outsider.Id, correction))
+	}
+	detail, err := GetSubsiteTeamDetail(ctx, siteID, second.Id, team.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 7, detail.Available)
+	assert.EqualValues(t, 6, detail.Used)
+	rows, total, err := ListSubsiteTeamUsage(ctx, siteID, first.Id, team.ID, page)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.EqualValues(t, 1, total)
+	assert.Equal(t, second.Id, rows[0].UserID)
+	assert.Equal(t, 6, rows[0].Quota)
+	rows, total, err = ListSubsiteTeamUsage(ctx, siteID, member.Id, team.ID, page)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	assert.Zero(t, total)
+	_, _, err = ListSubsiteTeamUsage(ctx, siteID, outsider.Id, team.ID, page)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, _, err = ListSubsiteTeamUsage(ctx, siteID+1, first.Id, team.ID, page)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.NoError(t, db.First(token, token.Id).Error)
+	assert.Equal(t, 14, token.RemainQuota)
+	assert.Equal(t, 6, token.UsedQuota)
+	require.NoError(t, MutateSubsiteTeamMembership(ctx, siteID, team.ID, first.Id, second.Id, 0, "transfer", ""))
+	require.Error(t, CloseSubsiteTeam(ctx, siteID, team.ID, first.Id, false))
+	require.NoError(t, CloseSubsiteTeam(ctx, siteID, team.ID, second.Id, false))
+	require.Error(t, ActiveSubsiteTeamMember(ctx, siteID, second.Id, team.ID))
+	wallet, err := GetSubsiteWallet(siteID, first.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 4, wallet.Available)
+	wallet, err = GetSubsiteWallet(siteID, second.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 10, wallet.Available)
+}
+
+func verifySubsiteOverview(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	owner := createRebateTestUser(t, "overview-owner", User{})
+	site := Subsite{OwnerID: owner.Id, Name: "Overview", Slug: "overview", Status: SubsiteActive}
+	require.NoError(t, db.Create(&site).Error)
+	user := createRebateTestUser(t, "overview-user", User{HomeSiteID: site.ID})
+	now := common.GetTimestamp()
+	require.NoError(t, db.Create(&TopUp{
+		UserId: user.Id, SiteID: site.ID, TradeNo: "overview-recharge", PaidMinor: 150, CompleteTime: now, Status: common.TopUpStatusSuccess,
+	}).Error)
+	require.NoError(t, db.Create(&[]SubsiteRechargeBatch{
+		{SiteID: site.ID, UserID: user.Id, OrderNo: "overview-recharge", Source: "payment"},
+		{SiteID: site.ID, UserID: user.Id, OrderNo: "overview-gift", Source: "gift"},
+		{SiteID: site.ID, UserID: user.Id, OrderNo: "overview-cleared", Source: "payment", ClearedAt: now},
+	}).Error)
+	require.NoError(t, db.Create(&[]SubsitePaymentDispute{
+		{SiteID: site.ID, Reference: "overview-disputed", Status: "open"},
+		{SiteID: site.ID, Reference: "overview-released", Status: "cleared"},
+	}).Error)
+	require.NoError(t, db.Create(&[]SubsiteWalletHold{
+		{SiteID: site.ID, UserID: user.Id, Reference: "overview-held", Status: "held", Quota: 4, PendingSettlement: "{}"},
+		{SiteID: site.ID, UserID: user.Id, Reference: "overview-new", Status: "held", Quota: 8},
+	}).Error)
+	settled := SubsiteWalletHold{SiteID: site.ID, UserID: user.Id, Reference: "overview-billed", Status: "settled", Quota: 12, FinishedAt: now}
+	require.NoError(t, db.Create(&settled).Error)
+	require.NoError(t, db.Create(&SubsiteUsageCorrection{SiteID: site.ID, HoldID: settled.ID, RemainingQuota: 9}).Error)
+	require.NoError(t, db.Create(&Log{SiteID: site.ID, UserId: user.Id, Type: LogTypeConsume, CreatedAt: now, PromptTokens: 20, CompletionTokens: 30}).Error)
+
+	overview, err := GetOwnedSubsiteOverview(t.Context(), site.ID, owner.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, overview.UnsettledRecharges)
+	assert.EqualValues(t, 1, overview.OpenPaymentDisputes)
+	assert.EqualValues(t, 4, overview.PendingReconciliationQuota)
+	assert.EqualValues(t, 150, overview.Last7Days.RechargeMinor)
+	assert.EqualValues(t, 1, overview.Last7Days.Requests)
+	assert.EqualValues(t, 9, overview.Last7Days.ChargedQuota)
+	assert.EqualValues(t, 50, overview.Last7Days.Tokens)
+}
+
+func verifySubsiteSubscriptionIsolation(t *testing.T, db *gorm.DB, site Subsite, member User) {
+	t.Helper()
+	ctx := context.Background()
+	plan := SubscriptionPlan{Title: "Subsite test", PriceAmount: 12.5, Currency: "USD", Enabled: true,
+		DurationUnit: SubscriptionDurationMonth, DurationValue: 1, TotalAmount: 10, MaxPurchasePerUser: 1}
+	require.NoError(t, db.Create(&plan).Error)
+	offers, err := ListSubsiteSubscriptionPlans(ctx, site.ID)
+	require.NoError(t, err)
+	assert.Empty(t, offers)
+	order := SubscriptionOrder{UserId: member.Id, SiteID: site.ID, PlanId: plan.Id, TradeNo: "subsite-subscription", Status: common.TopUpStatusPending,
+		PaymentMethod: "alipay", PaymentProvider: PaymentProviderEpay, Gateway: "default", EpayMerchantID: "site-merchant"}
+	require.ErrorIs(t, InsertSubsiteSubscriptionOrder(ctx, &order), gorm.ErrRecordNotFound)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return ReplaceSubsiteSubscriptionOffers(tx, &site, []SubsiteSubscriptionOffer{{PlanID: plan.Id, PriceMinor: 1260}})
+	}))
+	offers, err = ListSubsiteSubscriptionPlans(ctx, site.ID)
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	assert.Equal(t, "CNY", offers[0].Currency)
+	assert.Equal(t, 12.6, offers[0].PriceAmount)
+	assert.False(t, *offers[0].AllowBalancePay)
+	require.NoError(t, InsertSubsiteSubscriptionOrder(ctx, &order))
+	duplicate := order
+	duplicate.Id, duplicate.TradeNo = 0, "subsite-subscription-second"
+	require.Error(t, InsertSubsiteSubscriptionOrder(ctx, &duplicate))
+	require.ErrorIs(t, CompleteEpaySubscriptionOrder(order.TradeNo, "", "12.50", order.Gateway, order.PaymentMethod, order.EpayMerchantID), ErrEpayCallbackMismatch)
+	require.ErrorIs(t, CompleteEpaySubscriptionOrder(order.TradeNo, "", "12.60", order.Gateway, order.PaymentMethod, "other"), ErrEpayCallbackMismatch)
+	require.NoError(t, db.Model(&plan).Update("total_amount", 200).Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return ReplaceSubsiteSubscriptionOffers(tx, &site, []SubsiteSubscriptionOffer{})
+	}))
+	for range 2 {
+		require.NoError(t, CompleteEpaySubscriptionOrder(order.TradeNo, "", "12.60", order.Gateway, order.PaymentMethod, order.EpayMerchantID))
+	}
+	require.Nil(t, GetTopUpByTradeNo(order.TradeNo))
+	mainSubscriptions, err := GetUserSubscriptionSummariesForSite(ctx, member.Id, 0)
+	require.NoError(t, err)
+	assert.Empty(t, mainSubscriptions)
+	siteSubscriptions, err := GetUserSubscriptionSummariesForSite(ctx, member.Id, site.ID)
+	require.NoError(t, err)
+	require.Len(t, siteSubscriptions, 1)
+	assert.EqualValues(t, 10, siteSubscriptions[0].Subscription.AmountTotal)
+	_, err = PreConsumeUserSubscriptionForSite("subsite-subscription-first-use", member.Id, 0, 6)
+	require.Error(t, err)
+	reservation, err := PreConsumeUserSubscriptionForSite("subsite-subscription-first-use", member.Id, site.ID, 6)
+	require.NoError(t, err)
+	_, err = PreConsumeUserSubscriptionForSite("subsite-subscription-first-use", member.Id, 0, 6)
+	require.Error(t, err)
+	_, err = PreConsumeUserSubscriptionForSite("subsite-subscription-second-use", member.Id, site.ID, 5)
+	require.Error(t, err)
+	newReservation, err := ResizeSubsiteSubscriptionPreConsume("subsite-subscription-first-use", reservation.UserSubscriptionId, site.ID, member.Id, 8)
+	require.NoError(t, err)
+	assert.EqualValues(t, 8, newReservation.AmountUsedAfter)
+	require.NoError(t, RefundSubscriptionPreConsume("subsite-subscription-first-use"))
+	siteSubscriptions, err = GetUserSubscriptionSummariesForSite(ctx, member.Id, site.ID)
+	require.NoError(t, err)
+	assert.Zero(t, siteSubscriptions[0].Subscription.AmountUsed)
+	pending, err := PreConsumeUserSubscriptionForSite("subsite-subscription-pending-use", member.Id, site.ID, 8)
+	require.NoError(t, err)
+	otherHold, err := PreConsumeUserSubscriptionForSite("subsite-subscription-competing-use", member.Id, site.ID, 2)
+	require.NoError(t, err)
+	require.Equal(t, pending.UserSubscriptionId, otherHold.UserSubscriptionId)
+	require.ErrorIs(t, SettleSubsiteSubscriptionPreConsume("subsite-subscription-pending-use", pending.UserSubscriptionId, site.ID, member.Id, 10), ErrSubsiteInsufficientQuota)
+	var pendingRecord SubscriptionPreConsumeRecord
+	require.NoError(t, SubsitePendingSubscriptionSettlements(db, site.ID).Take(&pendingRecord).Error)
+	assert.EqualValues(t, 10, pendingRecord.FinalQuota)
+	assert.ErrorIs(t, ResolveSubsiteSubscriptionSettlement(ctx, site.ID, site.OwnerID, pendingRecord.Id, "retry", "reconciled"), ErrSubsiteFinanceConflict)
+	require.NoError(t, RefundSubscriptionPreConsume("subsite-subscription-competing-use"))
+	for range 2 {
+		require.NoError(t, ResolveSubsiteSubscriptionSettlement(ctx, site.ID, site.OwnerID, pendingRecord.Id, "retry", "reconciled"))
+	}
+	assert.ErrorIs(t, ResolveSubsiteSubscriptionSettlement(ctx, site.ID, site.OwnerID, pendingRecord.Id, "waive", "changed"), ErrSubsiteFinanceConflict)
+	require.NoError(t, SettleSubsiteSubscriptionPreConsume("subsite-subscription-pending-use", pending.UserSubscriptionId, site.ID, member.Id, 10))
+	var remaining int64
+	require.NoError(t, SubsitePendingSubscriptionSettlements(db, site.ID).Count(&remaining).Error)
+	assert.Zero(t, remaining)
+	var used int64
+	require.NoError(t, db.Model(&UserSubscription{}).Where("id = ?", pending.UserSubscriptionId).Pluck("amount_used", &used).Error)
+	assert.EqualValues(t, 10, used)
+
+	closureSite := Subsite{OwnerID: member.Id, Name: "Closing", Slug: "closing-subscription", Status: SubsiteActive}
+	require.NoError(t, db.Create(&closureSite).Error)
+	closureMember := createRebateTestUser(t, "closure-subscription-member", User{HomeSiteID: closureSite.ID})
+	plan.MaxPurchasePerUser = 0
+	require.NoError(t, db.Model(&plan).Update("max_purchase_per_user", 0).Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return ReplaceSubsiteSubscriptionOffers(tx, &closureSite, []SubsiteSubscriptionOffer{{PlanID: plan.Id, PriceMinor: 1260}})
+	}))
+	paid := SubscriptionOrder{UserId: closureMember.Id, SiteID: closureSite.ID, PlanId: plan.Id, TradeNo: "closing-subscription", Status: common.TopUpStatusPending,
+		PaymentMethod: "alipay", PaymentProvider: PaymentProviderEpay, Gateway: "default", EpayMerchantID: "site-merchant"}
+	require.NoError(t, InsertSubsiteSubscriptionOrder(ctx, &paid))
+	late := paid
+	late.Id, late.TradeNo = 0, "closing-subscription-late"
+	require.NoError(t, InsertSubsiteSubscriptionOrder(ctx, &late))
+	require.NoError(t, CompleteEpaySubscriptionOrder(paid.TradeNo, "", "12.60", paid.Gateway, paid.PaymentMethod, paid.EpayMerchantID))
+	require.NoError(t, db.Model(&SubscriptionOrder{}).Where("id = ?", paid.Id).Pluck("subscription_id", &paid.SubscriptionID).Error)
+	_, err = PreConsumeUserSubscriptionForSite("closing-subscription-in-flight", closureMember.Id, closureSite.ID, 2)
+	require.NoError(t, err)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := CloseSubsiteSubscriptionSalesTx(tx, closureSite.ID); err != nil {
+			return err
+		}
+		return tx.Model(&closureSite).Update("status", SubsiteClosed).Error
+	}))
+	require.NoError(t, CompleteEpaySubscriptionOrder(late.TradeNo, "", "12.60", late.Gateway, late.PaymentMethod, late.EpayMerchantID))
+	paidOrder, lateOrder := GetSubscriptionOrderByTradeNo(paid.TradeNo), GetSubscriptionOrderByTradeNo(late.TradeNo)
+	require.NotNil(t, paidOrder)
+	require.NotNil(t, lateOrder)
+	assert.Equal(t, "review", paidOrder.ClosureRefund)
+	assert.Equal(t, "review", lateOrder.ClosureRefund)
+	assert.Zero(t, lateOrder.SubscriptionID)
+	_, err = PreConsumeUserSubscriptionForSite("closed-subscription-after-close", closureMember.Id, closureSite.ID, 2)
+	require.ErrorIs(t, err, ErrSubsiteConflict)
+	require.ErrorIs(t, StartSubsiteSubscriptionRefund(ctx, closureSite.ID, paid.Id, site.OwnerID, 600), ErrSubsiteFinanceConflict)
+	require.NoError(t, SettleSubsiteSubscriptionPreConsume("closing-subscription-in-flight", paid.SubscriptionID, closureSite.ID, closureMember.Id, 1))
+	require.Error(t, ConfirmSubsiteSubscriptionRefund(ctx, closureSite.ID, late.Id, site.OwnerID, 1260, "external-refund-1"))
+	require.NoError(t, StartSubsiteSubscriptionRefund(ctx, closureSite.ID, late.Id, site.OwnerID, 1260))
+	require.Error(t, StartSubsiteSubscriptionRefund(ctx, closureSite.ID, late.Id, site.OwnerID, 1260))
+	require.Error(t, ConfirmSubsiteSubscriptionRefund(ctx, closureSite.ID, late.Id, site.OwnerID, 1259, "external-refund-1"))
+	for range 2 {
+		require.NoError(t, ConfirmSubsiteSubscriptionRefund(ctx, closureSite.ID, late.Id, site.OwnerID, 1260, "external-refund-1"))
+	}
+	require.NoError(t, StartSubsiteSubscriptionRefund(ctx, closureSite.ID, paid.Id, site.OwnerID, 600))
+	require.Error(t, ConfirmSubsiteSubscriptionRefund(ctx, closureSite.ID, paid.Id, site.OwnerID, 600, "external-refund-1"))
+	require.NoError(t, ConfirmSubsiteSubscriptionRefund(ctx, closureSite.ID, paid.Id, site.OwnerID, 600, "external-refund-2"))
+}
+
+func verifySubsiteMixRebates(t *testing.T, db *gorm.DB, user User) {
+	t.Helper()
+	owner := createRebateTestUser(t, "mix-owner", User{})
+	site := Subsite{OwnerID: owner.Id, Name: "Mix", Slug: "mix-rebate", Status: SubsiteActive, MixedRebates: true, CommissionBPS: 10000}
+	require.NoError(t, db.Create(&site).Error)
+	inviter := createRebateTestUser(t, "mix-inviter", User{HomeSiteID: site.ID})
+	require.NoError(t, db.Model(&inviter).Update("aff_code", "mix-local-code").Error)
+	_, err := GetUserIdByAffCodeForSite("mix-local-code", user.HomeSiteID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	id, err := GetUserIdByAffCodeForSite("mix-local-code", site.ID)
+	require.NoError(t, err)
+	assert.Equal(t, inviter.Id, id)
+	invitee := createRebateTestUser(t, "mix-invitee", User{HomeSiteID: site.ID, InviterId: inviter.Id})
+	require.NoError(t, SaveSubsiteRewardPolicy(site.ID, owner.Id, SubsiteRewardPolicy{ConsumeRebateBPS: 5000, ConsumeRebateDailyLimit: 3, ConsumeRebateTotalLimit: 3}))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: invitee.Id, Quota: 20,
+			OrderNo: "mix-paid", Currency: "CNY", PaidMinor: 2000, NetUnits: 20 * SubsiteMoneyScale, ClearedAt: common.GetTimestamp()})
+	}))
+	for _, reference := range []string{"mix-rebate-first", "mix-rebate-budget-spent"} {
+		require.NoError(t, ReserveSubsiteQuota(site.ID, invitee.Id, reference, 10, 0, 0))
+		settlement := SubsiteUsageSettlement{SiteID: site.ID, UserID: invitee.Id, Quota: 10, Reference: reference, GroupName: "default",
+			FloorUnits: 2 * SubsiteMoneyScale, ProcurementUnits: 3 * SubsiteMoneyScale, CommissionEligible: true}
+		require.NoError(t, SettleSubsiteQuota(settlement))
+		require.NoError(t, SettleSubsiteQuota(settlement))
+	}
+	before, err := GetSubsiteWallet(site.ID, inviter.Id)
+	require.NoError(t, err)
+	assert.Zero(t, before.Available)
+	for range 2 {
+		summary, err := GetSubsiteCommissionSummary(site.ID, owner.Id)
+		require.NoError(t, err)
+		assert.EqualValues(t, 11*SubsiteMoneyScale, summary.AvailableUnits)
+	}
+	after, err := GetSubsiteWallet(site.ID, inviter.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, after.Available)
+	var ledger []SubsiteInvitationRebate
+	require.NoError(t, db.Where("site_id = ?", site.ID).Order("hold_id ASC").Find(&ledger).Error)
+	require.Len(t, ledger, 2)
+	assert.Equal(t, 3, ledger[0].GrantQuota)
+	assert.Zero(t, ledger[1].GrantQuota)
+	ctx := context.Background()
+	team, err := CreateSubsiteTeam(ctx, site.ID, inviter.Id, "Rebate funding")
+	require.NoError(t, err)
+	require.NoError(t, FundSubsiteTeam(ctx, site.ID, team.ID, inviter.Id, 2, "mix-rebate-team-fund"))
+	require.NoError(t, ReserveSubsiteQuota(site.ID, inviter.Id, "mix-rebate-team-used", 1, team.ID, 0))
+	require.NoError(t, SettleSubsiteQuota(SubsiteUsageSettlement{SiteID: site.ID, UserID: inviter.Id, Reference: "mix-rebate-team-used", Quota: 1}))
+	correct := SubsiteUsageCorrection{Reference: "mix-rebate-first", Evidence: "mix-full-rebate-reversal"}
+	for range 2 {
+		require.NoError(t, CorrectSubsiteUsage(ctx, site.ID, owner.Id, correct))
+	}
+	var correction SubsiteUsageCorrection
+	require.NoError(t, db.Where("reference = ?", correct.Reference).Take(&correction).Error)
+	assert.EqualValues(t, 4*SubsiteMoneyScale, correction.ReversedUnits)
+	assert.EqualValues(t, 2*SubsiteMoneyScale, correction.RebateRecoveredUnits)
+	assert.EqualValues(t, SubsiteMoneyScale, correction.RebateLossUnits)
+	personal, err := GetSubsiteWallet(site.ID, inviter.Id)
+	require.NoError(t, err)
+	assert.Zero(t, personal.Available)
+	teamWallet, err := GetSubsiteTeamWallet(site.ID, inviter.Id, team.ID)
+	require.NoError(t, err)
+	assert.Zero(t, teamWallet.Available)
+	require.NoError(t, CloseSubsiteTeam(ctx, site.ID, team.ID, inviter.Id, false))
+	summary, err := GetSubsiteCommissionSummary(site.ID, owner.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 7*SubsiteMoneyScale, summary.AvailableUnits)
+}
+
+func verifySubsitePaymentDisputes(t *testing.T, db *gorm.DB, configVersion string) {
+	t.Helper()
+	ctx := context.Background()
+	ownerID := createRebateTestUser(t, "dispute-owner", User{}).Id
+	site := Subsite{OwnerID: ownerID, Name: "Dispute", Slug: "dispute", Status: SubsiteActive, CommissionBPS: 10000, WithdrawalsEnabled: true}
+	require.NoError(t, db.Create(&site).Error)
+	member := createRebateTestUser(t, "dispute-member", User{HomeSiteID: site.ID})
+	for _, trade := range []struct {
+		order string
+		quota int
+	}{{"dispute-order-a", 5}, {"dispute-order-b", 10}} {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: member.Id, Quota: trade.quota,
+				OrderNo: trade.order, Currency: "CNY", PaidMinor: int64(trade.quota) * 100, NetUnits: int64(trade.quota) * SubsiteMoneyScale,
+				ClearedAt: common.GetTimestamp()})
+		}))
+	}
+	require.NoError(t, ReserveSubsiteQuota(site.ID, member.Id, "dispute-usage", 10, 0, 0))
+	require.NoError(t, SettleSubsiteQuota(SubsiteUsageSettlement{SiteID: site.ID, UserID: member.Id, Reference: "dispute-usage",
+		Quota: 10, FloorUnits: SubsiteMoneyScale, ProcurementUnits: 2 * SubsiteMoneyScale, CommissionEligible: true}))
+	summary, err := GetSubsiteCommissionSummary(site.ID, ownerID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 8*SubsiteMoneyScale, summary.AvailableUnits)
+	require.NoError(t, TransferSubsiteCommissionToPlatform(site.ID, ownerID, "commission-before-dispute", 4*SubsiteMoneyScale))
+	withdrawal, err := CreateSubsiteWithdrawal(site.ID, ownerID, AffiliateWithdrawalRequest{Amount: "1.5", Address: "account", Network: "ethereum",
+		RequestID: "disputed-withdrawal", ConfigVersion: configVersion})
+	require.NoError(t, err)
+	withdrawal, err = ActOnSubsiteWithdrawal(site.ID, withdrawal.ID, ownerID, true, AffiliateWithdrawalAction{
+		Action: "approve", RequestID: "dispute-approved", ExpectedVersion: withdrawal.Version})
+	require.NoError(t, err)
+	queuedRefund, err := ReserveSubsiteRefund(site.ID, member.Id, "dispute-order-b", "refund-before-dispute", 2)
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, OpenSubsitePaymentDispute(ctx, site.ID, ownerID, "dispute-order-a", "dispute-a", "review"))
+	}
+	assert.ErrorIs(t, OpenSubsitePaymentDispute(ctx, site.ID, ownerID, "dispute-order-b", "dispute-a", "review"), ErrSubsiteFinanceConflict)
+	require.NoError(t, OpenSubsitePaymentDispute(ctx, site.ID, ownerID, "dispute-order-b", "dispute-b", "review"))
+	frozenWallet, err := GetSubsiteWallet(site.ID, member.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 3, frozenWallet.Disputed)
+	assert.Equal(t, 2, frozenWallet.Held)
+	assert.Zero(t, frozenWallet.Spendable())
+	assert.ErrorIs(t, ReserveSubsiteQuota(site.ID, member.Id, "dispute-blocked", 1, 0, 0), ErrSubsiteInsufficientQuota)
+	_, err = ReserveSubsiteRefund(site.ID, member.Id, "dispute-order-b", "refund-during-dispute", 1)
+	assert.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+	assert.ErrorIs(t, StartSubsiteRefund(site.ID, member.Id, ownerID, queuedRefund.Reference), ErrSubsiteFinanceConflict)
+	var disputes []SubsitePaymentDispute
+	require.NoError(t, db.Where("site_id = ?", site.ID).Order("id ASC").Find(&disputes).Error)
+	require.Len(t, disputes, 2)
+	require.NoError(t, ResolveSubsitePaymentDispute(ctx, site.ID, ownerID, disputes[0].ID, "cleared", 0))
+	assert.ErrorIs(t, ResolveSubsitePaymentDispute(ctx, site.ID, ownerID, disputes[1].ID, "loss-too-large", 1001), ErrSubsiteInvalidFinance)
+	for range 2 {
+		require.NoError(t, ResolveSubsitePaymentDispute(ctx, site.ID, ownerID, disputes[1].ID, "partial-loss", 25))
+	}
+	start := AffiliateWithdrawalAction{Action: "start", RequestID: "dispute-start", ExpectedVersion: withdrawal.Version}
+	_, err = ActOnSubsiteWithdrawal(site.ID, withdrawal.ID, ownerID, true, start)
+	assert.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+	summary, err = GetSubsiteCommissionSummary(site.ID, ownerID)
+	require.NoError(t, err)
+	assert.Zero(t, summary.AvailableUnits)
+	assert.EqualValues(t, 3*SubsiteMoneyScale, summary.FrozenUnits)
+	require.NoError(t, db.First(&disputes[1], disputes[1].ID).Error)
+	assert.Equal(t, "loss_review", disputes[1].Status)
+	assert.EqualValues(t, 25, disputes[1].LossMinor)
+	assert.ErrorIs(t, ApplySubsitePaymentDispute(ctx, site.ID, ownerID, disputes[1].ID, "settlement-delta", 10*SubsiteMoneyScale), ErrSubsiteFinanceConflict)
+	require.NoError(t, db.First(queuedRefund, queuedRefund.ID).Error)
+	assert.Equal(t, "queued", queuedRefund.Status)
+	_, err = ActOnSubsiteWithdrawal(site.ID, withdrawal.ID, ownerID, true, AffiliateWithdrawalAction{
+		Action: "reject", RequestID: "dispute-reject", Reason: "loss confirmed", ExpectedVersion: withdrawal.Version})
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, ApplySubsitePaymentDispute(ctx, site.ID, ownerID, disputes[1].ID, "settlement-delta", 10*SubsiteMoneyScale))
+	}
+	require.NoError(t, db.First(queuedRefund, queuedRefund.ID).Error)
+	assert.Equal(t, "failed", queuedRefund.Status)
+	assert.Equal(t, "payment_dispute:dispute-b", queuedRefund.Evidence)
+	frozenWallet, err = GetSubsiteWallet(site.ID, member.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 5, frozenWallet.Disputed)
+	assert.Zero(t, frozenWallet.Held)
+	assert.Zero(t, frozenWallet.Spendable())
+	summary, err = GetSubsiteCommissionSummary(site.ID, ownerID)
+	require.NoError(t, err)
+	assert.Zero(t, summary.AvailableUnits)
+	assert.EqualValues(t, SubsiteMoneyScale, summary.DebtUnits)
+	assert.EqualValues(t, 4*SubsiteMoneyScale, summary.TransferredUnits)
+	assert.Zero(t, summary.FrozenUnits)
+	assert.ErrorIs(t, ReserveSubsiteQuota(site.ID, member.Id, "dispute-unfunded", 1, 0, 0), ErrSubsiteInsufficientQuota)
+	var correction SubsiteDisputeCorrection
+	require.NoError(t, db.Where("dispute_id = ?", disputes[1].ID).Take(&correction).Error)
+	assert.EqualValues(t, 5*SubsiteMoneyScale, correction.ReversedUnits)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: member.Id, Quota: 4,
+			OrderNo: "post-dispute-order", Currency: "CNY", PaidMinor: 400, NetUnits: 4 * SubsiteMoneyScale, ClearedAt: common.GetTimestamp()})
+	}))
+	require.NoError(t, ReserveSubsiteQuota(site.ID, member.Id, "post-dispute-usage", 4, 0, 0))
+	require.NoError(t, SettleSubsiteQuota(SubsiteUsageSettlement{SiteID: site.ID, UserID: member.Id, Reference: "post-dispute-usage", Quota: 4,
+		FloorUnits: SubsiteMoneyScale, ProcurementUnits: 2 * SubsiteMoneyScale, CommissionEligible: true}))
+	summary, err = GetSubsiteCommissionSummary(site.ID, ownerID)
+	require.NoError(t, err)
+	assert.EqualValues(t, SubsiteMoneyScale, summary.AvailableUnits)
+	assert.Zero(t, summary.DebtUnits)
+	assert.ErrorIs(t, TransferSubsiteCommissionToPlatform(site.ID, ownerID, "over-debt-adjusted-balance", 2*SubsiteMoneyScale), ErrSubsiteInsufficientQuota)
+	require.NoError(t, TransferSubsiteCommissionToPlatform(site.ID, ownerID, "after-debt-adjustment", SubsiteMoneyScale))
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: member.Id, Quota: 4,
+			OrderNo: "processing-dispute-order", Currency: "CNY", PaidMinor: 400, NetUnits: 4 * SubsiteMoneyScale, ClearedAt: common.GetTimestamp()})
+	}))
+	processingRefund, err := ReserveSubsiteRefund(site.ID, member.Id, "processing-dispute-order", "processing-dispute-refund", 2)
+	require.NoError(t, err)
+	require.NoError(t, StartSubsiteRefund(site.ID, member.Id, ownerID, processingRefund.Reference))
+	require.NoError(t, OpenSubsitePaymentDispute(ctx, site.ID, ownerID, "processing-dispute-order", "dispute-processing", "review"))
+	var processingDispute SubsitePaymentDispute
+	require.NoError(t, db.Where("reference = ?", "dispute-processing").Take(&processingDispute).Error)
+	require.NoError(t, ResolveSubsitePaymentDispute(ctx, site.ID, ownerID, processingDispute.ID, "verified-loss", 200))
+	assert.ErrorIs(t, ApplySubsitePaymentDispute(ctx, site.ID, ownerID, processingDispute.ID, "verified-net-loss", 2*SubsiteMoneyScale), ErrSubsiteFinanceConflict)
+	require.NoError(t, db.First(processingRefund, processingRefund.ID).Error)
+	assert.Equal(t, "processing", processingRefund.Status)
+	frozenWallet, err = GetSubsiteWallet(site.ID, member.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 2, frozenWallet.Held)
+	require.NoError(t, ResolveSubsiteRefund(site.ID, member.Id, ownerID, processingRefund.Reference, "not-paid", false))
+	require.NoError(t, ApplySubsitePaymentDispute(ctx, site.ID, ownerID, processingDispute.ID, "verified-net-loss", 2*SubsiteMoneyScale))
+	frozenWallet, err = GetSubsiteWallet(site.ID, member.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 9, frozenWallet.Disputed)
+	assert.Zero(t, frozenWallet.Held)
+	assert.Zero(t, frozenWallet.Spendable())
+}
+
+func verifySubsiteOwnershipAndQuoteImpact(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := context.Background()
+	ownerID := createRebateTestUser(t, "transfer-old", User{}).Id
+	nextOwnerID := createRebateTestUser(t, "transfer-new", User{}).Id
+	site := Subsite{OwnerID: ownerID, Name: "Handover", Slug: "handover", Status: SubsiteActive, MaxMarkup: 3}
+	require.NoError(t, db.Create(&site).Error)
+	user := createRebateTestUser(t, "transfer-member", User{HomeSiteID: site.ID})
+	group := SubsiteGroup{SiteID: site.ID, GroupName: "default", Authorized: true, Enabled: true, BaseRatio: 1, RetailRatio: 2, Revision: 7}
+	require.NoError(t, db.Create(&group).Error)
+	override := SubsiteUserGroup{SiteID: site.ID, SubsiteGroupID: group.ID, UserID: user.Id, Enabled: true, Ratio: 1.1}
+	require.NoError(t, db.Create(&override).Error)
+	proposal := group
+	proposal.BaseRatio = 1.5
+	impact, err := PreviewSubsiteQuoteImpact(ctx, site.ID, []SubsiteGroup{proposal}, nil)
+	require.NoError(t, err)
+	require.Len(t, impact, 1)
+	assert.False(t, impact[0].WillDisable)
+	assert.EqualValues(t, 1, impact[0].AffectedUserCount)
+	assert.Equal(t, []int{user.Id}, impact[0].AffectedUserIDs)
+	proposal.BaseRatio = 2.5
+	impact, err = PreviewSubsiteQuoteImpact(ctx, site.ID, []SubsiteGroup{proposal}, nil)
+	require.NoError(t, err)
+	require.Len(t, impact, 1)
+	assert.True(t, impact[0].WillDisable)
+	require.NoError(t, db.First(&group, group.ID).Error)
+	assert.Equal(t, 1.0, group.BaseRatio)
+	assert.True(t, group.Enabled)
+	assert.ErrorIs(t, TransferSubsiteOwnership(ctx, site.ID, ownerID, ownerID, nextOwnerID, "handover"), ErrSubsiteConflict)
+	require.NoError(t, db.Model(&site).Update("status", SubsiteSuspended).Error)
+	code := SubsiteRedeemCode{SiteID: site.ID, Status: "unused", CodeHash: "handover-test-code"}
+	require.NoError(t, db.Create(&code).Error)
+	commission := SubsiteCommissionEntry{SiteID: site.ID, OwnerID: ownerID, HoldID: 999999, Reference: "handover-past-payment",
+		ConfirmedAt: common.GetTimestamp(), ConfirmedUnits: 1, SpentUnits: 1}
+	require.NoError(t, db.Create(&commission).Error)
+	status, err := GetSubsiteOwnerTransferStatus(ctx, site.ID)
+	require.NoError(t, err)
+	assert.False(t, status.CanTransfer)
+	assert.EqualValues(t, 1, status.ActiveCodes)
+	assert.ErrorIs(t, TransferSubsiteOwnership(ctx, site.ID, ownerID, ownerID, nextOwnerID, "handover"), ErrSubsiteConflict)
+	require.NoError(t, db.Model(&code).Update("status", "revoked").Error)
+	status, err = GetSubsiteOwnerTransferStatus(ctx, site.ID)
+	require.NoError(t, err)
+	assert.True(t, status.CanTransfer)
+	require.NoError(t, TransferSubsiteOwnership(ctx, site.ID, ownerID, ownerID, nextOwnerID, "handover"))
+	assert.ErrorIs(t, TransferSubsiteOwnership(ctx, site.ID, ownerID, ownerID, nextOwnerID, "stale"), ErrSubsiteConflict)
+	require.NoError(t, db.First(&site, site.ID).Error)
+	assert.Equal(t, nextOwnerID, site.OwnerID)
+	require.NoError(t, db.First(&commission, commission.ID).Error)
+	assert.Equal(t, ownerID, commission.OwnerID)
+	var transfer SubsiteOwnerTransfer
+	require.NoError(t, db.Where("site_id = ?", site.ID).Take(&transfer).Error)
+	assert.Equal(t, ownerID, transfer.FromOwner)
+	assert.Equal(t, nextOwnerID, transfer.ToOwner)
+}
+
+func verifySubsiteUsageCorrection(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := context.Background()
+	ownerID := createRebateTestUser(t, "reversal-owner", User{}).Id
+	site := Subsite{OwnerID: ownerID, Name: "Corrected usage", Slug: "reversal", Status: SubsiteActive, CommissionBPS: 10000}
+	require.NoError(t, db.Create(&site).Error)
+	member := createRebateTestUser(t, "reversal-member", User{HomeSiteID: site.ID})
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: member.Id, Quota: 10,
+			OrderNo: "reversal-order", Currency: "CNY", PaidMinor: 1009, NetUnits: 10 * SubsiteMoneyScale, ClearedAt: common.GetTimestamp()})
+	}))
+	require.NoError(t, ReserveSubsiteQuota(site.ID, member.Id, "reversal-usage", 10, 0, 0))
+	require.NoError(t, SettleSubsiteQuota(SubsiteUsageSettlement{SiteID: site.ID, UserID: member.Id, Quota: 10,
+		Reference: "reversal-usage", FloorUnits: 3 * SubsiteMoneyScale, ProcurementUnits: 3 * SubsiteMoneyScale, CommissionEligible: true}))
+	summary, err := GetSubsiteCommissionSummary(site.ID, ownerID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 7*SubsiteMoneyScale, summary.AvailableUnits)
+	input := SubsiteUsageCorrection{Reference: "reversal-usage", Evidence: "verified-usage", RemainingQuota: 4,
+		FloorUnits: SubsiteMoneyScale, ProcurementUnits: SubsiteMoneyScale}
+	for range 2 {
+		require.NoError(t, CorrectSubsiteUsage(ctx, site.ID, ownerID, input))
+	}
+	input.Evidence = "changed"
+	assert.ErrorIs(t, CorrectSubsiteUsage(ctx, site.ID, ownerID, input), ErrSubsiteFinanceConflict)
+	summary, err = GetSubsiteCommissionSummary(site.ID, ownerID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3*SubsiteMoneyScale, summary.AvailableUnits)
+	wallet, err := GetSubsiteWallet(site.ID, member.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 6, wallet.Available)
+	require.NoError(t, ReserveSubsiteQuota(site.ID, member.Id, "reversal-credit-use", 6, 0, 0))
+	require.NoError(t, SettleSubsiteQuota(SubsiteUsageSettlement{SiteID: site.ID, UserID: member.Id, Quota: 6,
+		Reference: "reversal-credit-use", FloorUnits: SubsiteMoneyScale, ProcurementUnits: SubsiteMoneyScale, CommissionEligible: true}))
+	summary, err = GetSubsiteCommissionSummary(site.ID, ownerID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3*SubsiteMoneyScale, summary.AvailableUnits)
+	var correction SubsiteUsageCorrection
+	require.NoError(t, db.Where("site_id = ?", site.ID).Take(&correction).Error)
+	assert.EqualValues(t, 4*SubsiteMoneyScale, correction.ReversedUnits)
+	require.NoError(t, CorrectSubsiteUsage(ctx, site.ID, ownerID, SubsiteUsageCorrection{Reference: "reversal-credit-use", Evidence: "full-return"}))
+	wallet, err = GetSubsiteWallet(site.ID, member.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 6, wallet.Available)
+	first, err := ReserveSubsiteRefund(site.ID, member.Id, "reversal-order", "reversal-partial-refund", 3)
+	require.NoError(t, err)
+	assert.EqualValues(t, 302, first.PaidMinor)
+	require.NoError(t, StartSubsiteRefund(site.ID, member.Id, ownerID, first.Reference))
+	for range 2 {
+		require.NoError(t, ResolveSubsiteRefund(site.ID, member.Id, ownerID, first.Reference, "source-receipt", true))
+	}
+	second, err := ReserveSubsiteRefund(site.ID, member.Id, "reversal-order", "reversal-failed-refund", 3)
+	require.NoError(t, err)
+	assert.EqualValues(t, 303, second.PaidMinor)
+	require.NoError(t, StartSubsiteRefund(site.ID, member.Id, ownerID, second.Reference))
+	require.NoError(t, ResolveSubsiteRefund(site.ID, member.Id, ownerID, second.Reference, "not-paid", false))
+	wallet, err = GetSubsiteWallet(site.ID, member.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 3, wallet.Available)
+	require.NoError(t, db.Model(&site).Update("status", SubsiteClosed).Error)
+	require.NoError(t, ReconcileClosedSubsite(site.ID))
+	var finalRefund SubsiteRefund
+	require.NoError(t, db.Where("site_id = ? AND status = ?", site.ID, "queued").Take(&finalRefund).Error)
+	assert.EqualValues(t, 303, finalRefund.PaidMinor)
+	require.NoError(t, StartSubsiteRefund(site.ID, member.Id, ownerID, finalRefund.Reference))
+	require.ErrorIs(t, ResolveSubsiteRefund(site.ID, member.Id, ownerID, finalRefund.Reference, "source-receipt", true), ErrSubsiteFinanceConflict)
+	require.NoError(t, ResolveSubsiteRefund(site.ID, member.Id, ownerID, finalRefund.Reference, "closure-source-receipt", true))
+	_, err = ReserveSubsiteRefund(site.ID, member.Id, "reversal-order", "reversal-excess-refund", 1)
+	require.ErrorIs(t, err, ErrSubsiteInsufficientQuota)
+}

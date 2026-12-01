@@ -111,6 +111,11 @@ func AdmitPublicKeyUsage(c *gin.Context) (completeAttempt func(bool), release fu
 		release()
 		return nil, nil, false
 	}
+	if siteID := CurrentSubsiteID(c); siteID > 0 && !takeKeyUsageLimit(c, "site:"+strconv.Itoa(siteID), 120, 60) {
+		completeAttempt(false)
+		release()
+		return nil, nil, false
+	}
 	return completeAttempt, release, true
 }
 

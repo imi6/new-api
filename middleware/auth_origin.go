@@ -7,8 +7,23 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 )
+
+// AuthReferrerPolicy 防止浏览器把 OAuth 和密码重置链接中的凭证作为来源地址发送。
+func AuthReferrerPolicy(c *gin.Context) {
+	path := strings.TrimRight(c.Request.URL.Path, "/")
+	switch path {
+	case "/reset", "/user/reset", "/api/reset_password", "/api/user/reset", "/oauth":
+		c.Header("Referrer-Policy", "no-referrer")
+	default:
+		if strings.HasPrefix(path, "/oauth/") || strings.HasPrefix(path, "/api/oauth/") {
+			c.Header("Referrer-Policy", "no-referrer")
+		}
+	}
+	c.Next()
+}
 
 // SessionCookieOriginGuard protects cookie-authenticated refresh/logout
 // endpoints when secure cookie mode is enabled. In insecure local development
@@ -59,6 +74,10 @@ func requestBrowserOrigin(request *http.Request) (string, bool) {
 }
 
 func isAllowedSessionOrigin(request *http.Request, origin string) bool {
+	if siteRequest, ok := model.GetSubsiteRequest(request.Context()); ok {
+		requestOrigin := "https://" + siteRequest.Host
+		return subtle.ConstantTimeCompare([]byte(origin), []byte(requestOrigin)) == 1
+	}
 	requestScheme := "http"
 	if request.TLS != nil {
 		requestScheme = "https"

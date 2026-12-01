@@ -339,6 +339,9 @@ func migrateDB() error {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
 	}
 
+	if err := migrateSubsiteWithdrawalProof(DB); err != nil {
+		return fmt.Errorf("migrate subsite withdrawal proof: %w", err)
+	}
 	err := DB.AutoMigrate(
 		&Channel{},
 		&Token{},
@@ -397,6 +400,42 @@ func migrateDB() error {
 		&AffiliateWithdrawal{},
 		&AffiliateWithdrawalEvent{},
 		&AffiliateWithdrawalProof{},
+		&Subsite{},
+		&SubsiteApplication{},
+		&SubsiteOpeningFee{},
+		&SubsiteDomain{},
+		&SubsiteOAuthIdentity{},
+		&SubsiteGroup{},
+		&SubsiteUserGroup{},
+		&SubsiteAudit{},
+		&SubsiteNotice{},
+		&SubsiteWallet{},
+		&SubsiteTeam{},
+		&SubsiteTeamMember{},
+		&SubsiteTeamFunding{},
+		&SubsiteRechargeBatch{},
+		&SubsiteWalletHold{},
+		&SubsiteWalletAllocation{},
+		&SubsiteCommissionEntry{},
+		&SubsiteCommissionTransfer{},
+		&SubsiteCommissionTransferAllocation{},
+		&SubsiteRefund{},
+		&SubsiteRefundAllocation{},
+		&SubsitePaymentDispute{},
+		&SubsiteDisputeCorrection{},
+		&SubsiteUsageCorrection{},
+		&SubsiteOwnerTransfer{},
+		&SubsiteTakeover{},
+		&SubsiteOperatingCredit{},
+		&SubsiteRedeemCode{},
+		&SubsiteWithdrawal{},
+		&SubsiteWithdrawalEvent{},
+		&SubsiteRewardPolicy{},
+		&SubsiteRewardGrant{},
+		&SubsiteInvitationRebate{},
+		&SubsiteSubscriptionOffer{},
+		&SubsiteSubscriptionSettlementResolution{},
+		&SubsiteSubscriptionRefund{},
 		&Invoice{},
 		&InvoiceItem{},
 		&InvoiceOrderLock{},
@@ -449,6 +488,14 @@ func migrateDB() error {
 	if err := backfillAffiliateAccounts(); err != nil {
 		return err
 	}
+	if DB.Migrator().HasIndex(&PerfMetric{}, "idx_perf_model_group_bucket") {
+		if err := DB.Migrator().DropIndex(&PerfMetric{}, "idx_perf_model_group_bucket"); err != nil {
+			return err
+		}
+	}
+	if err := dropLegacyGroupCacheIndex(DB); err != nil {
+		return err
+	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		if err := ensureSubscriptionPlanTableSQLite(); err != nil {
 			return err
@@ -474,6 +521,9 @@ func migrateLOGDB() error {
 func migrateClickHouseLogDB() error {
 	ttlDays := clickHouseLogTTLDays()
 	if err := LOG_DB.Exec(clickHouseLogCreateTableSQL(ttlDays)).Error; err != nil {
+		return err
+	}
+	if err := LOG_DB.Exec("ALTER TABLE logs ADD COLUMN IF NOT EXISTS site_id Int32 DEFAULT 0").Error; err != nil {
 		return err
 	}
 	return syncClickHouseLogTTL(ttlDays)
@@ -507,6 +557,7 @@ func clickHouseLogCreateTableSQL(ttlDays int) string {
 CREATE TABLE IF NOT EXISTS logs (
 	id Int64 DEFAULT 0,
 	user_id Int32 DEFAULT 0,
+	site_id Int32 DEFAULT 0,
 	created_at Int64 DEFAULT 0,
 	type Int32 DEFAULT 0,
 	content String DEFAULT '',

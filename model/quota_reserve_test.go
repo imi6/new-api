@@ -103,6 +103,38 @@ func TestTryReserveQuotaWithoutRedis(t *testing.T) {
 	assert.Equal(t, 55, getTokenFromDB(t, token.Id).RemainQuota)
 }
 
+func TestSubsitePlatformFundingSharesDatabaseWalletWithRelay(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+	previous := common.SubsiteSQLWalletEnabled
+	common.SubsiteSQLWalletEnabled = true
+	common.BatchUpdateEnabled = true
+	t.Cleanup(func() { common.SubsiteSQLWalletEnabled = previous })
+
+	user := createReserveTestUser(t, 100)
+	_, err := GetUserCache(user.Id)
+	require.NoError(t, err)
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return subsitePlatformQuotaDebitTx(tx, user.Id, 70)
+	}))
+
+	quota, err := GetUserQuota(user.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, 30, quota)
+	reserved, err := TryReserveUserQuota(user.Id, 31)
+	require.NoError(t, err)
+	assert.False(t, reserved)
+	reserved, err = TryReserveUserQuota(user.Id, 20)
+	require.NoError(t, err)
+	require.True(t, reserved)
+	require.NoError(t, IncreaseUserQuota(user.Id, 5, false))
+	require.NoError(t, DecreaseUserQuota(user.Id, 3, false))
+	assert.Equal(t, 12, getUserQuotaFromDB(t, user.Id))
+	batchUpdate()
+	assert.Equal(t, 12, getUserQuotaFromDB(t, user.Id))
+}
+
 func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {
 	truncateTables(t)
 	resetBatchUpdateTestState(t)

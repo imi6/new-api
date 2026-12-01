@@ -106,18 +106,19 @@ type RelayInfo struct {
 	// aliases never participate in channel selection or upstream routing.
 	BillingModelName string
 
-	RequestURLPath     string
-	RequestHeaders     map[string]string
-	ShouldIncludeUsage bool
-	DisablePing        bool // 是否禁止向下游发送自定义 Ping
-	ClientWs           *websocket.Conn
-	TargetWs           *websocket.Conn
-	InputAudioFormat   string
-	OutputAudioFormat  string
-	RealtimeTools      []dto.RealTimeTool
-	IsFirstRequest     bool
-	AudioUsage         bool
-	ReasoningEffort    string
+	RequestURLPath       string
+	RequestHeaders       map[string]string
+	ShouldIncludeUsage   bool
+	DisablePing          bool // 是否禁止向下游发送自定义 Ping
+	ClientWs             *websocket.Conn
+	TargetWs             *websocket.Conn
+	InputAudioFormat     string
+	OutputAudioFormat    string
+	RealtimeTools        []dto.RealTimeTool
+	RealtimeSubsiteQuota int
+	IsFirstRequest       bool
+	AudioUsage           bool
+	ReasoningEffort      string
 	// ReasoningConversion is the suffix-derived reasoning intent attached
 	// after model mapping. Converters read it via ReasoningState().
 	ReasoningConversion *dto.ReasoningConversionState
@@ -153,7 +154,12 @@ type RelayInfo struct {
 	SubscriptionPlanId    int
 	SubscriptionPlanTitle string
 	// RequestId is used for idempotent pre-consume/refund
-	RequestId string
+	RequestId    string
+	SubsiteID    int
+	SubsiteQuote SubsiteRequestQuote
+	// SubsiteEstimateBeforeGroup 保留预扣的未取整金额供 Auto 切换倍率。
+	SubsiteEstimateBeforeGroup float64
+	SubsiteTeamID              int
 	// SubscriptionAmountTotal / SubscriptionAmountUsedAfterPreConsume are used to compute remaining in logs.
 	SubscriptionAmountTotal               int64
 	SubscriptionAmountUsedAfterPreConsume int64
@@ -253,6 +259,16 @@ type RelayInfo struct {
 	*ResponsesUsageInfo
 	*ChannelMeta
 	*TaskRelayInfo
+}
+
+// SubsiteRequestQuote 保存本次尝试选中分组的价格及采购合同倍率。
+type SubsiteRequestQuote struct {
+	GroupID         int
+	GroupName       string
+	Revision        int64
+	RetailRatio     float64
+	FloorRatio      float64
+	ProcurementRate *float64
 }
 
 // UpdateImageCount replaces the billable quantity without changing the frozen
@@ -653,6 +669,7 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 		OriginModelName: originModelName,
 
 		TokenId:        common.GetContextKeyInt(c, constant.ContextKeyTokenId),
+		SubsiteTeamID:  common.GetContextKeyInt(c, constant.ContextKeyTokenTeamID),
 		TokenKey:       common.GetContextKeyString(c, constant.ContextKeyTokenKey),
 		TokenUnlimited: common.GetContextKeyBool(c, constant.ContextKeyTokenUnlimited),
 		TokenGroup:     tokenGroup,

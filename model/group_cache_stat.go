@@ -10,20 +10,28 @@ import (
 // Rows older than the configured window are deleted.
 type GroupCacheStat struct {
 	Id              int    `json:"id"`
-	GroupName       string `json:"group_name" gorm:"type:varchar(64);uniqueIndex:idx_group_cache_stat_minute,priority:1"`
-	MinuteTs        int64  `json:"minute_ts" gorm:"uniqueIndex:idx_group_cache_stat_minute,priority:2;index:idx_group_cache_stat_ts"`
+	SiteID          int    `json:"site_id" gorm:"not null;default:0;uniqueIndex:idx_site_group_cache_minute,priority:1"`
+	GroupName       string `json:"group_name" gorm:"type:varchar(64);uniqueIndex:idx_site_group_cache_minute,priority:2"`
+	MinuteTs        int64  `json:"minute_ts" gorm:"uniqueIndex:idx_site_group_cache_minute,priority:3;index:idx_group_cache_stat_ts"`
 	InputTokens     int64  `json:"input_tokens"`
 	CacheReadTokens int64  `json:"cache_read_tokens"`
+}
+
+func dropLegacyGroupCacheIndex(db *gorm.DB) error {
+	if db.Migrator().HasIndex(&GroupCacheStat{}, "idx_group_cache_stat_minute") {
+		return db.Migrator().DropIndex(&GroupCacheStat{}, "idx_group_cache_stat_minute")
+	}
+	return nil
 }
 
 // AddGroupCacheStat adds counts to a group's minute; several nodes may add to
 // the same minute.
 func AddGroupCacheStat(row *GroupCacheStat) error {
 	return DB.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "group_name"}, {Name: "minute_ts"}},
+		Columns: []clause.Column{{Name: "site_id"}, {Name: "group_name"}, {Name: "minute_ts"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"input_tokens":      gorm.Expr("group_cache_stats.input_tokens + ?", row.InputTokens),
-			"cache_read_tokens": gorm.Expr("group_cache_stats.cache_read_tokens + ?", row.CacheReadTokens),
+			"input_tokens":      gorm.Expr("? + ?", clause.Column{Table: clause.CurrentTable, Name: "input_tokens"}, row.InputTokens),
+			"cache_read_tokens": gorm.Expr("? + ?", clause.Column{Table: clause.CurrentTable, Name: "cache_read_tokens"}, row.CacheReadTokens),
 		}),
 	}).Create(row).Error
 }
@@ -36,14 +44,14 @@ type GroupCacheTotal struct {
 }
 
 // GetGroupCacheTotals sums each group's counts from sinceTs on.
-func GetGroupCacheTotals(groups []string, sinceTs int64) ([]GroupCacheTotal, error) {
+func GetGroupCacheTotals(siteID int, groups []string, sinceTs int64) ([]GroupCacheTotal, error) {
 	var rows []GroupCacheTotal
 	if len(groups) == 0 {
 		return rows, nil
 	}
 	err := DB.Model(&GroupCacheStat{}).
 		Select("group_name, SUM(input_tokens) AS input_tokens, SUM(cache_read_tokens) AS cache_read_tokens").
-		Where("group_name IN ? AND minute_ts >= ?", groups, sinceTs).
+		Where("site_id = ? AND group_name IN ? AND minute_ts >= ?", siteID, groups, sinceTs).
 		Group("group_name").
 		Find(&rows).Error
 	return rows, err

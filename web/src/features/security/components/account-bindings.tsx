@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { Mail, Shield, Link2, Unlink } from 'lucide-react'
+import { Mail, Send, Shield, Link2, Unlink } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -30,7 +30,7 @@ import {
 } from '@/assets/brand-icons'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { createOAuthAuthorization } from '@/features/auth/api'
 import {
   openOAuthPopup,
@@ -376,15 +376,41 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
             </li>
           )
         })}
-        <TelegramBotCard
-          key={`${profile.id}:${security.sessionKey}`}
-          profile={profile}
-          oauthEnabled={Boolean(status.telegram_oauth)}
-          locked={bindingsLocked}
-          onAuthorize={(preferences, botOnly) =>
-            void startOAuthBinding('telegram', preferences, botOnly)
-          }
-        />
+        {status.subsite_id ? (
+          status.subsite_telegram_security_url && (
+            <li className='col-span-full flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3'>
+              <div className='flex min-w-0 items-center gap-2'>
+                <div className='bg-muted shrink-0 rounded-md p-1.5'>
+                  <Send className='size-4' aria-hidden='true' />
+                </div>
+                <div>
+                  <p className='text-sm font-medium'>{t('Telegram')}</p>
+                  <p className='text-muted-foreground text-xs'>
+                    {t(
+                      'Sign in to the main site with this account to manage Telegram.'
+                    )}
+                  </p>
+                </div>
+              </div>
+              <a
+                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                href={status.subsite_telegram_security_url}
+              >
+                {t('Bot settings')}
+              </a>
+            </li>
+          )
+        ) : (
+          <TelegramBotCard
+            key={`${profile.id}:${security.sessionKey}`}
+            profile={profile}
+            oauthEnabled={Boolean(status.telegram_oauth)}
+            locked={bindingsLocked}
+            onAuthorize={(preferences, botOnly) =>
+              void startOAuthBinding('telegram', preferences, botOnly)
+            }
+          />
+        )}
         {customProviders?.map((provider) => {
           const binding = customBindingsByProviderId.get(provider.id)
           const isBound = !!binding

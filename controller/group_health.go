@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/service"
@@ -163,10 +164,15 @@ type userGroupHealthCacheEntry struct {
 }
 
 var (
-	groupHealthCache     = map[string]groupHealthCacheEntry{}
-	userGroupHealthCache = map[string]userGroupHealthCacheEntry{}
+	groupHealthCache     = map[groupHealthCacheKey]groupHealthCacheEntry{}
+	userGroupHealthCache = map[groupHealthCacheKey]userGroupHealthCacheEntry{}
 	groupHealthCacheMu   sync.Mutex
 )
+
+type groupHealthCacheKey struct {
+	siteID int
+	value  string
+}
 
 // GetGroupHealth serves the group health page. Access follows the
 // "groupHealth" top navigation switch.
@@ -178,22 +184,31 @@ func GetGroupHealth(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	siteID := middleware.CurrentSubsiteID(c)
+	key := groupHealthCacheKey{siteID, rangeName}
+	usable, quotes, err := service.GetRequestUsableGroups(c, "")
+	if err != nil {
+		common.ApiErrorT(c, "Failed to load channel status")
+		return
+	}
 	groupHealthCacheMu.Lock()
-	entry, ok := groupHealthCache[rangeName]
+	entry, ok := groupHealthCache[key]
 	groupHealthCacheMu.Unlock()
-	if ok && time.Now().Before(entry.expires) {
+	if siteID == 0 && ok && time.Now().Before(entry.expires) {
 		common.ApiSuccess(c, entry.data)
 		return
 	}
-	data, err := buildGroupHealth(rangeName, time.Now())
+	data, err := buildGroupHealthForGroups(siteID, rangeName, time.Now(), usable, quotes)
 	if err != nil {
 		common.SysError(common.LogText("failed to build group health: %s", err.Error()))
 		common.ApiErrorT(c, "Failed to load channel status")
 		return
 	}
-	groupHealthCacheMu.Lock()
-	groupHealthCache[rangeName] = groupHealthCacheEntry{data: data, expires: time.Now().Add(groupHealthCacheTTL)}
-	groupHealthCacheMu.Unlock()
+	if siteID == 0 {
+		groupHealthCacheMu.Lock()
+		groupHealthCache[key] = groupHealthCacheEntry{data: data, expires: time.Now().Add(groupHealthCacheTTL)}
+		groupHealthCacheMu.Unlock()
+	}
 	common.ApiSuccess(c, data)
 }
 
@@ -209,7 +224,13 @@ func GetUserGroupHealth(c *gin.Context) {
 		common.ApiErrorT(c, "Failed to load channel status")
 		return
 	}
-	usable := service.GetUserUsableGroups(userGroup)
+	usable, quotes, err := service.GetRequestUsableGroups(c, userGroup)
+	if err != nil {
+		common.ApiErrorT(c, "Failed to load channel status")
+		return
+	}
+	siteID := middleware.CurrentSubsiteID(c)
+	key := groupHealthCacheKey{siteID, userGroup}
 	ratios := ratio_setting.GetGroupRatioCopy()
 	groups := make([]string, 0, len(usable))
 	for group := range usable {
@@ -222,14 +243,14 @@ func GetUserGroupHealth(c *gin.Context) {
 	slices.Sort(groups)
 	now := time.Now()
 	groupHealthCacheMu.Lock()
-	entry, ok := userGroupHealthCache[userGroup]
+	entry, ok := userGroupHealthCache[key]
 	groupHealthCacheMu.Unlock()
 	// 每次请求都重算权限列表，撤销分组权限后不继续返回旧缓存。
 	if ok && now.Before(entry.expires) && slices.Equal(groups, entry.usableGroups) {
 		common.ApiSuccess(c, entry.data)
 		return
 	}
-	data, err := buildGroupHealthForGroups("hour", now, usable)
+	data, err := buildGroupHealthForGroups(siteID, "hour", now, usable, quotes)
 	if err != nil {
 		common.SysError(common.LogText("failed to build group health: %s", err.Error()))
 		common.ApiErrorT(c, "Failed to load channel status")
@@ -250,7 +271,7 @@ func GetUserGroupHealth(c *gin.Context) {
 			delete(userGroupHealthCache, key)
 		}
 	}
-	userGroupHealthCache[userGroup] = userGroupHealthCacheEntry{
+	userGroupHealthCache[key] = userGroupHealthCacheEntry{
 		data: summary, usableGroups: groups, expires: now.Add(groupHealthCacheTTL),
 	}
 	groupHealthCacheMu.Unlock()
@@ -277,8 +298,8 @@ func ClearChannelStatusCache(c *gin.Context) {
 	}
 	// The page shows the cleared rates at once instead of after a minute.
 	groupHealthCacheMu.Lock()
-	groupHealthCache = map[string]groupHealthCacheEntry{}
-	userGroupHealthCache = map[string]userGroupHealthCacheEntry{}
+	groupHealthCache = map[groupHealthCacheKey]groupHealthCacheEntry{}
+	userGroupHealthCache = map[groupHealthCacheKey]userGroupHealthCacheEntry{}
 	groupHealthCacheMu.Unlock()
 	common.ApiSuccess(c, gin.H{"deleted": deleted})
 }
@@ -309,11 +330,7 @@ func groupHealthBarStarts(rangeName string, now time.Time) []int64 {
 	return starts
 }
 
-func buildGroupHealth(rangeName string, now time.Time) (*groupHealthResponse, error) {
-	return buildGroupHealthForGroups(rangeName, now, service.GetUserUsableGroups(""))
-}
-
-func buildGroupHealthForGroups(rangeName string, now time.Time, usable map[string]string) (*groupHealthResponse, error) {
+func buildGroupHealthForGroups(siteID int, rangeName string, now time.Time, usable map[string]string, quotes map[string]model.SubsiteQuote) (*groupHealthResponse, error) {
 	channels, err := model.GetGroupHealthChannels()
 	if err != nil {
 		return nil, err
@@ -356,14 +373,14 @@ func buildGroupHealthForGroups(rangeName string, now time.Time, usable map[strin
 	cacheHitRateMinutes := operation_setting.CacheHitRateMinutes()
 	if cacheHitRateEnabled {
 		// A failed lookup only blanks the cache hit rates.
-		rates, minutes, rateErr := perfmetrics.GroupCacheHitRates(groups, now)
+		rates, minutes, rateErr := perfmetrics.GroupCacheHitRates(siteID, groups, now)
 		if rateErr != nil {
 			common.SysError(common.LogText("failed to load cache hit rates: %s", rateErr.Error()))
 		} else {
 			cacheHitRates, cacheHitRateMinutes = rates, minutes
 		}
 	}
-	traffic, err := perfmetrics.QueryGroupTraffic(groups, windowStart, windowEnd)
+	traffic, err := perfmetrics.QueryGroupTraffic(siteID, groups, windowStart, windowEnd)
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +424,7 @@ func buildGroupHealthForGroups(rangeName string, now time.Time, usable map[strin
 	// the hour ends, so its cache tokens come from the minute counts, which
 	// every node writes and a restart keeps: the same counts the card uses.
 	if cacheHitRateEnabled {
-		minutes, err := perfmetrics.GroupCacheTotalsSince(groups, thisHour)
+		minutes, err := perfmetrics.GroupCacheTotalsSince(siteID, groups, thisHour)
 		if err != nil {
 			common.SysError(common.LogText("failed to load cache counts of the current hour: %s", err.Error()))
 		}
@@ -505,6 +522,9 @@ func buildGroupHealthForGroups(rangeName string, now time.Time, usable map[strin
 		if change, ok := ratioChanges[group]; ok {
 			ratioChange = &change
 		}
+		if quote, ok := quotes[group]; ok {
+			ratio, ratioChange = quote.UserRatio, nil
+		}
 		response.Groups = append(response.Groups, groupHealthGroup{
 			Name:              group,
 			Desc:              usable[group],
@@ -517,7 +537,7 @@ func buildGroupHealthForGroups(rangeName string, now time.Time, usable map[strin
 			LastSampleAt:      lastSample[group],
 			Total:             total.bar(windowStart),
 			Bars:              bars,
-			IntelligenceCheck: operation_setting.IntelligenceCheckTargetModel(group) != "",
+			IntelligenceCheck: siteID == 0 && operation_setting.IntelligenceCheckTargetModel(group) != "",
 		})
 	}
 	response.Total = overall.bar(windowStart)

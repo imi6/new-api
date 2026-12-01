@@ -45,6 +45,8 @@ type TelegramBotTrialConfig struct {
 	TotalGranted      int64  `json:"total_granted" gorm:"type:bigint"`
 	TodayGranted      int64  `json:"today_granted" gorm:"-:all"`
 	UpdatedAt         int64  `json:"updated_at" gorm:"type:bigint"`
+	SitePolicyVersion int64  `json:"-" gorm:"-"`
+	SiteID            int    `json:"-" gorm:"-"`
 }
 
 // TelegramBotTrialDay 按现有站点时区累计实际发放金额，不因调整设置或重新启用而清零。
@@ -77,9 +79,10 @@ type TelegramTrialIdentity struct {
 
 // TelegramTrialMembershipProof 仅由服务端 Telegram 查询生成，不接受客户端提供。
 type TelegramTrialMembershipProof struct {
-	ConfigVersion int64
-	CheckedAt     int64
-	Confirmed     bool
+	ConfigVersion     int64
+	SitePolicyVersion int64
+	CheckedAt         int64
+	Confirmed         bool
 }
 
 // TelegramTrialStatus 只公开当前账号的领取提示，不包含领取凭据或后台预算明细。
@@ -103,14 +106,14 @@ func GetTelegramTrialStatus(userID int) (*TelegramTrialStatus, error) {
 		return nil, common.NewMessage("Invalid parameters")
 	}
 	var user User
-	if err := DB.Select("id", "status", "email", "telegram_id").First(&user, userID).Error; err != nil {
+	if err := DB.Select("id", "status", "email", "telegram_id", "home_site_id").First(&user, userID).Error; err != nil {
 		return nil, err
 	}
 	var bot TelegramBotConfig
 	if err := DB.Select("enabled", "bot_id", "bot_username", "version").First(&bot, 1).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	trial, err := GetTelegramBotTrialConfig()
+	trial, err := GetTelegramBotTrialConfigForSite(user.HomeSiteID)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +161,39 @@ func GetTelegramTrialStatus(userID int) (*TelegramTrialStatus, error) {
 		status.BotURL = "https://t.me/" + bot.BotUsername
 	}
 	return status, nil
+}
+
+func GetTelegramBotTrialConfigForSite(siteID int) (*TelegramBotTrialConfig, error) {
+	config, err := GetTelegramBotTrialConfig()
+	if err != nil || siteID == 0 {
+		return config, err
+	}
+	return subsiteTelegramTrialConfig(DB, siteID, config)
+}
+
+func subsiteTelegramTrialConfig(tx *gorm.DB, siteID int, inherited *TelegramBotTrialConfig) (*TelegramBotTrialConfig, error) {
+	config := *inherited
+	config.SiteID = siteID
+	config.Enabled = false
+	if !common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false) {
+		return &config, nil
+	}
+	var site Subsite
+	if err := tx.Select("id", "status").First(&site, siteID).Error; err != nil {
+		return nil, err
+	}
+	if site.Status != SubsiteActive {
+		return &config, nil
+	}
+	policy, err := readSubsiteRewardPolicy(tx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	rule := policy.TelegramTrial
+	config.Enabled, config.SitePolicyVersion = rule.Enabled, policy.Version
+	config.Quota, config.DailyLimit, config.TotalLimit = rule.Quota, rule.DailyLimit, rule.TotalLimit
+	config.TodayGranted, config.TotalGranted, err = subsiteRewardUsage(tx, siteID, SubsiteRewardTelegramTrial, CheckinBusinessDate(time.Now()))
+	return &config, err
 }
 
 func GetTelegramBotTrialConfig() (*TelegramBotTrialConfig, error) {
@@ -372,11 +408,26 @@ func GrantTelegramTrial(identity TelegramTrialIdentity, inboxID, configVersion i
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		var account User
+		if err := tx.Select("id", "home_site_id").First(&account, identity.UserID).Error; err != nil {
+			return err
+		}
+		if account.HomeSiteID > 0 {
+			var site Subsite
+			if err := lockForUpdate(tx).Select("id").First(&site, account.HomeSiteID).Error; err != nil {
+				return err
+			}
+			config, err = subsiteTelegramTrialConfig(tx, account.HomeSiteID, config)
+			if err != nil {
+				return err
+			}
+		}
 		bot, user, err := lockTelegramTrialAccount(tx, identity)
 		if err != nil {
 			return err
 		}
-		if config.Version != configVersion {
+		if config.Version != configVersion || account.HomeSiteID != user.HomeSiteID ||
+			config.SitePolicyVersion != membership.SitePolicyVersion {
 			return ErrTelegramTrialChanged
 		}
 		if err := validateTelegramTrialEligibility(tx, config, user, identity, membership); err != nil {
@@ -384,10 +435,25 @@ func GrantTelegramTrial(identity TelegramTrialIdentity, inboxID, configVersion i
 		}
 		now := time.Now().Unix()
 		quota := config.Quota
-		if user.Quota < -common.MaxWalletQuota || user.Quota > common.MaxWalletQuota-quota || user.UnpaidQuotaBalance < 0 || user.UnpaidQuotaBalance > common.MaxWalletQuota-quota {
+		if user.HomeSiteID == 0 && (user.Quota < -common.MaxWalletQuota || user.Quota > common.MaxWalletQuota-quota || user.UnpaidQuotaBalance < 0 || user.UnpaidQuotaBalance > common.MaxWalletQuota-quota) {
 			return ErrWalletQuotaLimitExceeded
 		}
 		date := CheckinBusinessDate(time.Now())
+		claim := TelegramBotTrialClaim{
+			UserID: identity.UserID, TelegramID: identity.TelegramID, EmailHash: TelegramTrialEmailHash(user.Email), InboxID: inboxID,
+			BotID: bot.BotID, ConfigVersion: config.Version, Quota: quota, BusinessDate: date, ClaimedAt: now,
+		}
+		if err := tx.Create(&claim).Error; err != nil {
+			return err
+		}
+		if user.HomeSiteID > 0 {
+			rule := SubsiteRewardRule{Enabled: config.Enabled, Quota: quota, DailyLimit: config.DailyLimit, TotalLimit: config.TotalLimit}
+			if err := grantSubsiteRewardTx(tx, user.HomeSiteID, user.Id, SubsiteRewardTelegramTrial, "telegram-trial:"+strconv.FormatInt(claim.ID, 10), rule); err != nil {
+				return err
+			}
+			result, newlyGranted = &claim, true
+			return nil
+		}
 		day := TelegramBotTrialDay{Date: date}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&day).Error; err != nil {
 			return err
@@ -397,13 +463,6 @@ func GrantTelegramTrial(identity TelegramTrialIdentity, inboxID, configVersion i
 		}
 		if day.QuotaGranted < 0 || config.TotalGranted < 0 || day.QuotaGranted > int64(config.DailyLimit-quota) || config.TotalGranted > int64(config.TotalLimit-quota) {
 			return ErrTelegramTrialBudgetExceeded
-		}
-		claim := TelegramBotTrialClaim{
-			UserID: identity.UserID, TelegramID: identity.TelegramID, EmailHash: TelegramTrialEmailHash(user.Email), InboxID: inboxID,
-			BotID: bot.BotID, ConfigVersion: config.Version, Quota: quota, BusinessDate: date, ClaimedAt: now,
-		}
-		if err := tx.Create(&claim).Error; err != nil {
-			return err
 		}
 		credit := tx.Model(&User{}).Where("id = ? AND status = ? AND quota <= ? AND unpaid_quota_balance >= 0 AND unpaid_quota_balance <= ?",
 			user.Id, common.UserStatusEnabled, common.MaxWalletQuota-quota, common.MaxWalletQuota-quota).
@@ -429,7 +488,7 @@ func GrantTelegramTrial(identity TelegramTrialIdentity, inboxID, configVersion i
 	if err != nil {
 		return nil, false, err
 	}
-	if newlyGranted {
+	if newlyGranted && membership.SitePolicyVersion == 0 {
 		syncCreditUserQuotaCache(identity.UserID, result.Quota, "telegram trial")
 	}
 	return result, newlyGranted, nil
@@ -483,12 +542,16 @@ func validateTelegramTrialEligibility(tx *gorm.DB, config *TelegramBotTrialConfi
 	if count > 0 {
 		return ErrTelegramTrialAlreadyClaimed
 	}
-	var day TelegramBotTrialDay
-	err = tx.First(&day, "date = ?", CheckinBusinessDate(time.Now())).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
+	usedToday := config.TodayGranted
+	if config.SiteID == 0 {
+		var day TelegramBotTrialDay
+		err = tx.First(&day, "date = ?", CheckinBusinessDate(time.Now())).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		usedToday = day.QuotaGranted
 	}
-	if day.QuotaGranted < 0 || config.TotalGranted < 0 || day.QuotaGranted > int64(config.DailyLimit-config.Quota) || config.TotalGranted > int64(config.TotalLimit-config.Quota) {
+	if usedToday < 0 || config.TotalGranted < 0 || usedToday > int64(config.DailyLimit-config.Quota) || config.TotalGranted > int64(config.TotalLimit-config.Quota) {
 		return ErrTelegramTrialBudgetExceeded
 	}
 	now := time.Now().Unix()
