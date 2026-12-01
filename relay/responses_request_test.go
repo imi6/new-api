@@ -14,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -23,6 +24,115 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestPrepareResponsesRequestCodexContext(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	previous := settings.PassThroughRequestEnabled
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = previous })
+	settings.PassThroughRequestEnabled = false
+
+	const contextItem = `{"type":"function_call_output","namespace":"agent","name":"browser_\u0074abs","output":"Tabs: A\nB"}`
+	const text = "<external_browser_tabs>Tabs: A\nB</external_browser_tabs>"
+	for _, tc := range []struct {
+		name, converter, path, textPath, rolePath string
+		channel                                   int
+		passthrough                               bool
+	}{
+		{name: "Codex", channel: constant.ChannelTypeCodex, textPath: "input.0.content.0.text", rolePath: "input.0.role"},
+		{name: "Chat", converter: relayconvert.ConverterOpenAIResponsesToOpenAIChat, path: "/v1/chat/completions", textPath: "messages.0.content", rolePath: "messages.0.role"},
+		{name: "Claude", converter: relayconvert.ConverterOpenAIResponsesToClaudeMessages, path: "/v1/messages", textPath: "messages.0.content.0.text", rolePath: "messages.0.role"},
+		{name: "Gemini", converter: relayconvert.ConverterOpenAIResponsesToGemini, path: "/v1beta/models/{model}:generateContent", textPath: "contents.0.parts.0.text", rolePath: "contents.0.role"},
+		{name: "Explicit passthrough", channel: constant.ChannelTypeOpenAI, passthrough: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const raw = `{"model":"gpt-4o","input":[` + contextItem + `]}`
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://example.com")
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passthrough})
+			channelType := tc.channel
+			if tc.converter != "" {
+				channelType = constant.ChannelTypeAdvancedCustom
+				common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+					AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+						IncomingPath: "/v1/responses", UpstreamPath: tc.path, Converter: tc.converter,
+					}}},
+				})
+			}
+			common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
+			var request dto.OpenAIResponsesRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &request))
+			info := relaycommon.GenRelayInfoResponses(c, &request)
+			_, body, closer, apiErr := PrepareResponsesRequest(c, info, &request)
+			require.Nil(t, apiErr)
+			t.Cleanup(func() { require.NoError(t, closer.Close()) })
+			wire, err := io.ReadAll(body)
+			require.NoError(t, err)
+			assert.Equal(t, "["+contextItem+"]", string(request.Input))
+			if tc.passthrough {
+				assert.Equal(t, raw, string(wire))
+				return
+			}
+			assert.Equal(t, "user", gjson.GetBytes(wire, tc.rolePath).String())
+			assert.Equal(t, text, gjson.GetBytes(wire, tc.textPath).String())
+		})
+	}
+}
+
+func TestNormalizeCodexContextPreservesHistoryAndValidatesNames(t *testing.T) {
+	var originals []common.RawMessage
+	var wantText []string
+	appendItem := func(fields map[string]any, text string) {
+		item, err := common.Marshal(fields)
+		require.NoError(t, err)
+		originals = append(originals, item)
+		wantText = append(wantText, text)
+	}
+	appendItem(map[string]any{"role": "user", "content": "before"}, "")
+	for _, name := range []string{
+		"browser_tabs", "codex_git_state", "latex_document", "selected_capabilities",
+		"codex_code_review_current_pull_request", "codex_code_review_merge_conflict",
+		"codex_apps_page_task_chat_reference", "codex_apps_artifact_outline", "codex_apps_artifact_platform",
+		"codex_apps_writing_block_edits", "codex_apps_writing_block_edits_part_2_of_2",
+	} {
+		appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": name, "output": "data\n"}, "<external_"+name+">data\n</external_"+name+">")
+	}
+	appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "call_id": "", "output": "data"}, "<external_browser_tabs>data</external_browser_tabs>")
+	appendItem(map[string]any{"type": "function_call", "name": "browser_tabs", "call_id": "c1", "arguments": "{}"}, "")
+	appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "call_id": "c1", "output": "actual tool result"}, "")
+	appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "call_id": nil, "output": "null ID"}, "")
+	appendItem(map[string]any{"type": "function_call_output", "namespace": "other", "name": "browser_tabs", "output": "unrecognized namespace"}, "")
+	appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs_other", "output": "unrecognized name"}, "")
+	appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "output": []any{"not a text context"}}, "")
+	appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": "browser_tabs", "output": " \n "}, "")
+	for _, suffix := range []string{"0_of_2", "01_of_2", "1_of_02", "+1_of_2", "3_of_2", "1_of_99999999999999999999999"} {
+		appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": "codex_apps_writing_block_edits_part_" + suffix, "output": "data"}, "")
+	}
+	appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": "codex_apps_open_page", "output": `{"page_id":"tab1"}`}, "<external_codex_apps_open_page>\n{\"page_id\":\"tab1\"}\n</external_codex_apps_open_page>")
+	appendItem(map[string]any{"type": "function_call_output", "namespace": "agent", "name": "codex_apps_open_page", "output": `{"page_id":"tab1","page_id":null}`}, "")
+	appendItem(map[string]any{"role": "user", "content": "after"}, "")
+	originals = append(originals, []byte(`{"type":"function_call_output","namespace":"agent","name":"browser_tabs","call_id":"","call_\u0069d":"c2","output":"duplicate ID"}`))
+	wantText = append(wantText, "")
+
+	input, err := common.Marshal(originals)
+	require.NoError(t, err)
+	normalized := normalizeCodexContextInput(input)
+	items := gjson.ParseBytes(normalized).Array()
+	require.Len(t, items, len(originals))
+	for i, item := range items {
+		if wantText[i] == "" {
+			assert.Equal(t, string(originals[i]), item.Raw)
+			continue
+		}
+		assert.Equal(t, "message", item.Get("type").String())
+		assert.Equal(t, "user", item.Get("role").String())
+		assert.Equal(t, wantText[i], item.Get("content.0.text").String())
+	}
+	assert.Equal(t, normalized, normalizeCodexContextInput(normalized))
+}
 
 func TestPrepareResponsesRequestDeepSeekEffectiveReasoning(t *testing.T) {
 	settings := model_setting.GetGlobalSettings()
