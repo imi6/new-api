@@ -39,6 +39,9 @@ const (
 	VerificationScopePasswordChange      = "account.password.change"
 	VerificationScopeAccountDelete       = "account.delete"
 	VerificationScopeSubsiteAction       = "subsite.action"
+
+	VerificationScopeSubsiteApplicationFee = "subsite.application_fee"
+
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -180,10 +183,13 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	}
 	var normalized any
 	switch operation.Scope {
-	case VerificationScopeSubsiteAction:
+	case VerificationScopeSubsiteAction, VerificationScopeSubsiteApplicationFee:
 		var context SubsiteActionContext
 		if len(fields) != 3 || common.Unmarshal(operation.Context, &context) != nil || context.SiteID < 0 ||
 			context.Action == "" || len(context.Action) > 64 || !validSubsiteActionDigest(context.Digest) {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if operation.Scope == VerificationScopeSubsiteApplicationFee && (context.SiteID != 0 || context.Action != "application_fee") {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
@@ -344,6 +350,10 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 	}
 	switch scope {
 	case VerificationScopeChannelKeyRead, VerificationScopePasskeyDelete, VerificationScopeLogin, VerificationScopeSubsiteAction:
+	case VerificationScopeSubsiteApplicationFee:
+		if len(methods) == 0 && state.HasPassword {
+			methods = append(methods, VerificationMethodPassword)
+		}
 	case VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes:
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
@@ -399,7 +409,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if scope == VerificationScopeChannelKeyRead && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeSubsiteApplicationFee) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
@@ -417,6 +427,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
+				VerificationScopeSubsiteApplicationFee,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
