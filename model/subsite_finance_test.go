@@ -504,15 +504,63 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			defaultOffer, err = GetSubsiteApplicationFeeOffer(ctx, owner.Id)
 			require.NoError(t, err)
 			assert.True(t, *defaultOffer.ApplicationEnabled)
-			require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, SubsiteApplicationFeeSettings{Enabled: true, FeeQuota: 5, MinimumPaidQuota: 20}))
 			applicant := createRebateTestUser(t, "applicant", User{Quota: 15, UnpaidQuotaBalance: 2})
 			// 历史订单和人工补单都不能自动免除开站费。
 			require.NoError(t, db.Model(historical).Update("user_id", applicant.Id).Error)
 			input := SubsiteApplication{UserID: applicant.Id, Name: "Applicant", Slug: "applicant",
 				RequestID: new("6a73dc90-31b7-4d02-8d6b-a19f1c241505")}
 			application := input
-			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &application, true, 4), ErrSubsiteConflict)
-			require.NoError(t, SubmitSubsiteApplication(ctx, &application, true, 5))
+			t.Run("application-fee-without-sql-wallet", func(t *testing.T) {
+				previousBatch, previousSQLWallet := common.BatchUpdateEnabled, common.SubsiteSQLWalletEnabled
+				common.BatchUpdateEnabled, common.SubsiteSQLWalletEnabled = true, false
+				t.Cleanup(func() {
+					common.BatchUpdateEnabled, common.SubsiteSQLWalletEnabled = previousBatch, previousSQLWallet
+				})
+				require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, SubsiteApplicationFeeSettings{
+					ApplicationEnabled: new(true), Enabled: true, FeeQuota: 5, MinimumPaidQuota: 20,
+				}))
+				saved, err := GetSubsiteApplicationFeeSettings(ctx)
+				require.NoError(t, err)
+				assert.True(t, *saved.ApplicationEnabled)
+				assert.Equal(t, 5, saved.FeeQuota)
+				paidOffer, err := GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
+				require.NoError(t, err)
+				assert.Equal(t, 5, paidOffer.ChargeQuota)
+				assert.False(t, paidOffer.CanApply)
+				blocked := input
+				assert.Error(t, SubmitSubsiteApplication(ctx, &blocked, true, 5))
+				var applications, openingFees int64
+				require.NoError(t, db.Model(&SubsiteApplication{}).Where("user_id = ?", applicant.Id).Count(&applications).Error)
+				require.NoError(t, db.Model(&SubsiteOpeningFee{}).Where("user_id = ?", applicant.Id).Count(&openingFees).Error)
+				assert.Zero(t, applications)
+				assert.Zero(t, openingFees)
+				var balance User
+				require.NoError(t, db.First(&balance, applicant.Id).Error)
+				assert.Equal(t, 15, balance.Quota)
+				assert.Equal(t, 2, balance.UnpaidQuotaBalance)
+
+				exempt := createRebateTestUser(t, "exempt-applicant", User{})
+				require.NoError(t, db.Create(&TopUp{
+					UserId: exempt.Id, TradeNo: "exempt-payment", Status: common.TopUpStatusSuccess, VerifiedPaidQuota: 20,
+				}).Error)
+				freeOffer, err := GetSubsiteApplicationFeeOffer(ctx, exempt.Id)
+				require.NoError(t, err)
+				assert.True(t, freeOffer.CanApply)
+				assert.Zero(t, freeOffer.ChargeQuota)
+				freeApplication := SubsiteApplication{UserID: exempt.Id, Name: "Exempt", Slug: "exempt"}
+				require.NoError(t, SubmitSubsiteApplication(ctx, &freeApplication, false, 0))
+				require.NotNil(t, freeApplication.Fee)
+				assert.Equal(t, "waived", freeApplication.Fee.Status)
+				assert.Equal(t, 20, freeApplication.Fee.VerifiedPaidQuota)
+
+				common.SubsiteSQLWalletEnabled = true
+				paidOffer, err = GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
+				require.NoError(t, err)
+				assert.True(t, paidOffer.CanApply)
+				assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &application, true, 4), ErrSubsiteConflict)
+				require.NoError(t, SubmitSubsiteApplication(ctx, &application, true, 5))
+			})
+			require.NotNil(t, application.Fee)
 			assert.Equal(t, "held", application.Fee.Status)
 			applicationReplay := input
 			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5))
