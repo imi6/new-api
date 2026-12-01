@@ -64,6 +64,8 @@ func TestMain(m *testing.M) {
 		&SystemTask{},
 		&SystemTaskLock{},
 		&UserAccessToken{},
+		&GroupWatch{},
+		&GroupWatchEvent{},
 		&UserPaidConsumptionDay{},
 		&AffiliateRebateClaim{},
 		&AffiliateAccount{},
@@ -98,6 +100,8 @@ func truncateTables(t *testing.T) {
 		DB.Exec("DELETE FROM two_fas")
 		DB.Exec("DELETE FROM tokens")
 		DB.Exec("DELETE FROM user_access_tokens")
+		DB.Exec("DELETE FROM group_watches")
+		DB.Exec("DELETE FROM group_watch_events")
 		DB.Exec("DELETE FROM user_oauth_bindings")
 		DB.Exec("DELETE FROM users")
 		DB.Exec("DELETE FROM user_paid_consumption_days")
