@@ -57,6 +57,10 @@ func SubsiteBrowserSession(c *gin.Context) {
 }
 
 func SubsiteProof(action string, siteParam bool) gin.HandlerFunc {
+	scope := service.VerificationScopeSubsiteAction
+	if action == "application_fee" && !siteParam {
+		scope = service.VerificationScopeSubsiteApplicationFee
+	}
 	return func(c *gin.Context) {
 		siteID := 0
 		if siteParam {
@@ -97,7 +101,7 @@ func SubsiteProof(action string, siteParam bool) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeSubsiteAction, Context: operation}) != nil {
+		if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: scope, Context: operation}) != nil {
 			c.Next()
 		}
 	}
