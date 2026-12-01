@@ -33,6 +33,13 @@ export const applicationSchema = z.object({
   name: siteName,
   slug: siteSlug,
   contact,
+  reason: z
+    .string()
+    .trim()
+    .refine((value) => [...value].length <= 1000, {
+      message: 'Application reason must be at most 1000 characters.',
+    })
+    .optional(),
 })
 export const createSubsiteSchema = z.object({
   name: siteName,
@@ -92,6 +99,7 @@ export const subsiteGroupsSchema = z.object({
       enabled: z.boolean(),
       retail_ratio: z.number().positive().max(100000),
       sort_order: z.number().int().optional(),
+      revision: z.number().int().nonnegative().optional(),
     })
   ),
 })

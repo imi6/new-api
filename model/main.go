@@ -447,6 +447,8 @@ func migrateDB() error {
 		&IntelligenceCheckResult{},
 		&GroupCacheStat{},
 		&GroupRatioChange{},
+		&GroupWatch{},
+		&GroupWatchEvent{},
 		&PartnerSite{},
 		&PartnerOffer{},
 		&SupportTicket{},

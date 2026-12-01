@@ -116,9 +116,9 @@ func ValidSupportTicketStatus(status string) bool {
 	return slices.Contains([]string{SupportTicketOpen, SupportTicketWaitingUser, SupportTicketClosed}, status)
 }
 
-func ValidateSupportTicketContent(content string) (string, error) {
+func ValidateSupportTicketContent(content string, allowEmpty bool) (string, error) {
 	content = strings.TrimSpace(content)
-	if !utf8.ValidString(content) || content == "" || utf8.RuneCountInString(content) > SupportTicketMaxContent || strings.ContainsRune(content, '\x00') {
+	if !utf8.ValidString(content) || (!allowEmpty && content == "") || utf8.RuneCountInString(content) > SupportTicketMaxContent || strings.ContainsRune(content, '\x00') {
 		return "", ErrSupportContent
 	}
 	return content, nil
@@ -375,7 +375,8 @@ func CreateSupportTicket(userID int, category, content string, attachments []Sup
 	if !ValidSupportTicketCategory(category) {
 		return nil, false, ErrSupportCategory
 	}
-	content, err := ValidateSupportTicketContent(content)
+	platformRequest := len(siteID) > 0 && siteID[0] > 0
+	content, err := ValidateSupportTicketContent(content, platformRequest && len(attachments) > 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -389,7 +390,6 @@ func CreateSupportTicket(userID int, category, content string, attachments []Sup
 			return err
 		}
 		var site Subsite
-		platformRequest := len(siteID) > 0 && siteID[0] > 0
 		if platformRequest {
 			if !slices.Contains(subsiteSupportCategories, category) {
 				return ErrSupportCategory
@@ -504,7 +504,8 @@ func ReplySupportTicket(ticketID, userID int, admin bool, content string, attach
 	if err := validateSupportTicketSubmission(requestID, requestHash); err != nil {
 		return nil, false, err
 	}
-	content, err := ValidateSupportTicketContent(content)
+	ownerReply := admin && len(ownerSite) > 0 && ownerSite[0] > 0
+	content, err := ValidateSupportTicketContent(content, ownerReply && len(attachments) > 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -521,7 +522,7 @@ func ReplySupportTicket(ticketID, userID int, admin bool, content string, attach
 		if err := lockForUpdate(tx).Select("id", "role").Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&user).Error; err != nil {
 			return err
 		}
-		if admin && (len(ownerSite) == 0 || ownerSite[0] <= 0) && user.Role < common.RoleAdminUser {
+		if admin && !ownerReply && user.Role < common.RoleAdminUser {
 			return common.NewMessage("Unauthorized, insufficient privileges")
 		}
 		var ticket SupportTicket

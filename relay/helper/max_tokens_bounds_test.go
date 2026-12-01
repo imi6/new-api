@@ -6,10 +6,65 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestClaudeSystemMessageCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		system string
+		roles  []string
+	}{
+		{
+			name:   "现有缓存断点保持在前面",
+			body:   `{"model":"claude-sonnet-4","system":[{"type":"text","text":"first","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"},{"role":"system","content":"second"},{"role":"system","content":[{"type":"input_text","text":"third","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":""}]},{"role":"assistant","content":"hello"}]}`,
+			system: `[{"type":"text","text":"first","cache_control":{"type":"ephemeral"}},{"type":"text","text":"second"},{"type":"text","text":"third","cache_control":{"type":"ephemeral","ttl":"1h"}}]`,
+			roles:  []string{"user", "assistant"},
+		},
+		{
+			name:   "保留带输出配置的系统消息",
+			body:   `{"model":"claude-sonnet-4","system":"first","messages":[{"role":"system","content":"","output_config":{"effort":"low"}},{"role":"system","content":"second"},{"role":"user","content":"hi"}]}`,
+			system: `[{"type":"text","text":"first"},{"type":"text","text":"second"}]`,
+			roles:  []string{"system", "user"},
+		},
+		{
+			name:   "含非文本块时保留消息",
+			body:   `{"model":"claude-sonnet-4","system":"first","messages":[{"role":"system","content":[{"type":"document","source":{"type":"text","data":"instructions"}}]},{"role":"user","content":"hi"}]}`,
+			system: `"first"`,
+			roles:  []string{"system", "user"},
+		},
+		{
+			name:   "清理兼容客户端插入的空系统消息",
+			body:   `{"model":"claude-sonnet-4","messages":[{"role":"system","content":null},{"role":"user","content":"hi"}]}`,
+			system: `null`,
+			roles:  []string{"user"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewBufferString(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			request, err := GetAndValidateClaudeRequest(c)
+			require.NoError(t, err)
+			system, err := common.Marshal(request.System)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.system, string(system))
+			roles := make([]string, 0, len(request.Messages))
+			for _, message := range request.Messages {
+				roles = append(roles, message.Role)
+			}
+			assert.Equal(t, tc.roles, roles)
+			if tc.name == "保留带输出配置的系统消息" {
+				assert.JSONEq(t, `{"effort":"low"}`, string(request.Messages[0].OutputConfig))
+			}
+		})
+	}
+}
 
 // TestMaxTokensBounds guards the billing invariant that user-supplied max
 // token fields are bounded on every relay format. These values feed
