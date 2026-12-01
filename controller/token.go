@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -120,6 +121,12 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 			common.ApiErrorT(c, "Auto group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
 			return false
 		}
+		if middleware.CurrentSubsiteID(c) != 0 {
+			if _, err := service.RequestSubsiteQuote(c, group); err != nil {
+				common.ApiErrorT(c, "Auto group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
+				return false
+			}
+		}
 	}
 
 	// 改名期间页面上可能还是别名，保存当前名字。
@@ -130,15 +137,38 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 	return true
 }
 
+func validateSubsiteTokenGroup(c *gin.Context, group string) bool {
+	if middleware.CurrentSubsiteID(c) == 0 {
+		return true
+	}
+	userGroup, err := getTokenRequestUserGroup(c)
+	if err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	if group == "" {
+		group = userGroup
+	}
+	if group == "auto" && len(service.GetRequestAutoGroups(c, userGroup)) > 0 {
+		return true
+	}
+	if (group == userGroup || service.IsUserSelectableGroup(userGroup, group)) && group != "auto" {
+		if _, err := service.RequestSubsiteQuote(c, group); err == nil {
+			return true
+		}
+	}
+	common.ApiErrorT(c, "The API key's billing group is unavailable")
+	return false
+}
+
 func GetAllTokens(c *gin.Context) {
 	userId := c.GetInt("id")
 	pageInfo := common.GetPageQuery(c)
-	tokens, err := model.GetAllUserTokens(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	tokens, total, err := model.ListUserTokensAtSite(c.Request.Context(), userId, middleware.CurrentSubsiteID(c), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	total, _ := model.CountUserTokens(userId)
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
 	common.ApiSuccess(c, pageInfo)
@@ -151,7 +181,7 @@ func SearchTokens(c *gin.Context) {
 
 	pageInfo := common.GetPageQuery(c)
 
-	tokens, total, err := model.SearchUserTokens(userId, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	tokens, total, err := model.SearchUserTokens(c.Request.Context(), userId, middleware.CurrentSubsiteID(c), keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -168,7 +198,7 @@ func GetToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	token, err := model.GetTokenByIds(id, userId)
+	token, err := model.GetTokenByIdsContext(c.Request.Context(), id, userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -195,7 +225,7 @@ func GetTokenKey(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	token, err := model.GetTokenByIds(id, userId)
+	token, err := model.GetTokenByIdsContext(c.Request.Context(), id, userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -211,7 +241,7 @@ func GetTokenKey(c *gin.Context) {
 func GetTokenStatus(c *gin.Context) {
 	tokenId := c.GetInt("token_id")
 	userId := c.GetInt("id")
-	token, err := model.GetTokenByIds(tokenId, userId)
+	token, err := model.GetTokenByIdsContext(c.Request.Context(), tokenId, userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -305,6 +335,13 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	token := request.Token
+	if token.TeamID < 0 || token.TeamID > 0 && model.ActiveSubsiteTeamMember(c.Request.Context(), middleware.CurrentSubsiteID(c), c.GetInt("id"), token.TeamID) != nil {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	if !validateSubsiteTokenGroup(c, token.Group) {
+		return
+	}
 	if len(token.Name) > 50 {
 		common.ApiErrorT(c, "Token name is too long")
 		return
@@ -350,6 +387,8 @@ func AddToken(c *gin.Context) {
 	}
 	cleanToken := model.Token{
 		UserId:             c.GetInt("id"),
+		SiteID:             middleware.CurrentSubsiteID(c),
+		TeamID:             token.TeamID,
 		Name:               token.Name,
 		Key:                key,
 		CreatedTime:        common.GetTimestamp(),
@@ -381,7 +420,7 @@ func AddToken(c *gin.Context) {
 func DeleteToken(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	userId := c.GetInt("id")
-	token, err := model.GetTokenByIds(id, userId)
+	token, err := model.GetTokenByIdsContext(c.Request.Context(), id, userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -429,7 +468,7 @@ func UpdateToken(c *gin.Context) {
 			return
 		}
 	}
-	cleanToken, err := model.GetTokenByIds(token.Id, userId)
+	cleanToken, err := model.GetTokenByIdsContext(c.Request.Context(), token.Id, userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -450,6 +489,9 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.Status = token.Status
 	} else {
 		// If you add more fields, please also update token.Update()
+		if !validateSubsiteTokenGroup(c, token.Group) {
+			return
+		}
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
 		cleanToken.RemainQuota = token.RemainQuota
@@ -528,7 +570,7 @@ func DeleteTokenBatch(c *gin.Context) {
 		return
 	}
 	userId := c.GetInt("id")
-	count, err := model.BatchDeleteTokens(tokenBatch.Ids, userId)
+	count, err := model.BatchDeleteTokens(c.Request.Context(), tokenBatch.Ids, userId, middleware.CurrentSubsiteID(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -558,7 +600,7 @@ func GetTokenKeysBatch(c *gin.Context) {
 		return
 	}
 	userId := c.GetInt("id")
-	tokens, err := model.GetTokenKeysByIds(tokenBatch.Ids, userId)
+	tokens, err := model.GetTokenKeysByIds(c.Request.Context(), tokenBatch.Ids, userId, middleware.CurrentSubsiteID(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return

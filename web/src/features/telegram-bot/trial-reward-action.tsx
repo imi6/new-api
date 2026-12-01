@@ -27,6 +27,7 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { useAuthStore } from '@/stores/auth-store'
@@ -37,7 +38,9 @@ import type { TelegramTrialStatus } from './types'
 
 export function TrialRewardAction() {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const userId = useAuthStore((state) => state.auth.user?.id)
+  if (status?.subsite_id && !status.subsite_telegram_trial_enabled) return null
   const trigger = (
     <Button
       type='button'
@@ -59,13 +62,19 @@ export function TrialRewardAction() {
   )
   if (!userId) return trigger
   return (
-    <UserTrialRewardAction key={userId} userId={userId} trigger={trigger} />
+    <UserTrialRewardAction
+      key={userId}
+      userId={userId}
+      trigger={trigger}
+      telegramSecurityUrl={status?.subsite_telegram_security_url}
+    />
   )
 }
 
 function UserTrialRewardAction(props: {
   userId: number
   trigger: ReactElement
+  telegramSecurityUrl?: string
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -109,7 +118,13 @@ function UserTrialRewardAction(props: {
       />
     )
   } else if (status.data) {
-    content = <TrialRewardDetails status={status.data} onSetup={close} />
+    content = (
+      <TrialRewardDetails
+        status={status.data}
+        onSetup={close}
+        telegramSecurityUrl={props.telegramSecurityUrl}
+      />
+    )
   }
 
   return (
@@ -140,6 +155,7 @@ function UserTrialRewardAction(props: {
 function TrialRewardDetails(props: {
   status: TelegramTrialStatus
   onSetup: () => void
+  telegramSecurityUrl?: string
 }) {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
@@ -190,6 +206,7 @@ function TrialRewardDetails(props: {
       label: t('Connect Telegram bot'),
       met: status.bot_connected,
       status: status.bot_connected ? t('Connected') : t('Not connected'),
+      href: props.telegramSecurityUrl,
     },
   ]
   return (
@@ -224,9 +241,16 @@ function TrialRewardDetails(props: {
               <Button
                 variant='link'
                 size='sm'
+                nativeButton={false}
                 aria-label={condition.label}
                 onClick={props.onSetup}
-                render={<Link to='/security' />}
+                render={
+                  condition.href ? (
+                    <a href={condition.href} />
+                  ) : (
+                    <Link to='/security' />
+                  )
+                }
               >
                 {t('Settings')}
               </Button>

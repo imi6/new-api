@@ -29,22 +29,22 @@ func GetFlowQuotaData(startTime int64, endTime int64, username string, userID in
 	case role >= common.RoleAdminUser:
 		return getAdminFlowQuotaData(startTime, endTime, username)
 	default:
-		return getSelfFlowQuotaData(startTime, endTime, userID)
+		return GetSelfFlowQuotaData(startTime, endTime, userID, 0)
 	}
 }
 
 func flowQuotaBaseQuery(startTime int64, endTime int64) *gorm.DB {
-	query := DB.Table("quota_data").
+	query := DB.Model(&QuotaData{}).
 		Where("use_group <> ''").
 		Where("created_at >= ? and created_at <= ?", startTime, endTime)
 	return query
 }
 
-func getSelfFlowQuotaData(startTime int64, endTime int64, userID int) ([]*FlowQuotaData, error) {
+func GetSelfFlowQuotaData(startTime, endTime int64, userID, siteID int) ([]*FlowQuotaData, error) {
 	rows := make([]*FlowQuotaData, 0)
 	err := flowQuotaBaseQuery(startTime, endTime).
 		Select("token_id, use_group, model_name, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used").
-		Where("user_id = ?", userID).
+		Where("user_id = ? AND site_id = ?", userID, siteID).
 		Group("token_id, use_group, model_name").
 		Order("quota DESC").
 		Find(&rows).Error

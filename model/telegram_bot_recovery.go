@@ -134,6 +134,13 @@ func ConfirmTelegramBotConnection(snapshot *TelegramBotConnection, chatID int64)
 		if conn.Status == TelegramBotConnected {
 			return nil
 		}
+		available, err := SubsiteTelegramBotAvailable(tx, user.HomeSiteID)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return ErrTelegramBotUnavailable
+		}
 		conn.ChatID = strconv.FormatInt(chatID, 10)
 		conn.Status = TelegramBotConnected
 		conn.LastError = ""
@@ -178,6 +185,12 @@ func ApplyTelegramBotStateEvent(row *TelegramBotInbox, blocked bool) (bool, erro
 		}
 		if conn.BotID != row.BotID || conn.AuthorizationVersion != row.AuthorizationVersion || conn.TelegramID != row.TelegramID || user.TelegramId != row.TelegramID || user.Status != common.UserStatusEnabled || conn.Status == TelegramBotDisconnected || conn.Status == TelegramBotUnconnected {
 			return nil
+		}
+		if !blocked {
+			available, err := SubsiteTelegramBotAvailable(tx, user.HomeSiteID)
+			if err != nil || !available {
+				return err
+			}
 		}
 		now := time.Now().Unix()
 		confirming := !blocked && conn.Status == TelegramBotConnecting

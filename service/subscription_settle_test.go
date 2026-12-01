@@ -203,6 +203,55 @@ func TestBillingSessionSubscriptionSettleOverrunSwitchesPlanAndRejects(t *testin
 	assert.Equal(t, tokenInitialQuota-2*requestsPerPlan*actualQuota, getTokenRemainQuota(t, tokenID))
 }
 
+func TestSubsiteSubscriptionSettlementReportsAppliedDelta(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+	const userID, siteID, preConsumed = 905, 71, 20
+	seedUser(t, userID, 0)
+
+	for _, tc := range []struct {
+		name        string
+		initialUsed int64
+		actual      int
+		wantApplied int64
+	}{
+		{name: "additional charge", initialUsed: 20, actual: 31, wantApplied: 11},
+		{name: "refund", initialUsed: 20, actual: 7, wantApplied: -13},
+		{name: "refund limited by amount used", initialUsed: 4, actual: 7, wantApplied: -4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sub := seedSubscriptionPlanAndInstance(t, userID, 100, tc.initialUsed, false, time.Hour)
+			require.NoError(t, model.DB.Model(sub).Update("site_id", siteID).Error)
+			require.NoError(t, model.DB.Create(&model.SubscriptionPreConsumeRecord{
+				RequestId: tc.name, UserId: userID, UserSubscriptionId: sub.Id,
+				PreConsumed: preConsumed, CycleStartedAt: sub.LastResetTime, Status: "consumed",
+			}).Error)
+			info := &relaycommon.RelayInfo{
+				UserId: userID, SubsiteID: siteID, IsPlayground: true,
+				BillingSource: BillingSourceSubscription, SubscriptionPreConsumed: preConsumed,
+			}
+			session := &BillingSession{
+				relayInfo: info, preConsumedQuota: preConsumed,
+				funding: &SubscriptionFunding{
+					requestId: tc.name, userId: userID, siteID: siteID,
+					subscriptionId: sub.Id, preConsumed: preConsumed,
+				},
+			}
+
+			require.NoError(t, session.Settle(tc.actual))
+			require.NoError(t, session.Settle(tc.actual))
+			other := model.NewLogOther()
+			appendBillingInfo(info, other)
+			assert.Equal(t, tc.wantApplied, other.Snapshot()["subscription_post_delta"])
+			assert.Equal(t, preConsumed+tc.wantApplied, other.Snapshot()["subscription_consumed"])
+
+			replayed, err := model.SettleSubsiteSubscriptionPreConsumeWithDelta(tc.name, sub.Id, siteID, userID, int64(tc.actual))
+			require.NoError(t, err)
+			assert.Zero(t, replayed)
+			assert.Equal(t, tc.initialUsed+tc.wantApplied, getSubscriptionUsed(t, sub.Id))
+		})
+	}
+}
+
 func TestPostConsumeQuotaRejectsSubscriptionOverrun(t *testing.T) {
 	setupSubscriptionSettleTables(t)
 

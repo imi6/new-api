@@ -37,6 +37,7 @@ type tokenAPIResponse struct {
 
 type tokenPageResponse struct {
 	Items []tokenResponseItem `json:"items"`
+	Total int                 `json:"total"`
 }
 
 type tokenResponseItem struct {
@@ -736,7 +737,7 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				db, _ := newAuditTestDatabase(t, database.name, dsn)
 				model.DB = db
 				common.SetDatabaseTypes(database.typ, database.typ)
-				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}))
+				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Token{}))
 				// Initialize production column quoting as well as the existing audit table.
 				require.NoError(t, model.InitLogDB())
 				if separateLog {
@@ -752,6 +753,9 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
 				t.Logf("database version: %s", version)
 				verifyAPITokenAudit(t)
+				if !separateLog {
+					t.Run("subsite token and owner isolation", verifySubsiteTokenIsolation)
+				}
 				if separateLog {
 					var count int64
 					require.NoError(t, db.Model(&model.AuditLog{}).Count(&count).Error)
@@ -762,11 +766,92 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func verifySubsiteTokenIsolation(t *testing.T) {
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteAudit{}))
+	site := &model.Subsite{OwnerID: 7001, Slug: "scoped", Name: "Scoped Site", Status: model.SubsiteActive}
+	require.NoError(t, db.Create(site).Error)
+	user := &model.User{Username: "scoped-member", HomeSiteID: site.ID, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "scoped-member"}
+	require.NoError(t, db.Create(user).Error)
+	main := seedToken(t, db, user.Id, "scoped-platform", "platform-key-secret-1234")
+	local := seedToken(t, db, user.Id, "scoped-local", "subsite-key-secret-1234")
+	require.NoError(t, db.Model(local).Update("site_id", site.ID).Error)
+	request := func(handler gin.HandlerFunc, method, path string, body any, userID int, hostSite *model.Subsite, params ...gin.Param) tokenAPIResponse {
+		t.Helper()
+		ctx, recorder := newAuthenticatedContext(t, method, path, body, userID)
+		ctx.Params = params
+		ctx.Request = ctx.Request.WithContext(model.WithSubsiteRequest(ctx.Request.Context(), model.SubsiteRequest{Site: hostSite}))
+		handler(ctx)
+		return decodeAPIResponse(t, recorder)
+	}
+	checkList := func(response tokenAPIResponse, expected int) {
+		t.Helper()
+		require.True(t, response.Success, response.Message)
+		var page tokenPageResponse
+		require.NoError(t, common.Unmarshal(response.Data, &page))
+		assert.Equal(t, 1, page.Total)
+		require.Len(t, page.Items, 1)
+		assert.Equal(t, expected, page.Items[0].ID)
+	}
+	batch := TokenBatch{Ids: []int{main.Id, local.Id}}
+	for _, trial := range []struct {
+		site    *model.Subsite
+		allowed *model.Token
+		outside *model.Token
+	}{{nil, main, local}, {site, local, main}} {
+		checkList(request(GetAllTokens, http.MethodGet, "/", nil, user.Id, trial.site), trial.allowed.Id)
+		checkList(request(SearchTokens, http.MethodGet, "/search?keyword=scoped-%25", nil, user.Id, trial.site), trial.allowed.Id)
+		allowedID := gin.Param{Key: "id", Value: strconv.Itoa(trial.allowed.Id)}
+		outsideID := gin.Param{Key: "id", Value: strconv.Itoa(trial.outside.Id)}
+		assert.True(t, request(GetToken, http.MethodGet, "/", nil, user.Id, trial.site, allowedID).Success)
+		assert.False(t, request(GetToken, http.MethodGet, "/", nil, user.Id, trial.site, outsideID).Success)
+		assert.False(t, request(GetTokenKey, http.MethodPost, "/key", nil, user.Id, trial.site, outsideID).Success)
+		assert.False(t, request(UpdateToken, http.MethodPut, "/?status_only=true", gin.H{"id": trial.outside.Id, "status": common.TokenStatusDisabled}, user.Id, trial.site).Success)
+		assert.False(t, request(DeleteToken, http.MethodDelete, "/", nil, user.Id, trial.site, outsideID).Success)
+		copied := request(GetTokenKeysBatch, http.MethodPost, "/batch/keys", batch, user.Id, trial.site)
+		require.True(t, copied.Success, copied.Message)
+		assert.JSONEq(t, fmt.Sprintf(`{"keys":{"%d":%q}}`, trial.allowed.Id, trial.allowed.GetFullKey()), string(copied.Data))
+	}
+	ownerParams := []gin.Param{{Key: "id", Value: strconv.Itoa(site.ID)}, {Key: "userId", Value: strconv.Itoa(user.Id)}}
+	checkList(request(ListOwnedSubsiteUserTokens, http.MethodGet, "/owner/tokens", nil, site.OwnerID, nil, ownerParams...), local.Id)
+	assert.False(t, request(ListOwnedSubsiteUserTokens, http.MethodGet, "/owner/tokens", nil, site.OwnerID+1, nil, ownerParams...).Success)
+	for _, token := range []*model.Token{main, local} {
+		params := append(ownerParams, gin.Param{Key: "tokenId", Value: strconv.Itoa(token.Id)})
+		assert.Equal(t, token == local, request(DisableOwnedSubsiteUserToken, http.MethodPost, "/owner/disable", nil, site.OwnerID, nil, params...).Success)
+		var stored model.Token
+		require.NoError(t, db.First(&stored, token.Id).Error)
+		if token == local {
+			assert.Equal(t, common.TokenStatusDisabled, stored.Status)
+		} else {
+			assert.Equal(t, common.TokenStatusEnabled, stored.Status)
+		}
+	}
+	deleted := request(DeleteTokenBatch, http.MethodPost, "/batch", batch, user.Id, site)
+	require.True(t, deleted.Success, deleted.Message)
+	assert.JSONEq(t, `1`, string(deleted.Data))
+	assert.True(t, request(GetToken, http.MethodGet, "/", nil, user.Id, nil, gin.Param{Key: "id", Value: strconv.Itoa(main.Id)}).Success)
+
+	now := time.Now().Unix()
+	session := model.UserSession{SID: "subsite-member-session", UserID: user.Id, UserAuthVersion: user.AuthVersion,
+		Status: model.UserSessionStatusActive, RefreshHash: "subsite-session-digest", CreatedAt: now, ExpiresAt: now + 3600}
+	require.NoError(t, db.Create(&session).Error)
+	count, err := model.CountActiveUserSessions(user.Id, now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, count)
+	for _, status := range []int{common.UserStatusDisabled, common.UserStatusEnabled} {
+		updated := request(SetOwnedSubsiteUserStatus, http.MethodPut, "/owner/users/status", gin.H{"user_id": user.Id, "status": status}, site.OwnerID, nil, ownerParams[0])
+		require.True(t, updated.Success, updated.Message)
+	}
+	count, err = model.CountActiveUserSessions(user.Id, now)
+	require.NoError(t, err)
+	assert.Zero(t, count)
+}
+
 func verifyAPITokenAudit(t *testing.T) {
 	t.Helper()
-	pat := "api-token-audit-pat-secret"
-	user := &model.User{Username: "token-owner", Password: "placeholder", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AccessToken: &pat, AffCode: "token-owner"}
+	user := &model.User{Username: "token-owner", Password: "placeholder", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "token-owner"}
 	require.NoError(t, model.DB.Create(user).Error)
+	pat, _ := createScopedAccessToken(t, user.Id, time.Now().Add(time.Hour).Unix(), "api_key:reveal")
 	other := &model.User{Username: "other-owner", Password: "placeholder", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "other-owner"}
 	require.NoError(t, model.DB.Create(other).Error)
 	session := &model.UserSession{SID: "token-audit-session", UserID: user.Id, Version: 1, UserAuthVersion: 1, Status: model.UserSessionStatusActive, RefreshHash: "placeholder", LoginMethod: "password", LastActiveAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix()}

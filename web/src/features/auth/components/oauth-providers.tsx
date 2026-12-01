@@ -39,6 +39,8 @@ type OAuthProvidersProps = {
   onWeChatLogin?: () => void
   isWeChatLoading?: boolean
   redirectTo?: string
+  turnstile?: string
+  onTurnstileSubmitted?: () => void
 }
 
 type ProviderButton = {
@@ -56,6 +58,8 @@ export function OAuthProviders({
   onWeChatLogin,
   isWeChatLoading = false,
   redirectTo,
+  turnstile,
+  onTurnstileSubmitted,
 }: OAuthProvidersProps) {
   const { t } = useTranslation()
   const {
@@ -63,22 +67,37 @@ export function OAuthProviders({
     githubButtonText,
     githubButtonDisabled,
     handleGitHubLogin,
+    handleGoogleLogin,
+    handleWeChatLogin,
+    handleDingTalkLogin,
     handleDiscordLogin,
     handleOIDCLogin,
     handleLinuxDOLogin,
     handleTelegramLogin,
     handleCustomOAuthLogin,
-  } = useOAuthLogin(status, redirectTo)
+  } = useOAuthLogin(status, redirectTo, turnstile, onTurnstileSubmitted)
 
   const providerButtons: ProviderButton[] = []
 
-  if (status?.wechat_login && onWeChatLogin) {
+  const weChatLogin = status?.wechat_oauth ? handleWeChatLogin : onWeChatLogin
+  if ((status?.wechat_oauth || status?.wechat_login) && weChatLogin) {
     providerButtons.push({
       key: 'wechat',
       label: t('Continue with WeChat'),
-      onClick: onWeChatLogin,
+      onClick: weChatLogin,
       icon: <IconWeChat className='h-4 w-4' />,
-      disabled: isWeChatLoading,
+      disabled:
+        isWeChatLoading ||
+        Boolean(status.wechat_oauth && status.turnstile_check && !turnstile),
+    })
+  }
+
+  if (status?.dingtalk_oauth) {
+    providerButtons.push({
+      key: 'dingtalk',
+      label: t('Continue with {{name}}', { name: t('DingTalk') }),
+      onClick: handleDingTalkLogin,
+      disabled: Boolean(status.turnstile_check && !turnstile),
     })
   }
 
@@ -88,7 +107,18 @@ export function OAuthProviders({
       label: githubButtonText || t('Continue with GitHub'),
       onClick: handleGitHubLogin,
       icon: <IconGithub className='h-4 w-4' />,
-      disabled: githubButtonDisabled,
+      disabled:
+        githubButtonDisabled ||
+        Boolean(status.subsite_id && status.turnstile_check && !turnstile),
+    })
+  }
+
+  if (status?.google_oauth) {
+    providerButtons.push({
+      key: 'google',
+      label: t('Continue with {{name}}', { name: 'Google' }),
+      onClick: handleGoogleLogin,
+      disabled: Boolean(status.turnstile_check && !turnstile),
     })
   }
 
@@ -109,6 +139,9 @@ export function OAuthProviders({
         name: oidcDisplayName,
       }),
       onClick: handleOIDCLogin,
+      disabled: Boolean(
+        status.subsite_id && status.turnstile_check && !turnstile
+      ),
     })
   }
 
@@ -118,6 +151,9 @@ export function OAuthProviders({
       label: t('Continue with LinuxDO'),
       onClick: handleLinuxDOLogin,
       icon: <IconLinuxDo className='h-4 w-4' />,
+      disabled: Boolean(
+        status.subsite_id && status.turnstile_check && !turnstile
+      ),
     })
   }
 
