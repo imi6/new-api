@@ -310,7 +310,7 @@ export function MySubsite() {
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('My subsite')}</SectionPageLayout.Title>
       <SectionPageLayout.Content>
-        <div className='mx-auto max-w-5xl space-y-4'>
+        <div className='mx-auto flex w-full max-w-7xl flex-col gap-4'>
           {renderContent()}
           {userId && <SubsiteNoticePanel key={userId} userId={userId} />}
         </div>
@@ -357,6 +357,7 @@ export function OwnerConsole(props: { detail: SubsiteDetail }) {
           <SubsiteDomains
             site={site}
             domains={props.detail.domains ?? []}
+            cnameTarget={props.detail.cname_target}
             readOnly={readOnly}
           />
         </TabsContent>

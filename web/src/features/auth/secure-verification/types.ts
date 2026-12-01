@@ -22,6 +22,7 @@ export type SubsiteProofScope =
   | 'subsite.action'
   | 'subsite.application_fee'
   | 'subsite.application_review'
+  | 'subsite.domain_delete'
 
 export type VerificationMethod =
   | '2fa'
