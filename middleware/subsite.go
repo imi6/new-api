@@ -157,6 +157,7 @@ func subsiteRelayRoute(method, route, path string) bool {
 	case http.MethodGet:
 		switch route {
 		case "/v1/models", "/v1/models/:model", "/v1beta/models", "/v1beta/openai/models", "/v1/sub2api/billing", "/v1/responses",
+			"/api/usage/token/", "/dashboard/billing/subscription", "/v1/dashboard/billing/subscription", "/dashboard/billing/usage", "/v1/dashboard/billing/usage",
 			"/v1/realtime", "/v1/responses/:response_id", "/v1/videos/:task_id", "/v1/videos/:task_id/content",
 			"/v1/video/generations/:task_id",
 			"/v1/tasks/:key", "/v1/tasks/:key/artifacts", "/v1/tasks/:key/artifacts/:artifact_key/content":
@@ -212,12 +213,12 @@ func subsiteCommerceDashboardRoute(method, route string) bool {
 		case "/api/perf-metrics", "/api/perf-metrics/summary", "/api/task/self", "/api/task/:task_id/artifacts":
 			return true
 		case "/api/token/", "/api/token/search", "/api/token/auto-groups", "/api/token/:id", "/api/token/:id/usage", "/api/token/:id/usage/export",
-			"/api/user/groups", "/api/user/self/groups", "/api/user/self/group-health", "/api/user/models", "/api/user/topup/info", "/api/log/self", "/api/log/self/stat", "/api/log/self/search", "/api/data/self", "/api/data/flow/self", "/api/pricing", "/api/group-health", "/api/user/checkin", "/api/subscription/plans":
+			"/api/user/groups", "/api/user/self/groups", "/api/user/self/group-health", "/api/user/self/group-watches", "/api/user/models", "/api/user/topup/info", "/api/log/self", "/api/log/self/stat", "/api/log/self/search", "/api/data/self", "/api/data/flow/self", "/api/pricing", "/api/group-health", "/api/user/checkin", "/api/subscription/plans":
 			return true
 		}
 	case http.MethodPost:
 		switch route {
-		case "/api/token/", "/api/token/:id/key", "/api/token/batch", "/api/token/batch/keys", "/api/user/pay", "/api/user/amount", "/api/user/topup", "/api/user/checkin", "/api/subscription/epay/pay":
+		case "/api/token/", "/api/token/:id/key", "/api/token/batch", "/api/token/batch/keys", "/api/user/pay", "/api/user/amount", "/api/user/topup", "/api/user/checkin", "/api/subscription/epay/pay", "/api/user/self/group-watches", "/api/user/self/group-watches/read":
 			return true
 		}
 	case http.MethodPut:
