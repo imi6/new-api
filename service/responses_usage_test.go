@@ -12,6 +12,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMaskResponsesUpstreamErrorPreservesProtocolAndMasksKnownCredentials(t *testing.T) {
+	const endpoint = "https://private-gateway.example.net/v1/responses"
+	const key = "sample-upstream-secret"
+	failed := []byte(`{"type":"response.completed","sequence_number":12,"response":{"id":"resp_1","status":"failed","error":{"code":"server_error","message":"failed at ` + endpoint + `?key=data with key ` + key + `"}}}`)
+	masked := MaskResponsesUpstreamError(failed, []string{endpoint}, key)
+	assert.JSONEq(t, `{"type":"response.completed","sequence_number":12,"response":{"id":"resp_1","status":"failed","error":{"code":"server_error","message":"failed at https://***.net/***/***?key=*** with key ***"}}}`, string(masked))
+	assert.Contains(t, string(failed), key)
+	text := []byte(`{"type":"response.output_text.delta","delta":"` + key + `"}`)
+	assert.Equal(t, text, MaskResponsesUpstreamError(text, []string{endpoint}, key))
+}
+
 func TestResponsesUsageAccumulatorTerminalAccounting(t *testing.T) {
 	operation_setting.SetToolPriceForTest("responses_priced_fn", 5)
 	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest("responses_priced_fn") })

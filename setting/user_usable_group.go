@@ -28,12 +28,15 @@ func GetUserUsableGroupsCopy() map[string]string {
 
 // GetUserUsableGroupsForUser 统一解析用户组可见分组，供接口与后台通知共同使用。
 func GetUserUsableGroupsForUser(userGroup string) map[string]string {
-	groups := GetUserUsableGroupsCopy()
+	return ResolveUserUsableGroups(userGroup, GetUserUsableGroupsCopy(), ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.Get)
+}
+
+// ResolveUserUsableGroups 将用户组规则应用于调用方独占的分组副本。
+func ResolveUserUsableGroups(userGroup string, groups map[string]string, specialRules func(string) (map[string]string, bool)) map[string]string {
 	if userGroup == "" {
 		return groups
 	}
-	specialRules := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup
-	if specialGroups, ok := common.LookupRenamedGroup(userGroup, specialRules.Get); ok {
+	if specialGroups, ok := common.LookupRenamedGroup(userGroup, specialRules); ok {
 		for group, description := range specialGroups {
 			if name, ok := strings.CutPrefix(group, "-:"); ok {
 				delete(groups, name)

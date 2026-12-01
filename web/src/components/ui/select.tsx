@@ -44,13 +44,20 @@ function SelectGroup({ className, ...props }: SelectPrimitive.Group.Props) {
   )
 }
 
-function SelectValue({ className, ...props }: SelectPrimitive.Value.Props) {
+function SelectValue({
+  className,
+  icon,
+  ...props
+}: SelectPrimitive.Value.Props & { icon?: React.ReactNode }) {
   return (
-    <SelectPrimitive.Value
-      data-slot='select-value'
-      className={cn('flex flex-1 text-left', className)}
-      {...props}
-    />
+    <>
+      {icon && <SelectOptionIcon>{icon}</SelectOptionIcon>}
+      <SelectPrimitive.Value
+        data-slot='select-value'
+        className={cn('flex flex-1 text-left', className)}
+        {...props}
+      />
+    </>
   )
 }
 
@@ -152,11 +159,24 @@ function SelectLabel({
   )
 }
 
+function SelectOptionIcon({ children }: { children: React.ReactNode }) {
+  return (
+    <span
+      aria-hidden='true'
+      data-slot='select-option-icon'
+      className='text-muted-foreground flex shrink-0 items-center'
+    >
+      {children}
+    </span>
+  )
+}
+
 function SelectItem({
   className,
   children,
+  icon,
   ...props
-}: SelectPrimitive.Item.Props) {
+}: SelectPrimitive.Item.Props & { icon?: React.ReactNode }) {
   return (
     <SelectPrimitive.Item
       data-slot='select-item'
@@ -168,8 +188,9 @@ function SelectItem({
     >
       <SelectPrimitive.ItemText
         data-slot='select-item-text'
-        className='flex flex-1 shrink-0 gap-2 whitespace-nowrap'
+        className='flex flex-1 shrink-0 items-center gap-2 whitespace-nowrap'
       >
+        {icon && <SelectOptionIcon>{icon}</SelectOptionIcon>}
         {children}
       </SelectPrimitive.ItemText>
       <SelectPrimitive.ItemIndicator

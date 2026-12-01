@@ -106,6 +106,20 @@ func GetSubsiteTeamWallet(siteID, userID, teamID int) (*SubsiteWallet, error) {
 	return readSubsiteWallet(DB, siteID, -teamID)
 }
 
+// GetSubsiteTeamQuota 返回当前团队的钱包可用额度及已结算用量。
+func GetSubsiteTeamQuota(ctx context.Context, siteID, userID, teamID int) (int, int64, error) {
+	if err := ActiveSubsiteTeamMember(ctx, siteID, userID, teamID); err != nil {
+		return 0, 0, err
+	}
+	db := DB.WithContext(ctx)
+	wallet, err := readSubsiteWallet(db, siteID, -teamID)
+	if err != nil {
+		return 0, 0, err
+	}
+	used, err := subsiteTeamUsedQuota(db, siteID, teamID, 0, 0, []string{"settled"})
+	return wallet.Spendable(), used, err
+}
+
 func ListSubsiteTeams(ctx context.Context, siteID, userID int, page *common.PageInfo) ([]SubsiteTeamSummary, int64, error) {
 	var rows []SubsiteTeamSummary
 	var total int64

@@ -16,7 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ApiResponse } from '@/features/auth/types'
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { PricingData } from './types'
 
@@ -28,4 +30,44 @@ import type { PricingData } from './types'
 export async function getPricing(): Promise<PricingData> {
   const res = await api.get('/api/pricing')
   return res.data
+}
+
+type GroupPriceAlert = {
+  id: number
+  group_name: string
+  display_name: string
+  old_ratio: number
+  new_ratio: number
+  created_at: number
+  read: boolean
+}
+
+type GroupWatchOverview = {
+  groups: string[]
+  events: GroupPriceAlert[]
+  unread_count: number
+}
+
+const groupWatchesPath = '/api/user/self/group-watches'
+
+export async function getGroupWatches(signal: AbortSignal) {
+  const res = await api.get<ApiResponse & { data: GroupWatchOverview }>(
+    groupWatchesPath,
+    {
+      signal,
+      disableDuplicate: true,
+    }
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function setGroupWatch(input: {
+  group_name: string
+  enabled: boolean
+}) {
+  requireServerSuccess((await api.post(groupWatchesPath, input)).data)
+}
+
+export async function markGroupPriceAlertsRead() {
+  requireServerSuccess((await api.post(`${groupWatchesPath}/read`, {})).data)
 }
