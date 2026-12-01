@@ -34,6 +34,7 @@ import {
   ModelCardGrid,
   ModelDetailsDrawer,
 } from './components'
+import { GroupWatchDialog } from './components/group-watch-dialog'
 import { VIEW_MODES } from './constants'
 import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
@@ -63,6 +64,10 @@ export function Pricing() {
   const availableGroups = useMemo(
     () => getOrderedPricingGroups(usableGroup, groupLabels.presentation),
     [usableGroup, groupLabels.presentation]
+  )
+  const watchableGroups = useMemo(
+    () => availableGroups.filter((group) => Object.hasOwn(groupRatio, group)),
+    [availableGroups, groupRatio]
   )
   // The platform of each group, resolved as the key dialog and the channel
   // status page do: the administrator's choice, else the group name.
@@ -271,6 +276,12 @@ export function Pricing() {
                 hasActiveFilters={hasActiveFilters}
                 activeFilterCount={activeFilterCount}
                 onClearFilters={clearFilters}
+                groupWatchAction={
+                  <GroupWatchDialog
+                    groups={watchableGroups}
+                    selectedGroup={groupFilter}
+                  />
+                }
               />
 
               {renderPricingContent()}

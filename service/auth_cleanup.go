@@ -52,4 +52,7 @@ func cleanupAuthArtifacts() {
 	if err := model.DeleteExpiredUserAccessTokens(accessTokenExpiredBefore); err != nil {
 		common.SysError(common.LogText("failed to delete expired access tokens: %s", err.Error()))
 	}
+	if err := model.CleanupGroupWatchEvents(now.Unix()); err != nil {
+		common.SysError(common.LogText("failed to delete expired group watch events: %s", err.Error()))
+	}
 }

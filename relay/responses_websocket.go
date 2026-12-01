@@ -190,6 +190,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	create, parseErr := normalizeResponsesWSCreateEvent(message, envelope, streamID)
 	var apiErr *types.NewAPIError
 	var upstreamURLs []string
+	var upstreamKey string
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket request panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -203,6 +204,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		outgoing := state.terminal
 		if apiErr != nil {
 			if body, err := buildResponsesWSErrorPayload(envelope.EventID, streamID, apiErr, upstreamURLs...); err == nil {
+				body = service.MaskResponsesUpstreamError(body, upstreamURLs, upstreamKey)
 				outgoing = &responsesWSMessage{kind: websocket.TextMessage, body: body}
 			}
 		}
@@ -235,6 +237,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		c.Request.ContentLength = int64(len(create.Body))
 		callErr := s.runCall(c, state, create)
 		upstreamURLs = common.UpstreamAddresses(c)
+		upstreamKey = common.GetContextKeyString(c, appconstant.ContextKeyChannelKey)
 		return callErr
 	})
 	if apiErr != nil && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden) {
@@ -439,6 +442,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	}
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
+	upstreamURLs := common.UpstreamAddresses(c)
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	info.StreamStatus.RequireTerminal()
 	common.SetContextKey(c, appconstant.ContextKeyResponseStreamStatus, info.StreamStatus)
@@ -465,13 +469,15 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				return nil
 			}
 			info.SetFirstResponseTime()
+			raw := incoming.body
 			var event struct {
 				dto.ResponsesStreamResponse
 				StreamID string `json:"stream_id"`
 			}
-			if err := common.Unmarshal(incoming.body, &event); err != nil {
+			if err := common.Unmarshal(raw, &event); err != nil {
 				info.StreamStatus.RecordError("invalid upstream websocket event")
 			} else {
+				incoming.body = service.MaskResponsesUpstreamError(raw, upstreamURLs, info.ApiKey)
 				if event.Type != "error" && event.StreamID != "" && event.StreamID != create.StreamID {
 					if err := s.writeClient(incoming.kind, incoming.body); err != nil {
 						s.shutdown(websocket.CloseInternalServerErr, "")
@@ -485,7 +491,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				if event.Type == "error" {
 					var rejection responsesWSErrorEvent
-					_ = common.Unmarshal(incoming.body, &rejection)
+					_ = common.Unmarshal(raw, &rejection)
 					if rejection.ResponseID != "" && rejection.ResponseID == s.lastResponseID {
 						continue
 					}
@@ -515,7 +521,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 							}
 							info.StreamStatus.MarkFailed(code, rejection.Error.Type, rejection.Status)
 						}
-						accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
+						accumulator.Observe(&event.ResponsesStreamResponse, raw)
 						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 						s.lastResponseID = responseID
 						state.terminal = terminalOf(incoming)
@@ -546,10 +552,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						responseID = event.Response.ID
 					}
 				}
-				accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
+				accumulator.Observe(&event.ResponsesStreamResponse, raw)
 			}
 			switch event.Type {
-			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.error", "response.cancelled", "response.canceled":
 				if event.Response != nil {
 					s.lastResponseID = event.Response.ID
 				}
