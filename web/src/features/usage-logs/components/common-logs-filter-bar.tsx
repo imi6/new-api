@@ -16,6 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  Alert02Icon,
+  ComputerIcon,
+  FilterHorizontalIcon,
+  Invoice01Icon,
+  Login01Icon,
+  Settings01Icon,
+  Undo02Icon,
+  WalletAdd01Icon,
+} from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useQueryClient, useIsFetching, useQuery } from '@tanstack/react-query'
 import { useNavigate, getRouteApi } from '@tanstack/react-router'
 import type { Table } from '@tanstack/react-table'
@@ -39,12 +50,21 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { ChannelTypeLogo } from '@/features/channels/components/channel-type-badge'
+import {
+  apiKeyGroupPlatform,
+  OTHER_PLATFORM,
+} from '@/features/keys/lib/api-key-group-platforms'
 import { getGroups } from '@/features/users/api'
 import { useMediaQuery } from '@/hooks'
 import { getUserGroups } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS } from '../constants'
+import {
+  LOG_TYPE_ALL_VALUE,
+  LOG_TYPE_ENUM,
+  LOG_TYPE_FILTERS,
+} from '../constants'
 import { buildSearchParams } from '../lib/filter'
 import { getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
@@ -64,6 +84,16 @@ type LogTypeValue = (typeof LOG_TYPE_FILTERS)[number]['value']
 const logTypeValueSet = new Set<string>(
   LOG_TYPE_FILTERS.map((type) => type.value)
 )
+const logTypeIcons: Record<string, typeof FilterHorizontalIcon> = {
+  [LOG_TYPE_ALL_VALUE]: FilterHorizontalIcon,
+  [LOG_TYPE_ENUM.TOPUP]: WalletAdd01Icon,
+  [LOG_TYPE_ENUM.CONSUME]: Invoice01Icon,
+  [LOG_TYPE_ENUM.MANAGE]: Settings01Icon,
+  [LOG_TYPE_ENUM.SYSTEM]: ComputerIcon,
+  [LOG_TYPE_ENUM.ERROR]: Alert02Icon,
+  [LOG_TYPE_ENUM.REFUND]: Undo02Icon,
+  [LOG_TYPE_ENUM.LOGIN]: Login01Icon,
+}
 
 type CommonLogDraft = {
   sourceKey: string
@@ -143,8 +173,20 @@ export function CommonLogsFilterBar<TData>(
       : Object.keys(userGroups?.data ?? {})
     return groups
       .filter((group) => group !== 'auto')
-      .map((group) => ({ label: group, value: group }))
-  }, [isAdmin, adminGroups, userGroups])
+      .map((group) => {
+        const platform = apiKeyGroupPlatform(group, {
+          [group]: userGroups?.data?.[group]?.platform ?? '',
+        })
+        return {
+          label: group,
+          value: group,
+          icon:
+            sensitiveVisible && platform !== OTHER_PLATFORM ? (
+              <ChannelTypeLogo type={Number(platform)} size={14} />
+            ) : undefined,
+        }
+      })
+  }, [isAdmin, adminGroups, userGroups, sensitiveVisible])
 
   const searchState = useMemo<CommonLogDraft>(() => {
     const { start, end } = getDefaultTimeRange()
@@ -289,6 +331,7 @@ export function CommonLogsFilterBar<TData>(
         value: type.value,
         label: t(type.label),
         deprecated: type.deprecated,
+        icon: <HugeiconsIcon icon={logTypeIcons[type.value]} strokeWidth={2} />,
       })),
     [t]
   )
@@ -387,7 +430,7 @@ export function CommonLogsFilterBar<TData>(
             selectedLogType?.deprecated ? deprecatedTypeDescription : undefined
           }
         >
-          <SelectValue className='min-w-0'>
+          <SelectValue className='min-w-0' icon={selectedLogType?.icon}>
             <span className='truncate'>
               {selectedLogType?.label ?? t('All Types')}
             </span>
@@ -407,16 +450,17 @@ export function CommonLogsFilterBar<TData>(
           className='max-w-[calc(100vw-2rem)] min-w-52'
         >
           <SelectGroup>
-            {LOG_TYPE_FILTERS.map((type) => (
+            {logTypeItems.map((type) => (
               <SelectItem
                 key={type.value}
                 value={type.value}
+                icon={type.icon}
                 className='[&_[data-slot=select-item-text]]:items-center'
                 aria-description={
                   type.deprecated ? deprecatedTypeDescription : undefined
                 }
               >
-                {t(type.label)}
+                {type.label}
                 {type.deprecated && (
                   <Badge
                     variant='secondary'

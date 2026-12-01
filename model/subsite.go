@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -90,6 +91,7 @@ type SubsiteApplication struct {
 	Name       string             `json:"name" gorm:"size:128;not null"`
 	Slug       string             `json:"slug" gorm:"size:63;not null"`
 	Contact    string             `json:"contact" gorm:"size:256"`
+	Reason     string             `json:"reason,omitempty" gorm:"type:text"`
 	Status     string             `json:"status" gorm:"size:16;not null;index"`
 	ReviewNote string             `json:"review_note" gorm:"size:512"`
 	ReviewerID int                `json:"reviewer_id"`
@@ -124,6 +126,9 @@ type SubsiteGroup struct {
 	Description     string   `json:"description" gorm:"size:512"`
 	Enabled         bool     `json:"enabled"`
 	Authorized      bool     `json:"authorized"`
+	OwnerConfigured *bool    `json:"configured"`
+	Platform        string   `json:"platform,omitempty" gorm:"-"`
+	CreateOnly      bool     `json:"create_only,omitempty" gorm:"-"`
 	BaseRatio       float64  `json:"base_ratio"`
 	RetailRatio     float64  `json:"retail_ratio"`
 	ProcurementRate *float64 `json:"procurement_rate,omitempty"`
@@ -197,6 +202,11 @@ func FindSubsiteApplication(ctx context.Context, userID int) (*SubsiteApplicatio
 }
 
 func SubmitSubsiteApplication(ctx context.Context, application *SubsiteApplication, acceptFee bool, feeQuota int) error {
+	application.Reason = strings.TrimSpace(application.Reason)
+	if !utf8.ValidString(application.Reason) || utf8.RuneCountInString(application.Reason) > 1000 ||
+		strings.ContainsRune(application.Reason, 0) {
+		return ErrSubsiteInvalid
+	}
 	charged := 0
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockSubsiteOwnerAccount(tx, application.UserID); err != nil {
@@ -206,7 +216,8 @@ func SubmitSubsiteApplication(ctx context.Context, application *SubsiteApplicati
 			var existing SubsiteApplication
 			err := tx.Where("user_id = ? AND request_id = ?", application.UserID, *application.RequestID).Take(&existing).Error
 			if err == nil {
-				if existing.Name != application.Name || existing.Slug != application.Slug || existing.Contact != application.Contact {
+				if existing.Name != application.Name || existing.Slug != application.Slug ||
+					existing.Contact != application.Contact || existing.Reason != application.Reason {
 					return ErrSubsiteConflict
 				}
 				if err := loadSubsiteOpeningFee(tx, &existing); err != nil {
@@ -295,6 +306,11 @@ func createSubsite(tx *gorm.DB, site *Subsite, actor int, platformHost string) e
 	if err := checkSubsiteOwnerAvailable(tx, site.OwnerID); err != nil {
 		return err
 	}
+	settings, _, err := readSubsiteApplicationFeeSettings(tx)
+	if err != nil {
+		return err
+	}
+	site.MixedRebates = site.MixedRebates || *settings.DefaultMixedRebates
 	site.Status = SubsitePending
 	site.SettlementDays = 7
 	site.CommissionBPS = 10000
@@ -408,8 +424,25 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 	if err := DB.WithContext(ctx).Where("site_id = ?", site.ID).Order("id").Find(&detail.Domains).Error; err != nil {
 		return nil, err
 	}
-	err := DB.WithContext(ctx).Where("site_id = ?", site.ID).Order("sort_order, id").Find(&detail.Groups).Error
-	return detail, err
+	if err := DB.WithContext(ctx).Where("site_id = ?", site.ID).Order("sort_order, id").Find(&detail.Groups).Error; err != nil {
+		return nil, err
+	}
+	common.OptionMapRWMutex.RLock()
+	rawPlatforms := common.GroupPlatformMap
+	common.OptionMapRWMutex.RUnlock()
+	var platforms map[string]string
+	if rawPlatforms != "" {
+		_ = common.UnmarshalJsonStr(rawPlatforms, &platforms)
+	}
+	for i := range detail.Groups {
+		group := &detail.Groups[i]
+		// 升级前的分组沿用现有上架状态，并在管理页作为已配置分组展示。
+		if group.OwnerConfigured == nil {
+			group.OwnerConfigured = new(true)
+		}
+		group.Platform = platforms[common.CurrentGroupName(group.GroupName)]
+	}
+	return detail, nil
 }
 
 // MutateSubsite 将权限校验、写入和审计放在同一事务。
@@ -451,15 +484,30 @@ func UpdateSubsiteGroups(tx *gorm.DB, site *Subsite, groups []SubsiteGroup, plat
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		if group.CreateOnly && !platform {
+			return ErrSubsiteInvalid
+		}
+		if err := checkSubsiteGroupRevision(group, stored); err != nil {
+			return err
+		}
+		before := stored
 		if platform {
 			group.SiteID = site.ID
 			group.ID = stored.ID
-			if !group.Authorized {
+			group.OwnerConfigured = stored.OwnerConfigured
+			if stored.ID == 0 {
+				group.OwnerConfigured = new(false)
+			}
+			if !group.Authorized || !stored.Authorized || !stored.Enabled {
 				group.Enabled = false
 			}
 		} else {
 			if !stored.Authorized {
 				return ErrSubsiteInvalid
+			}
+			if group.Enabled || group.DisplayName != stored.DisplayName || group.Description != stored.Description ||
+				group.RetailRatio != stored.RetailRatio || group.SortOrder != stored.SortOrder {
+				stored.OwnerConfigured = new(true)
 			}
 			stored.DisplayName, stored.Description = group.DisplayName, group.Description
 			stored.Enabled, stored.RetailRatio, stored.SortOrder = group.Enabled, group.RetailRatio, group.SortOrder
@@ -481,6 +529,9 @@ func UpdateSubsiteGroups(tx *gorm.DB, site *Subsite, groups []SubsiteGroup, plat
 			}
 		}
 		if err := tx.Save(&group).Error; err != nil {
+			return err
+		}
+		if err := recordSubsiteGroupWatchEvents(tx, site, before, group); err != nil {
 			return err
 		}
 	}

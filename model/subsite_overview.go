@@ -45,7 +45,7 @@ func GetOwnedSubsiteOverview(ctx context.Context, siteID, ownerID int) (*Subsite
 		count *int64
 	}{
 		{db.Model(&User{}).Where("home_site_id = ?", siteID), &result.Users},
-		{db.Model(&SubsiteGroup{}).Where("site_id = ? AND enabled = ? AND authorized = ?", siteID, true, true), &result.EnabledGroups},
+		{ListedSubsiteGroups(db, siteID), &result.EnabledGroups},
 		{supportTicketScope(db, ownerID, true, siteID).Where("status <> ?", SupportTicketClosed), &result.OpenTickets},
 		{db.Model(&SubsiteRefund{}).Where("site_id = ? AND status IN ?", siteID, subsiteUnresolvedRefundStatuses), &result.PendingRefunds},
 		{db.Model(&SubsiteRechargeBatch{}).Where("site_id = ? AND source = ? AND cleared_at = 0", siteID, "payment"), &result.UnsettledRecharges},
