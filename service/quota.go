@@ -91,6 +91,31 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	if relayInfo.RealtimeCommitUnknown {
 		return 0, model.ErrSettlementCommitUnknown
 	}
+	if relayInfo.SubsiteID != 0 {
+		ok, quota, _ := TryTieredSettle(relayInfo, billingexpr.TokenParams{
+			P: float64(usage.InputTokens), C: float64(usage.OutputTokens), Len: float64(usage.InputTokens),
+		})
+		if !ok {
+			var clamp *common.QuotaClamp
+			quota, clamp = calculateAudioQuota(QuotaInfo{
+				InputDetails:  TokenDetails{TextTokens: usage.InputTokenDetails.TextTokens, AudioTokens: usage.InputTokenDetails.AudioTokens},
+				OutputDetails: TokenDetails{TextTokens: usage.OutputTokenDetails.TextTokens, AudioTokens: usage.OutputTokenDetails.AudioTokens},
+				ModelName:     relayInfo.OriginModelName, UsePrice: relayInfo.PriceData.UsePrice,
+				ModelRatio: relayInfo.PriceData.ModelRatio, ModelPrice: relayInfo.PriceData.ModelPrice,
+				GroupRatio: relayInfo.PriceData.GroupRatioInfo.GroupRatio,
+			})
+			noteQuotaClamp(relayInfo, clamp)
+		}
+		if quota > common.MaxQuota-relayInfo.RealtimeSubsiteQuota {
+			relayInfo.RealtimeSubsiteQuota = common.MaxQuota
+			return 0, fmt.Errorf("realtime session quota limit reached")
+		}
+		relayInfo.RealtimeSubsiteQuota += quota
+		if err := relayInfo.Billing.ReserveBeforeSubmit(relayInfo.RealtimeSubsiteQuota); err != nil {
+			return 0, err
+		}
+		return quota, nil
+	}
 	if relayInfo.UsePrice || relayInfo.PriceData.UsePrice {
 		return 0, nil
 	}
@@ -245,7 +270,10 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	}
 
 	// record all the consume log even if quota is 0
-	if totalTokens == 0 {
+	if relayInfo.SubsiteID != 0 {
+		quota = relayInfo.RealtimeSubsiteQuota
+		tieredResult = nil // 分站按响应逐笔计算，整条会话没有统一的表达式档位。
+	} else if totalTokens == 0 {
 		// in this case, must be some error happened
 		// we cannot just return, because we may have to return the pre-consumed quota
 		quota = 0
@@ -438,6 +466,9 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 }
 
 func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) error {
+	if relayInfo.SubsiteID != 0 {
+		return errors.New("subsite wallet requires billing settlement")
+	}
 	token := settlementToken(relayInfo)
 	if relayInfo.BillingSource == BillingSourceSubscription {
 		if relayInfo.SubscriptionId == 0 {

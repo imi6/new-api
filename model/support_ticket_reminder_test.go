@@ -53,14 +53,14 @@ func setupSupportTicketReminderTest(t *testing.T, dialect string) supportTicketR
 	common.SetMainDatabaseType(common.DatabaseType(dialect))
 	initCol()
 	t.Cleanup(func() {
-		assert.NoError(t, db.Migrator().DropTable(&SupportTicketUserRead{}, &SupportTicketRead{}, &SupportTicketReminderBaseline{}, &SupportTicketAttachment{}, &SupportTicketMessage{}, &SupportTicket{}, &SupportTicketStorageLock{}, &User{}))
+		assert.NoError(t, db.Migrator().DropTable(&SupportTicketUserRead{}, &SupportTicketRead{}, &SupportTicketReminderBaseline{}, &SupportTicketAttachment{}, &SupportTicketMessage{}, &SupportTicket{}, &SupportTicketStorageLock{}, &SubsiteAudit{}, &Subsite{}, &User{}))
 		DB = previousDB
 		common.SetMainDatabaseType(previousType)
 		initCol()
 		assert.NoError(t, sqlDB.Close())
 	})
 	// 先创建既有版本工单表，历史场景再从这份数据升级提醒表。
-	require.NoError(t, db.AutoMigrate(&User{}, &SupportTicket{}, &SupportTicketMessage{}, &SupportTicketAttachment{}, &SupportTicketStorageLock{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &Subsite{}, &SubsiteAudit{}, &SupportTicket{}, &SupportTicketMessage{}, &SupportTicketAttachment{}, &SupportTicketStorageLock{}))
 	var version string
 	versionQuery := "SELECT version()"
 	if dialect == "sqlite" {
@@ -96,6 +96,80 @@ func replySupportTicketReminderTestTicket(t *testing.T, ticketID, userID int, ad
 func TestSupportTicketRemindersDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
+			t.Run("站长报障与用户工单独立送达", func(t *testing.T) {
+				fixture := setupSupportTicketReminderTest(t, dialect)
+				require.NoError(t, fixture.db.AutoMigrate(&SupportTicketReminderBaseline{}, &SupportTicketRead{}, &SupportTicketUserRead{}))
+				require.NoError(t, InitializeSupportTicketReminders(fixture.db))
+				owner := User{Username: "site-owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "owner-001"}
+				require.NoError(t, fixture.db.Create(&owner).Error)
+				site := Subsite{OwnerID: owner.Id, Name: "Ticket test site", Slug: "ticket-site", Status: SubsiteActive}
+				require.NoError(t, fixture.db.Create(&site).Error)
+				require.NoError(t, fixture.db.Model(&fixture.user).Update("home_site_id", site.ID).Error)
+				customerTicket, _ := createSupportTicketReminderTestTicket(t, fixture.user.Id)
+				requestID, hash := uuid.NewString(), strings.Repeat("c", 64)
+				_, _, err := CreateSupportTicket(fixture.user.Id, "api_error", "非站长不能提交分站报障", nil, requestID, hash, site.ID)
+				require.ErrorIs(t, err, ErrSupportTicketNotFound)
+				ownerTicket, replayed, err := CreateSupportTicket(owner.Id, "api_error", "站点报障", nil, requestID, hash, site.ID)
+				require.NoError(t, err)
+				assert.False(t, replayed)
+				retryTicket, replayed, err := CreateSupportTicket(owner.Id, "api_error", "站点报障", nil, requestID, hash, site.ID)
+				require.NoError(t, err)
+				assert.True(t, replayed)
+				assert.Equal(t, ownerTicket.ID, retryTicket.ID)
+				assert.Equal(t, site.ID, ownerTicket.SiteID)
+				assert.True(t, ownerTicket.PlatformOnly)
+				_, err = GetSupportTicket(ownerTicket.ID, fixture.user.Id, false)
+				require.ErrorIs(t, err, ErrSupportTicketNotFound)
+				_, err = GetSupportTicket(ownerTicket.ID, owner.Id, true, site.ID)
+				require.ErrorIs(t, err, ErrSupportTicketNotFound)
+				_, err = GetSupportTicket(ownerTicket.ID, owner.Id, false)
+				require.NoError(t, err)
+				ownerInbox, err := GetSupportTicketReminders(owner.Id, site.ID)
+				require.NoError(t, err)
+				require.Len(t, ownerInbox.Items, 1)
+				assert.Equal(t, customerTicket.ID, ownerInbox.Items[0].TicketID)
+				platformInbox, err := GetSupportTicketReminders(fixture.firstAdmin.Id)
+				require.NoError(t, err)
+				require.Len(t, platformInbox.Items, 1)
+				assert.Equal(t, ownerTicket.ID, platformInbox.Items[0].TicketID)
+				platformReply := replySupportTicketReminderTestTicket(t, ownerTicket.ID, fixture.firstAdmin.Id, true)
+				ownerReplies, err := GetUserSupportTicketReminders(owner.Id)
+				require.NoError(t, err)
+				require.Len(t, ownerReplies.Items, 1)
+				assert.Equal(t, platformReply.ID, ownerReplies.Items[0].MessageID)
+				require.NoError(t, fixture.db.Model(&owner).Update("status", common.UserStatusDisabled).Error)
+				fallbackInbox, err := GetSupportTicketReminders(fixture.firstAdmin.Id)
+				require.NoError(t, err)
+				require.Len(t, fallbackInbox.Items, 2)
+				assert.Equal(t, customerTicket.ID, fallbackInbox.Items[1].TicketID)
+			})
+
+			t.Run("已读工单转交后平台收到新提醒", func(t *testing.T) {
+				fixture := setupSupportTicketReminderTest(t, dialect)
+				require.NoError(t, fixture.db.AutoMigrate(&SupportTicketReminderBaseline{}, &SupportTicketRead{}, &SupportTicketUserRead{}))
+				require.NoError(t, InitializeSupportTicketReminders(fixture.db))
+				site := Subsite{OwnerID: fixture.secondAdmin.Id, Name: "Escalation site", Slug: "ticket-escalation", Status: SubsiteActive}
+				require.NoError(t, fixture.db.Create(&site).Error)
+				require.NoError(t, fixture.db.Model(&fixture.user).Update("home_site_id", site.ID).Error)
+				ticket, message := createSupportTicketReminderTestTicket(t, fixture.user.Id)
+				require.NoError(t, MarkSupportTicketRead(ticket.ID, fixture.firstAdmin.Id, message.ID))
+				require.NoError(t, EscalateSubsiteSupportTicket(site.ID, ticket.ID, fixture.secondAdmin.Id))
+				require.ErrorIs(t, EscalateSubsiteSupportTicket(site.ID, ticket.ID, fixture.secondAdmin.Id), ErrSupportTicketNotFound)
+				platformInbox, err := GetSupportTicketReminders(fixture.firstAdmin.Id)
+				require.NoError(t, err)
+				require.Len(t, platformInbox.Items, 1)
+				assert.Greater(t, platformInbox.Items[0].MessageID, message.ID)
+				assert.Equal(t, ticket.ID, platformInbox.Items[0].TicketID)
+				detail, err := GetSupportTicketDetail(ticket.ID, fixture.firstAdmin.Id, true)
+				require.NoError(t, err)
+				require.Len(t, detail.Messages, 2)
+				assert.True(t, detail.Messages[1].Transferred)
+				require.NoError(t, MarkSupportTicketRead(ticket.ID, fixture.firstAdmin.Id, detail.Messages[1].ID))
+				platformInbox, err = GetSupportTicketReminders(fixture.firstAdmin.Id)
+				require.NoError(t, err)
+				assert.Empty(t, platformInbox.Items)
+			})
+
 			t.Run("历史升级和重启保留离线新消息", func(t *testing.T) {
 				fixture := setupSupportTicketReminderTest(t, dialect)
 				legacyTicket, legacyMessage := createSupportTicketReminderTestTicket(t, fixture.user.Id)

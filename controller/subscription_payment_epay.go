@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -33,6 +35,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	siteID := middleware.CurrentSubsiteID(c)
 
 	plan, err := model.GetSubscriptionPlanById(req.PlanId)
 	if err != nil {
@@ -43,12 +46,12 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorT(c, "Subscription plan is not enabled")
 		return
 	}
-	if plan.PriceAmount < 0.01 {
+	if siteID == 0 && plan.PriceAmount < 0.01 {
 		common.ApiErrorT(c, "Plan amount is too low")
 		return
 	}
 	payMethod, ok := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
-	if !ok {
+	if !ok || siteID != 0 && !isEpayPaymentMethod(payMethod) {
 		common.ApiErrorT(c, "Payment method does not exist")
 		return
 	}
@@ -58,7 +61,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 	}
 
 	userId := c.GetInt("id")
-	if plan.MaxPurchasePerUser > 0 {
+	if siteID == 0 && plan.MaxPurchasePerUser > 0 {
 		count, err := model.CountUserSubscriptionsByPlan(userId, plan.Id)
 		if err != nil {
 			common.ApiError(c, err)
@@ -70,7 +73,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		}
 	}
 
-	callBackAddress := service.GetCallbackAddress()
+	callBackAddress := strings.TrimRight(service.GetCallbackAddress(), "/")
 	gateway := operation_setting.NormalizeEpayGateway(payMethod["gateway"])
 	epayType := payMethod["type"]
 	returnUrl, err := url.Parse(callBackAddress + operation_setting.EpaySubscriptionReturnPath(gateway))
@@ -83,6 +86,13 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorT(c, "Callback URL configuration error")
 		return
 	}
+	if siteID != 0 {
+		if notifyUrl.Scheme != "https" || notifyUrl.Hostname() == "" || notifyUrl.User != nil || notifyUrl.RawQuery != "" || notifyUrl.Fragment != "" {
+			common.ApiErrorT(c, "Callback URL configuration error")
+			return
+		}
+		returnUrl = &url.URL{Scheme: "https", Host: middleware.SubsiteRequestHost(c), Path: "/wallet"}
+	}
 
 	tradeNo := fmt.Sprintf("%s%d", common.GetRandomString(6), time.Now().Unix())
 	tradeNo = fmt.Sprintf("SUBUSR%dNO%s", userId, tradeNo)
@@ -94,6 +104,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 	}
 
 	order := &model.SubscriptionOrder{
+		SiteID:          siteID,
 		UserId:          userId,
 		PlanId:          plan.Id,
 		Money:           plan.PriceAmount,
@@ -104,7 +115,13 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
-	if err := order.Insert(); err != nil {
+	if siteID == 0 {
+		err = order.Insert()
+	} else {
+		order.EpayMerchantID = client.Config.PartnerID
+		err = model.InsertSubsiteSubscriptionOrder(c.Request.Context(), order)
+	}
+	if err != nil {
 		common.ApiErrorT(c, "Failed to create order")
 		return
 	}
@@ -112,7 +129,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		Type:           epayType,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("SUB:%s", plan.Title),
-		Money:          strconv.FormatFloat(plan.PriceAmount, 'f', 2, 64),
+		Money:          strconv.FormatFloat(order.Money, 'f', 2, 64),
 		Device:         epay.PC,
 		NotifyUrl:      notifyUrl,
 		ReturnUrl:      returnUrl,
@@ -183,7 +200,7 @@ func handleSubscriptionEpayNotify(c *gin.Context, gateway string) {
 	LockOrder(verifyInfo.ServiceTradeNo)
 	defer UnlockOrder(verifyInfo.ServiceTradeNo)
 
-	if err := model.CompleteEpaySubscriptionOrder(verifyInfo.ServiceTradeNo, common.GetJsonString(verifyInfo), verifyInfo.Money, gateway, verifyInfo.Type); err != nil {
+	if err := model.CompleteEpaySubscriptionOrder(verifyInfo.ServiceTradeNo, common.GetJsonString(verifyInfo), verifyInfo.Money, gateway, verifyInfo.Type, params["pid"]); err != nil {
 		_, _ = c.Writer.Write([]byte("fail"))
 		return
 	}
@@ -245,7 +262,7 @@ func handleSubscriptionEpayReturn(c *gin.Context, gateway string) {
 	if verifyInfo.TradeStatus == epay.StatusTradeSuccess {
 		LockOrder(verifyInfo.ServiceTradeNo)
 		defer UnlockOrder(verifyInfo.ServiceTradeNo)
-		if err := model.CompleteEpaySubscriptionOrder(verifyInfo.ServiceTradeNo, common.GetJsonString(verifyInfo), verifyInfo.Money, gateway, verifyInfo.Type); err != nil {
+		if err := model.CompleteEpaySubscriptionOrder(verifyInfo.ServiceTradeNo, common.GetJsonString(verifyInfo), verifyInfo.Money, gateway, verifyInfo.Type, params["pid"]); err != nil {
 			c.Redirect(http.StatusFound, paymentReturnPath("/wallet?pay=fail"))
 			return
 		}

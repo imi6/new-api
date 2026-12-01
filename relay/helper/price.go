@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -72,6 +73,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	modelPrice, usePrice := ratio_setting.GetModelPrice(billingModelName, false)
 
 	groupRatioInfo := HandleGroupRatio(c, info)
+	if err := ApplySubsiteQuote(c, info, &groupRatioInfo); err != nil {
+		return hosttypes.PriceData{}, err
+	}
 
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr {
@@ -124,6 +128,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			return hosttypes.PriceData{}, err
 		}
 		preConsumedQuota = quota
+		if info.SubsiteID != 0 {
+			info.SubsiteEstimateBeforeGroup = preConsumedTokens * modelRatio
+		}
 		if _, image := info.Request.(*dto.ImageRequest); image {
 			info.ImageQuotaBeforeGroup = preConsumedTokens * modelRatio
 		}
@@ -191,6 +198,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 				return hosttypes.PriceData{}, err
 			}
 			priceData.QuotaToPreConsume = quota
+			if info.SubsiteID != 0 {
+				info.SubsiteEstimateBeforeGroup = priceData.ApplyOtherRatiosToFloat(info.ImageQuotaBeforeGroup)
+			}
 		}
 	}
 	if usePrice {
@@ -200,6 +210,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			return hosttypes.PriceData{}, err
 		}
 		priceData.QuotaToPreConsume = quota
+		if info.SubsiteID != 0 {
+			info.SubsiteEstimateBeforeGroup = priceData.ApplyOtherRatiosToFloat(modelPrice * common.QuotaPerUnit)
+		}
 	}
 
 	if common.DebugEnabled {
@@ -209,9 +222,33 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	return priceData, nil
 }
 
+func ApplySubsiteQuote(c *gin.Context, info *relaycommon.RelayInfo, groupRatio *hosttypes.GroupRatioInfo) error {
+	if c == nil || c.Request == nil {
+		return nil
+	}
+	request, _ := model.GetSubsiteRequest(c.Request.Context())
+	if request.Site == nil {
+		return nil
+	}
+	quote, err := service.RequestSubsiteQuote(c, info.UsingGroup)
+	if err != nil {
+		return err
+	}
+	info.SubsiteID = request.Site.ID
+	info.SubsiteQuote = relaycommon.SubsiteRequestQuote{
+		GroupID: quote.GroupID, GroupName: quote.GroupName, Revision: quote.Revision,
+		RetailRatio: quote.UserRatio, FloorRatio: quote.FloorRatio, ProcurementRate: quote.ProcurementRate,
+	}
+	*groupRatio = hosttypes.GroupRatioInfo{GroupRatio: quote.UserRatio, GroupSpecialRatio: -1}
+	return nil
+}
+
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
 	groupRatioInfo := HandleGroupRatio(c, info)
+	if err := ApplySubsiteQuote(c, info, &groupRatioInfo); err != nil {
+		return hosttypes.PriceData{}, err
+	}
 
 	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
 	usePrice := success

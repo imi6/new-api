@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	BillingSourceWallet       = "wallet"
-	BillingSourceSubscription = "subscription"
+	BillingSourceWallet        = "wallet"
+	BillingSourceSubscription  = "subscription"
+	BillingSourceSubsiteWallet = model.SubsiteWalletBillingSource
 )
 
 // PreConsumeBilling 根据用户计费偏好创建 BillingSession 并执行预扣费。
@@ -40,7 +41,13 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 		)
 	}
 	if relayInfo != nil && relayInfo.Billing != nil {
-		if err := relayInfo.Billing.ReserveBeforeSubmit(preConsumedQuota); err != nil {
+		var err error
+		if relayInfo.BillingSource == BillingSourceSubsiteWallet && relayInfo.TaskRelayInfo != nil {
+			err = RepriceSubsiteReservation(relayInfo, max(preConsumedQuota, relayInfo.Billing.GetPreConsumedQuota()))
+		} else {
+			err = relayInfo.Billing.ReserveBeforeSubmit(preConsumedQuota)
+		}
+		if err != nil {
 			var apiErr *types.NewAPIError
 			if errors.As(err, &apiErr) {
 				return apiErr
@@ -86,12 +93,15 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, 
 				"expected_quota": quota, "pre_consumed_quota": reserved, "commit_unknown": unknown,
 			},
 		}
+		if info.SubsiteID != 0 {
+			return 0, admin
+		}
 		if !unknown {
 			quota = reserved
 		}
 	}
 	if billable || quota > 0 {
-		model.RecordUserUsedQuotaAndRequestCount(info.UserId, quota, info.BillingSource != BillingSourceSubscription, model.IsGroupRebateEligible(info.UsingGroup))
+		model.RecordUserUsedQuotaAndRequestCount(info.UserId, quota, info.SubsiteID == 0 && info.BillingSource != BillingSourceSubscription, model.IsGroupRebateEligible(info.UsingGroup))
 		model.UpdateChannelUsedQuota(info.ChannelId, quota)
 	}
 	return quota, admin
@@ -136,13 +146,16 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 		if actualQuota != 0 {
 			if relayInfo.BillingSource == BillingSourceSubscription {
 				checkAndSendSubscriptionQuotaNotify(relayInfo)
-			} else {
+			} else if relayInfo.BillingSource == BillingSourceWallet {
 				checkAndSendQuotaNotify(relayInfo)
 			}
 		}
 		return nil
 	}
 
+	if relayInfo.SubsiteID != 0 {
+		return fmt.Errorf("subsite wallet cannot settle without a reservation")
+	}
 	// 回退：无 BillingSession 时使用旧路径
 	quotaDelta := actualQuota - relayInfo.FinalPreConsumedQuota
 	if quotaDelta != 0 {
