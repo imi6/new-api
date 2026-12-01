@@ -59,8 +59,13 @@ func SubsiteBrowserSession(c *gin.Context) {
 
 func SubsiteProof(action string, siteParam bool) gin.HandlerFunc {
 	scope := service.VerificationScopeSubsiteAction
-	if action == "application_fee" && !siteParam {
-		scope = service.VerificationScopeSubsiteApplicationFee
+	if !siteParam {
+		switch action {
+		case "application_fee":
+			scope = service.VerificationScopeSubsiteApplicationFee
+		case "application_review":
+			scope = service.VerificationScopeSubsiteApplicationReview
+		}
 	}
 	return func(c *gin.Context) {
 		siteID := 0
