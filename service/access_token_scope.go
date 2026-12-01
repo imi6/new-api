@@ -243,6 +243,7 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeSubsiteAction:            "",
 	VerificationScopeSubsiteApplicationFee:    "",
 	VerificationScopeSubsiteApplicationReview: "",
+	VerificationScopeSubsiteDomainDelete:      "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

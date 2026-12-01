@@ -40,6 +40,7 @@ import { TextField } from './text-field'
 export function SubsiteDomains(props: {
   site: Subsite
   domains: SubsiteDomain[]
+  cnameTarget?: string
   admin?: boolean
   readOnly?: boolean
 }) {
@@ -134,6 +135,10 @@ export function SubsiteDomains(props: {
     ) ??
     activeDomains.find((domain) => domain.platform) ??
     activeDomains[0]
+  const cnameTarget = props.cnameTarget ?? verify.data?.cname_target
+  const routingStatus = verify.data?.routing_ready
+    ? t('Verified')
+    : t('Pending')
 
   return (
     <Card>
@@ -173,35 +178,60 @@ export function SubsiteDomains(props: {
                     {t('HTTPS')} ·{' '}
                     {domain.https_ready_at > 0 ? t('Verified') : t('Pending')}
                   </li>
-                  {verify.variables === domain.id && verify.data && (
-                    <li>
-                      {t('Domain routing')} ·{' '}
-                      {verify.data.routing_ready ? t('Verified') : t('Pending')}
-                    </li>
-                  )}
+                  <li>
+                    {t('Domain routing')} ·{' '}
+                    {verify.variables === domain.id && verify.data
+                      ? routingStatus
+                      : t('Not checked')}
+                  </li>
                 </ul>
               )}
             {!props.admin &&
+              !domain.platform &&
               domain.txt_name &&
               domain.txt_value &&
-              domain.status !== 'active' && (
-                <dl className='grid min-w-0 gap-2 text-sm'>
-                  <DnsRow
-                    label={t('TXT record name')}
-                    value={domain.txt_name}
-                  />
-                  <DnsRow
-                    label={t('TXT record value')}
-                    value={domain.txt_value}
-                  />
-                  {verify.variables === domain.id &&
-                    verify.data?.cname_target && (
-                      <DnsRow
-                        label={t('CNAME target')}
-                        value={verify.data.cname_target}
-                      />
-                    )}
-                </dl>
+              domain.status !== 'active' &&
+              domain.status !== 'retired' && (
+                <div className='grid min-w-0 gap-2 text-sm'>
+                  <div className='font-medium'>{t('DNS configuration')}</div>
+                  <dl className='bg-muted/25 grid min-w-0 gap-2 rounded-lg border p-3'>
+                    <DnsRow
+                      label={t('TXT record name')}
+                      value={domain.txt_name}
+                    />
+                    <DnsRow
+                      label={t('TXT record value')}
+                      value={domain.txt_value}
+                    />
+                  </dl>
+                  {cnameTarget && cnameTarget !== domain.host ? (
+                    <>
+                      <dl className='bg-muted/25 grid min-w-0 gap-2 rounded-lg border p-3'>
+                        <DnsRow
+                          label={t('CNAME record name')}
+                          value={domain.host}
+                        />
+                        <DnsRow label={t('CNAME target')} value={cnameTarget} />
+                      </dl>
+                      <div className='text-muted-foreground'>
+                        <p>
+                          {t(
+                            'In Cloudflare, set the CNAME record to DNS only.'
+                          )}
+                        </p>
+                        <p>
+                          {t('Add both DNS records, then select Verify DNS.')}
+                        </p>
+                      </div>
+                    </>
+                  ) : (
+                    <p className='text-muted-foreground'>
+                      {t(
+                        'The platform has not configured a CNAME target. Contact the site administrator.'
+                      )}
+                    </p>
+                  )}
+                </div>
               )}
             {!props.readOnly && domain.status !== 'retired' && (
               <div className='flex flex-wrap gap-2'>
@@ -314,12 +344,16 @@ function domainStatus(domain: SubsiteDomain) {
 }
 
 function DnsRow(props: { label: string; value: string }) {
+  const { t } = useTranslation()
   return (
     <div className='grid gap-1 sm:grid-cols-[10rem_1fr]'>
       <dt className='text-muted-foreground'>{props.label}</dt>
       <dd className='flex min-w-0 items-center gap-2'>
         <code className='min-w-0 break-all'>{props.value}</code>
-        <CopyButton value={props.value} />
+        <CopyButton
+          value={props.value}
+          aria-label={t('Copy {{field}}', { field: props.label })}
+        />
       </dd>
     </div>
   )
