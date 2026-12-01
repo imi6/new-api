@@ -15,6 +15,8 @@ import (
 type Token struct {
 	Id                 int            `json:"id"`
 	UserId             int            `json:"user_id" gorm:"index"`
+	SiteID             int            `json:"site_id" gorm:"not null;default:0;index"`
+	TeamID             int            `json:"team_id" gorm:"not null;default:0;index"`
 	Key                string         `json:"key" gorm:"type:varchar(128);uniqueIndex"`
 	Status             int            `json:"status" gorm:"default:1"`
 	Name               string         `json:"name" gorm:"index" `
@@ -108,11 +110,15 @@ func (token *Token) GetIpLimits() []string {
 	return ipLimits
 }
 
-func GetAllUserTokens(userId int, startIdx int, num int) ([]*Token, error) {
+func ListUserTokensAtSite(ctx context.Context, userID, siteID, offset, limit int) ([]*Token, int64, error) {
+	query := DB.WithContext(ctx).Model(&Token{}).Where("user_id = ? AND site_id = ?", userID, siteID)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
 	var tokens []*Token
-	var err error
-	err = DB.Where("user_id = ?", userId).Order("id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
-	return tokens, err
+	err := query.Order("id DESC").Limit(limit).Offset(offset).Find(&tokens).Error
+	return tokens, total, err
 }
 
 // sanitizeLikePattern 校验并清洗用户输入的 LIKE 搜索模式。
@@ -161,7 +167,7 @@ func validateLikePattern(input string) error {
 
 const searchHardLimit = 100
 
-func SearchUserTokens(userId int, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
+func SearchUserTokens(ctx context.Context, userId, siteID int, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
 	// model 层强制截断
 	if limit <= 0 || limit > searchHardLimit {
 		limit = searchHardLimit
@@ -188,7 +194,7 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 		}
 	}
 
-	baseQuery := DB.Model(&Token{}).Where("user_id = ?", userId)
+	baseQuery := DB.WithContext(ctx).Model(&Token{}).Where("user_id = ? AND site_id = ?", userId, siteID)
 
 	// 非空才加 LIKE 条件，空则跳过（不过滤该字段）
 	if keyword != "" {
@@ -270,8 +276,13 @@ func GetTokenByIdsContext(ctx context.Context, id int, userId int) (*Token, erro
 	if id == 0 || userId == 0 {
 		return nil, common.NewMessage("Token ID or user ID is empty")
 	}
-	token := Token{Id: id, UserId: userId}
-	err := DB.WithContext(ctx).First(&token, "id = ? and user_id = ?", id, userId).Error
+	request, _ := GetSubsiteRequest(ctx)
+	siteID := 0
+	if request.Site != nil {
+		siteID = request.Site.ID
+	}
+	var token Token
+	err := DB.WithContext(ctx).First(&token, "id = ? AND user_id = ? AND site_id = ?", id, userId, siteID).Error
 	return &token, err
 }
 
@@ -338,6 +349,13 @@ func (token *Token) Delete() (err error) {
 		common.SysLog(common.LogText("failed to invalidate token cache before delete: %s", cacheErr.Error()))
 	}
 	return DB.Delete(token).Error
+}
+
+func (token *Token) DisableWithTx(tx *gorm.DB) error {
+	if err := invalidateTokenCacheForMutation(token.Key); err != nil {
+		return err
+	}
+	return tx.Model(token).Update("status", common.TokenStatusDisabled).Error
 }
 
 func (token *Token) IsModelLimitsEnabled() bool {
@@ -451,15 +469,15 @@ func CountUserTokens(userId int) (int64, error) {
 }
 
 // BatchDeleteTokens 删除指定用户的一组令牌，返回成功删除数量
-func BatchDeleteTokens(ids []int, userId int) (int, error) {
+func BatchDeleteTokens(ctx context.Context, ids []int, userId, siteID int) (int, error) {
 	if len(ids) == 0 {
 		return 0, common.NewMessage("Token IDs cannot be empty")
 	}
 
-	tx := DB.Begin()
+	tx := DB.WithContext(ctx).Begin()
 
 	var tokens []Token
-	if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Find(&tokens).Error; err != nil {
+	if err := tx.Where("user_id = ? AND site_id = ? AND id IN (?)", userId, siteID, ids).Find(&tokens).Error; err != nil {
 		tx.Rollback()
 		return 0, err
 	}
@@ -467,7 +485,7 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 		common.SysLog(common.LogText("failed to invalidate token cache before batch delete: %s", err.Error()))
 	}
 
-	if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Delete(&Token{}).Error; err != nil {
+	if err := tx.Where("user_id = ? AND site_id = ? AND id IN (?)", userId, siteID, ids).Delete(&Token{}).Error; err != nil {
 		tx.Rollback()
 		return 0, err
 	}
@@ -479,10 +497,10 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 	return len(tokens), nil
 }
 
-func GetTokenKeysByIds(ids []int, userId int) ([]Token, error) {
+func GetTokenKeysByIds(ctx context.Context, ids []int, userId, siteID int) ([]Token, error) {
 	var tokens []Token
-	err := DB.Select("id", commonKeyCol).
-		Where("user_id = ? AND id IN (?)", userId, ids).
+	err := DB.WithContext(ctx).Select("id", commonKeyCol).
+		Where("user_id = ? AND site_id = ? AND id IN (?)", userId, siteID, ids).
 		Find(&tokens).Error
 	return tokens, err
 }
