@@ -18,6 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { AuthBundle } from '@/stores/auth-store'
 
+export type SubsiteProofScope =
+  | 'subsite.action'
+  | 'subsite.application_fee'
+  | 'subsite.application_review'
+
 export type VerificationMethod =
   | '2fa'
   | 'passkey'
@@ -26,8 +31,7 @@ export type VerificationMethod =
   | 'session'
 export type SecurityProofScope =
   | 'channel.key.read'
-  | 'subsite.action'
-  | 'subsite.application_fee'
+  | SubsiteProofScope
   | 'passkey.register'
   | 'passkey.delete'
   | '2fa.setup'
@@ -55,7 +59,7 @@ export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 export type VerificationOperation =
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
-      scope: 'subsite.action' | 'subsite.application_fee'
+      scope: SubsiteProofScope
       context: { site_id: number; action: string; digest: string }
     }
   | {
@@ -98,8 +102,7 @@ export type VerificationOperation =
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
-        | 'subsite.action'
-        | 'subsite.application_fee'
+        | SubsiteProofScope
         | 'account.binding.bind'
         | 'account.binding.unbind'
         | 'access_token.generate'
