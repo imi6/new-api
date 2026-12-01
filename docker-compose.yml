@@ -42,6 +42,10 @@ services:
 #      - SESSION_SECRET=random_string  # 多机部署时设置，必须修改这个随机字符串！！ （multi-node deployment, set this to a random string!!!!!!!）
 #      - SESSION_COOKIE_SECURE=true  # true：启用 Secure Refresh Cookie 和严格 refresh/logout OriginGuard；false/未配置：关闭 OriginGuard，仅用于本地 HTTP (true: Secure cookie + strict refresh/logout OriginGuard; false/unset: guard disabled for local HTTP only)
 #      - SESSION_COOKIE_TRUSTED_URL=https://example.com,https://admin.example.com  # Secure=true 时必填的精确 HTTPS Origin；不是 relay CORS 白名单，不支持通配符/路径 (Required exact HTTPS origins when Secure=true; not a relay CORS allowlist, no wildcard/path)
+#      - SUBSITE_MAIN_HOSTS=example.com,api.example.com
+#      - SUBSITE_PLATFORM_DOMAIN=sites.example.com
+#      - SUBSITE_CNAME_TARGET=edge.example.com
+#      - SUBSITE_COMMERCE_ENABLED=false
 #      - TRUSTED_PROXIES=172.20.0.0/16  # 未配置时信任回环/RFC1918/fc00::/7 并告警，none 为严格模式，显式列表替代默认值 (Unset trusts loopback/RFC 1918/fc00::/7 with a warning; none trusts no proxies; an explicit list replaces defaults)
 #      - USER_SESSION_ACTIVE_LIMIT=50
 #      - USER_SESSION_ISSUANCE_LIMIT=100
@@ -61,7 +65,12 @@ services:
     networks:
       - new-api-network
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/api/status | grep -o '\"success\":\\s*true' || exit 1"]
+      test:
+        - CMD-SHELL
+        - >-
+          host=$${SUBSITE_MAIN_HOSTS%%,*};
+          wget -q --header="Host: $${host:-localhost}" -O - http://localhost:3000/api/status |
+          grep -o '"success":\s*true' || exit 1
       interval: 30s
       timeout: 10s
       retries: 3

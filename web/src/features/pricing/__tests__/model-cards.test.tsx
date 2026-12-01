@@ -94,18 +94,20 @@ describe('model cards', () => {
     render(
       <GroupLabelsContext
         value={{
-          [group]: [
-            { id: 'self', name: '自营', icon: 'shield', color: 'teal' },
-            {
-              id: 'genuine',
-              name: '保真',
-              icon: 'badge-check',
-              color: 'amber',
-            },
-          ],
-          premium: [
-            { id: 'other', name: '另一组标签', icon: 'star', color: 'blue' },
-          ],
+          labels: {
+            [group]: [
+              { id: 'self', name: '自营', icon: 'shield', color: 'teal' },
+              {
+                id: 'genuine',
+                name: '保真',
+                icon: 'badge-check',
+                color: 'amber',
+              },
+            ],
+            premium: [
+              { id: 'other', name: '另一组标签', icon: 'star', color: 'blue' },
+            ],
+          },
         }}
       >
         <ModelCard

@@ -20,6 +20,8 @@ var (
 	PrintVersion = flag.Bool("version", false, "print version and exit")
 	PrintHelp    = flag.Bool("help", false, "print help and exit")
 	LogDir       = flag.String("log-dir", "./logs", "specify the log directory")
+	// SubsiteSQLWalletEnabled 让分站资金操作和主站钱包扣费共用实时数据库余额。
+	SubsiteSQLWalletEnabled bool
 )
 
 func printHelp() {
@@ -67,6 +69,7 @@ func InitEnv() {
 	if err := InitSessionCookieSettings(); err != nil {
 		log.Fatal(err)
 	}
+	SubsiteSQLWalletEnabled = strings.TrimSpace(os.Getenv("SUBSITE_MAIN_HOSTS")) != ""
 	initUserSessionSettings()
 	if os.Getenv("SQLITE_PATH") != "" {
 		SQLitePath = sqliteDSN(os.Getenv("SQLITE_PATH"))

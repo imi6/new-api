@@ -186,6 +186,41 @@ func TestExecuteTaskSubmissionRefundsWhenInsertFails(t *testing.T) {
 	assert.False(t, c.Writer.Written())
 }
 
+func TestExecuteTaskSubmissionRetainsAcceptedSubsiteHoldWhenInsertFails(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		immediate *relaycommon.TaskInfo
+		refunds   int
+	}{
+		{name: "accepted", refunds: 0},
+		{name: "rejected", immediate: &relaycommon.TaskInfo{Status: model.TaskStatusFailure}, refunds: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []string
+			db := setupTaskSubmissionDatabase(t, false, &events)
+			require.NoError(t, db.AutoMigrate(&model.SubsiteWalletHold{}))
+			t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&model.SubsiteWalletHold{})) })
+			const siteID = 21
+			const reference = "subsite-insert-failure"
+			billing := &taskSubmissionTestBilling{events: &events}
+			info := taskSubmissionRelayInfo(billing)
+			info.SubsiteID, info.RequestId, info.BillingSource = siteID, reference, service.BillingSourceSubsiteWallet
+			require.NoError(t, db.Create(&model.SubsiteWalletHold{SiteID: siteID, UserID: info.UserId, Reference: reference, Status: "held"}).Error)
+			events = nil
+			c := taskSubmissionTestContext()
+			outcome, taskErr := executeTaskSubmissionWith(c, info, func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+				return &relay.TaskSubmitResult{UpstreamTaskID: "upstream_private", Platform: constant.TaskPlatform("plugin"), Immediate: tc.immediate}, nil
+			})
+
+			assert.Nil(t, outcome)
+			require.NotNil(t, taskErr)
+			assert.Equal(t, "task_insert_failed", taskErr.Code)
+			assert.Contains(t, events, "insert")
+			assert.Equal(t, tc.refunds, billing.refunds)
+		})
+	}
+}
+
 func TestExecuteTaskSubmissionSettlementFailureStaysDurableAndWritesNothing(t *testing.T) {
 	events := make([]string, 0, 3)
 	database := setupTaskSubmissionDatabase(t, true, &events)

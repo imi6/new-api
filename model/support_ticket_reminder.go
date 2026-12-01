@@ -68,18 +68,18 @@ func InitializeSupportTicketReminders(db *gorm.DB) error {
 }
 
 // GetSupportTicketReminders 只读取来信元数据，不读取正文、附件或修改已读状态。
-func GetSupportTicketReminders(adminID int) (*SupportTicketReminderSummary, error) {
-	return getSupportTicketReminders(adminID, true)
+func GetSupportTicketReminders(adminID int, ownerSite ...int) (*SupportTicketReminderSummary, error) {
+	return getSupportTicketReminders(adminID, true, ownerSite...)
 }
 
 func GetUserSupportTicketReminders(userID int) (*SupportTicketReminderSummary, error) {
 	return getSupportTicketReminders(userID, false)
 }
 
-func getSupportTicketReminders(userID int, admin bool) (*SupportTicketReminderSummary, error) {
+func getSupportTicketReminders(userID int, admin bool, ownerSite ...int) (*SupportTicketReminderSummary, error) {
 	var viewer User
 	viewerQuery := DB.Select("id").Where("id = ? AND status = ?", userID, common.UserStatusEnabled)
-	if admin {
+	if admin && (len(ownerSite) == 0 || ownerSite[0] <= 0) {
 		viewerQuery = viewerQuery.Where("role >= ?", common.RoleAdminUser)
 	}
 	if err := viewerQuery.First(&viewer).Error; err != nil {
@@ -94,10 +94,20 @@ func getSupportTicketReminders(userID int, admin bool) (*SupportTicketReminderSu
 	}
 	result := &SupportTicketReminderSummary{Items: make([]SupportTicketReminderItem, 0, 5)}
 	// 不根据已读游标过滤这个查询，使已读确认不会令新消息标识倒退。
-	incoming := DB.Model(&SupportTicketMessage{}).
-		Select("id", "ticket_id").
-		Where("is_admin = ? AND author_id <> ? AND id > ?", !admin, userID, baseline.BoundaryMessageID).
-		Where("ticket_id IN (?)", supportTicketScope(DB, userID, admin).Select("id"))
+	scope := supportTicketScope(DB, userID, admin, ownerSite...)
+	if admin && (len(ownerSite) == 0 || ownerSite[0] <= 0) {
+		activeOwners := DB.Model(&User{}).Select("id").Where("status = ?", common.UserStatusEnabled)
+		activeSites := DB.Model(&Subsite{}).Select("id").Where("status = ? AND owner_id IN (?)", SubsiteActive, activeOwners)
+		scope = scope.Where("platform_only = ? OR category NOT IN ? OR site_id NOT IN (?)", true, subsiteSupportCategories, activeSites)
+	}
+	incoming := DB.Model(&SupportTicketMessage{}).Select("id", "ticket_id").
+		Where("author_id <> ? AND id > ?", userID, baseline.BoundaryMessageID).
+		Where("ticket_id IN (?)", scope.Select("id"))
+	if admin {
+		incoming = incoming.Where("is_admin = ? OR request_kind = ?", false, "escalate")
+	} else {
+		incoming = incoming.Where("is_admin = ?", true)
+	}
 	if err := DB.Table("(?) AS incoming", incoming).Select("COALESCE(MAX(incoming.id), 0)").Scan(&result.LatestMessageID).Error; err != nil {
 		return nil, err
 	}
@@ -117,7 +127,7 @@ func getSupportTicketReminders(userID int, admin bool) (*SupportTicketReminderSu
 	}
 	tickets := DB.Model(&SupportTicket{}).Select("id", "user_id", "category", "status")
 	messages := DB.Model(&SupportTicketMessage{}).Select("id", "ticket_id", "created_at", "request_kind")
-	kindExpr := "CASE WHEN messages.request_kind = 'create' THEN 'new_ticket' ELSE 'reply' END AS kind"
+	kindExpr := "CASE WHEN messages.request_kind IN ('create', 'escalate') THEN 'new_ticket' ELSE 'reply' END AS kind"
 	if !admin {
 		kindExpr = "'support_reply' AS kind"
 	}
@@ -130,15 +140,15 @@ func getSupportTicketReminders(userID int, admin bool) (*SupportTicketReminderSu
 }
 
 // MarkSupportTicketRead 只推进实际展示过的消息，和删除、回复共用写锁防止并发误清。
-func MarkSupportTicketRead(ticketID, adminID, messageID int) error {
-	return markSupportTicketRead(ticketID, adminID, messageID, true)
+func MarkSupportTicketRead(ticketID, adminID, messageID int, ownerSite ...int) error {
+	return markSupportTicketRead(ticketID, adminID, messageID, true, ownerSite...)
 }
 
 func MarkUserSupportTicketRead(ticketID, userID, messageID int) error {
 	return markSupportTicketRead(ticketID, userID, messageID, false)
 }
 
-func markSupportTicketRead(ticketID, userID, messageID int, admin bool) error {
+func markSupportTicketRead(ticketID, userID, messageID int, admin bool, ownerSite ...int) error {
 	if ticketID <= 0 || userID <= 0 || messageID <= 0 {
 		return common.NewMessage("Invalid support ticket request")
 	}
@@ -150,11 +160,11 @@ func markSupportTicketRead(ticketID, userID, messageID int, admin bool) error {
 		if err := lockForUpdate(tx).Select("id", "role").Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&viewer).Error; err != nil {
 			return err
 		}
-		if admin && viewer.Role < common.RoleAdminUser {
+		if admin && (len(ownerSite) == 0 || ownerSite[0] <= 0) && viewer.Role < common.RoleAdminUser {
 			return common.NewMessage("Unauthorized, insufficient privileges")
 		}
 		var ticket SupportTicket
-		if err := lockForUpdate(supportTicketScope(tx, userID, admin)).Select("id").Where("id = ?", ticketID).First(&ticket).Error; err != nil {
+		if err := lockForUpdate(supportTicketScope(tx, userID, admin, ownerSite...)).Select("id").Where("id = ?", ticketID).First(&ticket).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrSupportTicketNotFound
 			}

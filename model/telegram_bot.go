@@ -91,6 +91,7 @@ type TelegramBotOAuthIntent struct {
 // TelegramBusinessEvent 保存已经提交的业务事实，重试通知不重新执行资金业务。
 type TelegramBusinessEvent struct {
 	Key             string  `json:"key"`
+	SiteID          int     `json:"site_id,omitempty"`
 	Kind            string  `json:"kind"`
 	UserID          int     `json:"user_id"`
 	AmountQuota     int64   `json:"amount_quota"`
@@ -197,6 +198,13 @@ func beginTelegramBotOAuthTx(tx *gorm.DB, userID int, prefs *TelegramBotPreferen
 	if user.Status != common.UserStatusEnabled {
 		return nil, ErrTelegramBotExpired
 	}
+	available, err := SubsiteTelegramBotAvailable(tx, user.HomeSiteID)
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		return nil, ErrTelegramBotUnavailable
+	}
 	conn := TelegramBotConnection{UserID: userID, Status: TelegramBotUnconnected}
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&conn).Error; err != nil {
 		return nil, err
@@ -232,6 +240,13 @@ func CompleteTelegramBotOAuthTx(tx *gorm.DB, userID int, telegramID string, inte
 	}
 	if user.Status != common.UserStatusEnabled || user.TelegramId != telegramID {
 		return ErrTelegramBotExpired
+	}
+	available, err := SubsiteTelegramBotAvailable(tx, user.HomeSiteID)
+	if err != nil {
+		return err
+	}
+	if !available {
+		return ErrTelegramBotUnavailable
 	}
 	var conn TelegramBotConnection
 	if err := lockForUpdate(tx).First(&conn, "user_id = ?", userID).Error; err != nil {
@@ -429,6 +444,13 @@ func EnqueueTelegramBusinessEventTx(tx *gorm.DB, event *TelegramBusinessEvent) e
 	}
 	if user.Status != common.UserStatusEnabled || user.TelegramId != conn.TelegramID {
 		return nil
+	}
+	if user.HomeSiteID != event.SiteID {
+		return nil
+	}
+	enabled, err := subsiteTelegramNotificationsEnabled(tx, user.HomeSiteID)
+	if err != nil || !enabled {
+		return err
 	}
 	payload, err := common.Marshal(event)
 	if err != nil {
@@ -645,7 +667,13 @@ func AuthorizeTelegramBotSend(row *TelegramBotOutbox) (bool, error) {
 			} else if conn.Status != TelegramBotConnected {
 				return nil
 			}
-			if row.Kind != "connect" && row.Kind != "welcome" && row.Kind != "reply" && row.Kind != "test" {
+			switch row.Kind {
+			case "connect", "welcome", "reply", "test":
+				available, err := SubsiteTelegramBotAvailable(tx, user.HomeSiteID)
+				if err != nil || !available {
+					return err
+				}
+			default:
 				selected, version := conn.EventPreference(row.Kind)
 				if !conn.Preferences.Enabled || !selected || conn.EnabledVersion != row.EnabledVersion || version != row.PreferenceVersion {
 					return nil

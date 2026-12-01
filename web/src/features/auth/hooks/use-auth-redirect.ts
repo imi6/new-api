@@ -26,6 +26,7 @@ import {
 } from '@/features/auth/lib/auth-redirect'
 import { applyAuthBundle, isAuthBundle } from '@/lib/api'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { readCachedStatus } from '@/lib/status-query'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 
 import { isLoginChallenge } from '../secure-verification/api'
@@ -63,8 +64,15 @@ export function useAuthRedirect() {
         await i18n.changeLanguage(savedLang)
       }
 
+      const status = readCachedStatus()
+      const homeSite = bundle.user.home_site_id || 0
+      const restricted =
+        homeSite > 0 &&
+        (status?.subsite_id !== homeSite ||
+          status?.subsite_commerce_enabled !== true)
       const targetPath =
-        sanitizeAuthRedirect(redirectTo, window.location.origin) ?? '/dashboard'
+        sanitizeAuthRedirect(redirectTo, window.location.origin) ??
+        (restricted ? '/profile' : '/dashboard')
       await navigate({ href: targetPath, replace: true })
     },
     [navigate, sessionID]

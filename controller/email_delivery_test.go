@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"context"
 	"errors"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -44,6 +47,49 @@ func configureEmailDelivery(t *testing.T, options map[string]string) {
 		http.DefaultTransport = originalTransport
 		common.SMTPFrom, common.SMTPAccount, common.SMTPServer = originalFrom, originalAccount, originalServer
 	})
+}
+
+func TestSubsiteOperatorMailDeliversOnlyEligibleNoticesAndBoundsRetries(t *testing.T) {
+	owner, _ := setupSecurityEnrollmentTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Subsite{}, &model.SubsiteNotice{}))
+	require.NoError(t, model.DB.Model(owner).Update("email", "operator@example.com").Error)
+	site := &model.Subsite{OwnerID: owner.Id, Slug: "test-site", Name: "Test Site", Status: model.SubsiteActive, MailMode: service.SubsiteSecurityCustom}
+	require.NoError(t, model.DB.Create(site).Error)
+	for range 2 {
+		require.NoError(t, model.RecordSubsiteNoticeTx(model.DB, site.ID, owner.Id, 100, "domain_recheck_failed", 7))
+	}
+	require.NoError(t, model.RecordSubsiteNoticeTx(model.DB, site.ID, owner.Id, 200, "quote_disabled", 3))
+	require.NoError(t, model.RecordSubsiteNoticeTx(model.DB, site.ID, owner.Id, 300, "domain_primary", 3))
+	require.NoError(t, model.RecordSubsiteNoticeTx(model.DB, site.ID, owner.Id+1, 400, "site_closed", 3))
+
+	ctx := t.Context()
+	sent, failed := 0, 0
+	send := func(_ context.Context, settings *model.Subsite, subject, recipient, content string) error {
+		assert.Equal(t, site.ID, settings.ID)
+		assert.Equal(t, service.SubsiteSecurityCustom, settings.MailMode)
+		assert.Equal(t, "operator@example.com", recipient)
+		assert.Equal(t, "分站运营通知", subject)
+		if strings.Contains(content, "记录编号 200") {
+			failed++
+			return errors.New("SMTP temporary failure")
+		}
+		assert.Contains(t, content, "记录编号 100")
+		sent++
+		return nil
+	}
+	result, err := deliverPendingSubsiteNotices(ctx, send)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"sent": 1, "failed": 1, "skipped": 1}, result)
+	result, err = deliverPendingSubsiteNotices(ctx, send)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"sent": 0, "failed": 0, "skipped": 0}, result)
+	for range 3 {
+		require.NoError(t, model.DB.Model(&model.SubsiteNotice{}).Where("site_id = ? AND subject_id = 200", site.ID).Update("mail_next_at", common.GetTimestamp()-1).Error)
+		_, err = deliverPendingSubsiteNotices(ctx, send)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, sent)
+	assert.Equal(t, 3, failed)
 }
 
 func TestResendDeliversThroughSelectedProvider(t *testing.T) {
@@ -337,7 +383,7 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Code)
 	require.Len(t, delivered, 1)
 	assert.Equal(t, []string{victim.Email}, delivered[0].To)
-	matches := tokenRe.FindStringSubmatch(delivered[0].HTML)
+	matches := tokenRe.FindStringSubmatch(html.UnescapeString(delivered[0].HTML))
 	require.Len(t, matches, 3)
 	assert.Equal(t, url.QueryEscape("victim+tag@example.com"), matches[1])
 	token := matches[2]
@@ -383,7 +429,7 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("victim+tag@example.com"), nil)
 	SendPasswordResetEmail(ctx)
 	require.Len(t, delivered, 2)
-	failedMatches := tokenRe.FindStringSubmatch(delivered[1].HTML)
+	failedMatches := tokenRe.FindStringSubmatch(html.UnescapeString(delivered[1].HTML))
 	require.Len(t, failedMatches, 3)
 	assert.False(t, common.VerifyCodeWithKey("victim+tag@example.com", failedMatches[2], common.PasswordResetPurpose))
 
