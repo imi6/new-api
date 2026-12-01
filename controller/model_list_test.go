@@ -249,6 +249,33 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 			require.Len(t, allowed.Groups, 1)
 			assert.Equal(t, "internal", allowed.Groups[0].Group)
 
+			require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteGroup{}))
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public","internal":"Internal","blocked":"Blocked"}`))
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2,"blocked":1}`))
+			site := model.Subsite{OwnerID: 19, Name: "Store", Slug: "store", Status: model.SubsiteActive, MaxMarkup: 3}
+			require.NoError(t, db.Create(&site).Error)
+			require.NoError(t, db.Create(&[]model.SubsiteGroup{
+				{SiteID: site.ID, GroupName: "default", DisplayName: "Standard", SortOrder: 20, Enabled: true, Authorized: true, BaseRatio: 1, RetailRatio: 2},
+				{SiteID: site.ID, GroupName: "internal", DisplayName: "Priority", SortOrder: 10, Enabled: true, Authorized: true, BaseRatio: 1, RetailRatio: 2},
+				{SiteID: site.ID, GroupName: "blocked", DisplayName: "Hidden", SortOrder: -1, Enabled: true, Authorized: false, BaseRatio: 1, RetailRatio: 2},
+			}).Error)
+			pricingRecorder := httptest.NewRecorder()
+			pricingContext, _ := gin.CreateTestContext(pricingRecorder)
+			request := httptest.NewRequest(http.MethodGet, "/api/pricing", nil)
+			pricingContext.Request = request.WithContext(model.WithSubsiteRequest(request.Context(), model.SubsiteRequest{Site: &site}))
+			GetPricing(pricingContext)
+			var storePricing struct {
+				Success           bool                      `json:"success"`
+				Data              []model.Pricing           `json:"data"`
+				GroupPresentation map[string]map[string]any `json:"group_presentation"`
+			}
+			require.NoError(t, common.Unmarshal(pricingRecorder.Body.Bytes(), &storePricing))
+			require.True(t, storePricing.Success)
+			assert.Equal(t, []string{"internal", "default"}, pricingByModelName(storePricing.Data)["shared"].EnableGroup)
+			assert.Equal(t, "Priority", storePricing.GroupPresentation["internal"]["display_name"])
+			assert.EqualValues(t, 10, storePricing.GroupPresentation["internal"]["sort_order"])
+			assert.NotContains(t, storePricing.GroupPresentation, "blocked")
+
 			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{}`))
 			assert.Empty(t, modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
 			assert.Empty(t, modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "").Groups)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -38,7 +39,20 @@ func GetSub2APIKeyBilling(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	resolvedRate := groupRate
 	var userRateOverride *float64
-	if userRate, hasOverride := ratio_setting.GetGroupGroupRatio(userGroup, usingGroup); hasOverride {
+	if quotes, err := service.RequestSubsiteQuotes(c); err != nil {
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Billing multiplier is unavailable"))
+		return
+	} else if quotes != nil {
+		quote, ok := quotes[common.CurrentGroupName(usingGroup)]
+		if !ok {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("The API key's billing group is unavailable"))
+			return
+		}
+		groupRate, resolvedRate = quote.RetailRatio, quote.UserRatio
+		if groupRate != resolvedRate {
+			userRateOverride = &resolvedRate
+		}
+	} else if userRate, hasOverride := ratio_setting.GetGroupGroupRatio(userGroup, usingGroup); hasOverride {
 		resolvedRate = userRate
 		userRateOverride = &userRate
 	}

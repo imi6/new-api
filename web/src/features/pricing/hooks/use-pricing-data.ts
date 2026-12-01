@@ -64,13 +64,21 @@ export function usePricingData(enabled = true) {
     })
   }, [data])
 
+  const groupLabels = useMemo(
+    () => ({
+      labels: data?.group_badges ?? {},
+      presentation: data?.group_presentation,
+    }),
+    [data?.group_badges, data?.group_presentation]
+  )
+
   return {
     models,
     vendors: data?.vendors ?? [],
     groupRatio: data?.group_ratio ?? {},
     groupRatioChanges: data?.group_ratio_changes ?? {},
     groupPlatforms: data?.group_platforms ?? {},
-    groupBadges: data?.group_badges ?? {},
+    groupLabels,
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],

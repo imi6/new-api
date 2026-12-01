@@ -16,7 +16,7 @@ import (
 
 // telegramTrialMembership 不信任“点过链接”；开启门槛时核验群类型、机器人的管理权限和用户身份。
 func telegramTrialMembership(cfg *model.TelegramBotConfig, trial *model.TelegramBotTrialConfig, telegramID string) (model.TelegramTrialMembershipProof, error) {
-	proof := model.TelegramTrialMembershipProof{ConfigVersion: trial.Version}
+	proof := model.TelegramTrialMembershipProof{ConfigVersion: trial.Version, SitePolicyVersion: trial.SitePolicyVersion}
 	if !trial.RequireMembership {
 		return proof, nil
 	}
@@ -69,7 +69,7 @@ func processTelegramTrial(cfg *model.TelegramBotConfig, row *model.TelegramBotIn
 	if row.Argument != "" {
 		return i18n.Translate(lang, "telegram.bot.trial_usage"), nil
 	}
-	trial, err := model.GetTelegramBotTrialConfig()
+	trial, err := model.GetTelegramBotTrialConfigForSite(user.HomeSiteID)
 	if err != nil {
 		return "", err
 	}

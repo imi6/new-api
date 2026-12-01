@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -27,8 +29,10 @@ type LegacyGitHubMigration struct {
 
 // loginFlowPayload stays comparable; completion compares it with the bound copy.
 type loginFlowPayload struct {
-	AuthVersion int64  `json:"auth_version"`
-	LoginMethod string `json:"login_method"`
+	AuthVersion  int64                   `json:"auth_version"`
+	LoginMethod  string                  `json:"login_method"`
+	LoginHost    string                  `json:"login_host,omitempty"`
+	SubsiteOAuth model.SubsiteOAuthLogin `json:"subsite_oauth,omitzero"`
 	// The GitHub binding rewrite waiting for this verification, if any.
 	PendingGitHubID       string `json:"pending_github_id,omitempty"`
 	PendingGitHubLegacyID string `json:"pending_github_legacy_id,omitempty"`
@@ -42,7 +46,7 @@ type LoginVerification struct {
 	payload loginFlowPayload
 }
 
-func StartLoginVerification(user *model.User, loginMethod string, migration *LegacyGitHubMigration) (*LoginChallenge, error) {
+func StartLoginVerification(user *model.User, loginMethod string, migration *LegacyGitHubMigration, contexts ...context.Context) (*LoginChallenge, error) {
 	if user == nil || user.Id <= 0 || user.AuthVersion <= 0 || loginMethod == "" {
 		return nil, model.ErrAuthFlowInvalid
 	}
@@ -70,6 +74,16 @@ func StartLoginVerification(user *model.User, loginMethod string, migration *Leg
 		return nil, ErrVerificationUnavailable
 	}
 	payload := loginFlowPayload{AuthVersion: state.AuthVersion, LoginMethod: loginMethod}
+	if len(contexts) != 0 {
+		payload.LoginHost = model.SubsiteAuthScope(contexts[0])
+		request, _ := model.GetSubsiteRequest(contexts[0])
+		if provider, ok := strings.CutPrefix(loginMethod, "oauth:"); ok && request.Site != nil {
+			payload.SubsiteOAuth = model.SubsiteOAuthLogin{SiteID: request.Site.ID, Provider: provider, Version: request.Site.OAuthConfigVersion(provider)}
+			if !payload.SubsiteOAuth.Matches(request.Site) {
+				return nil, model.ErrAuthFlowInvalid
+			}
+		}
+	}
 	if migration != nil {
 		payload.PendingGitHubID, payload.PendingGitHubLegacyID = migration.GitHubID, migration.LegacyID
 	}
@@ -88,13 +102,26 @@ func StartLoginVerification(user *model.User, loginMethod string, migration *Leg
 	return &LoginChallenge{RequireVerification: true, FlowToken: token, ExpiresAt: expiresAt.Unix(), Methods: methods}, nil
 }
 
-func RequireLoginVerification(token, method string) (*LoginVerification, error) {
+func RequireLoginVerification(token, method string, contexts ...context.Context) (*LoginVerification, error) {
 	flow, err := model.GetAuthFlow(token, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeLoginVerification})
 	if err != nil {
 		return nil, err
 	}
 	var payload loginFlowPayload
 	if err := common.UnmarshalJsonStr(flow.Payload, &payload); err != nil || payload.AuthVersion <= 0 || payload.LoginMethod == "" {
+		return nil, model.ErrAuthFlowInvalid
+	}
+	host := ""
+	var site *model.Subsite
+	if len(contexts) != 0 {
+		host = model.SubsiteAuthScope(contexts[0])
+		request, _ := model.GetSubsiteRequest(contexts[0])
+		site = request.Site
+	}
+	if payload.LoginHost != host {
+		return nil, model.ErrAuthFlowInvalid
+	}
+	if site != nil && strings.HasPrefix(payload.LoginMethod, "oauth:") && !payload.SubsiteOAuth.Matches(site) {
 		return nil, model.ErrAuthFlowInvalid
 	}
 	state, err := model.GetUserVerificationState(flow.UserId)
@@ -127,8 +154,8 @@ func requireLoginVerificationMethod(state *model.UserVerificationState, method s
 	return ErrProofMethod
 }
 
-func VerifyLoginCode(token, code, ip, userAgent string) (*AuthBundle, *LegacyGitHubMigration, error) {
-	verification, err := RequireLoginVerification(token, VerificationMethodTwoFA)
+func VerifyLoginCode(token, code, ip, userAgent string, contexts ...context.Context) (*AuthBundle, *LegacyGitHubMigration, error) {
+	verification, err := RequireLoginVerification(token, VerificationMethodTwoFA, contexts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -155,8 +182,9 @@ func CompleteLoginVerification(token string, verification *LoginVerification, me
 	if err != nil {
 		return nil, nil, err
 	}
+	session.LoginHost = verification.payload.LoginHost
 	var migration *LegacyGitHubMigration
-	if err := model.CreateUserSessionFromLoginFlow(token, session, func(tx *gorm.DB, flow *model.AuthFlow, state *model.UserVerificationState) error {
+	if err := model.CreateUserSessionFromLoginFlow(token, session, verification.payload.SubsiteOAuth, func(tx *gorm.DB, flow *model.AuthFlow, state *model.UserVerificationState) error {
 		var payload loginFlowPayload
 		if flow.Id != verification.Flow.Id || common.UnmarshalJsonStr(flow.Payload, &payload) != nil || payload != verification.payload {
 			return model.ErrAuthFlowInvalid

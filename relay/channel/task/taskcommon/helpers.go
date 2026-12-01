@@ -66,6 +66,13 @@ func BuildProxyURL(taskID string) string {
 	return fmt.Sprintf("%s/v1/videos/%s/content", system_setting.ServerAddress, taskID)
 }
 
+func BuildTaskProxyURL(task *model.Task) string {
+	if bc := task.PrivateData.BillingContext; task.SiteID > 0 && bc != nil && bc.SubsiteHost != "" {
+		return fmt.Sprintf("https://%s/v1/videos/%s/content", bc.SubsiteHost, task.TaskID)
+	}
+	return BuildProxyURL(task.TaskID)
+}
+
 // Status-to-progress mapping constants for polling updates.
 const (
 	ProgressSubmitted  = "10%"

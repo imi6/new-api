@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -28,28 +29,40 @@ import (
 
 func GetTopUpInfo(c *gin.Context) {
 	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
+	site := middleware.CurrentSubsite(c)
+	subsite := site != nil
+	stripeEnabled := !subsite && isStripeTopUpEnabled()
+	creemEnabled := !subsite && isCreemTopUpEnabled()
+	enableWaffoPancake := !subsite && isWaffoPancakeTopUpEnabled()
+	enableWaffo := !subsite && isWaffoTopUpEnabled()
 
 	// 获取支付方式
 	payMethods := slices.Clone(operation_setting.PayMethods)
 	stripeMin := minimumTopUp(setting.StripeMinTopUp)
-	if !complianceConfirmed {
+	if !complianceConfirmed || (subsite && site.Status != model.SubsiteActive) {
 		payMethods = []map[string]string{}
 	} else {
 		visible := make([]map[string]string, 0, len(payMethods))
 		for _, method := range payMethods {
-			switch method["type"] {
-			case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
-				visible = append(visible, method)
-			default:
-				if operation_setting.EpayConfigured(operation_setting.NormalizeEpayGateway(method["gateway"])) {
-					visible = append(visible, method)
+			if isEpayPaymentMethod(method) {
+				if !operation_setting.EpayConfigured(operation_setting.NormalizeEpayGateway(method["gateway"])) {
+					continue
 				}
+			} else if subsite {
+				continue
 			}
+			if subsite {
+				siteMethod := make(map[string]string, len(method))
+				maps.Copy(siteMethod, method)
+				delete(siteMethod, "bonus_percent")
+				method = siteMethod
+			}
+			visible = append(visible, method)
 		}
 		payMethods = visible
 	}
 	// 如果启用了 Stripe 支付，添加到支付方法列表
-	if isStripeTopUpEnabled() {
+	if stripeEnabled {
 		// 检查是否已经包含 Stripe
 		hasStripe := false
 		for i, method := range payMethods {
@@ -76,7 +89,6 @@ func GetTopUpInfo(c *gin.Context) {
 	}
 
 	// Waffo Pancake is displayed above the standard Waffo gateway.
-	enableWaffoPancake := isWaffoPancakeTopUpEnabled()
 	if enableWaffoPancake {
 		hasWaffoPancake := false
 		for _, method := range payMethods {
@@ -97,7 +109,6 @@ func GetTopUpInfo(c *gin.Context) {
 	}
 
 	// 如果启用了 Waffo 支付，添加到支付方法列表
-	enableWaffo := isWaffoTopUpEnabled()
 	if enableWaffo {
 		hasWaffo := false
 		for _, method := range payMethods {
@@ -128,18 +139,16 @@ func GetTopUpInfo(c *gin.Context) {
 	payMethods = shown
 	epayReady := false
 	for _, method := range payMethods {
-		switch method["type"] {
-		case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
-			continue
+		if isEpayPaymentMethod(method) {
+			epayReady = true
+			break
 		}
-		epayReady = true
-		break
 	}
 
 	data := gin.H{
 		"enable_online_topup":              epayReady,
-		"enable_stripe_topup":              isStripeTopUpEnabled(),
-		"enable_creem_topup":               isCreemTopUpEnabled(),
+		"enable_stripe_topup":              stripeEnabled,
+		"enable_creem_topup":               creemEnabled,
 		"enable_waffo_topup":               enableWaffo,
 		"enable_waffo_pancake_topup":       enableWaffoPancake,
 		"enable_redemption":                complianceConfirmed,
@@ -161,7 +170,19 @@ func GetTopUpInfo(c *gin.Context) {
 		"discount":                operation_setting.GetPaymentSetting().AmountDiscount,
 		"topup_link":              common.TopUpLink,
 	}
+	if subsite {
+		data["creem_products"] = ""
+		data["topup_link"] = ""
+	}
 	common.ApiSuccess(c, data)
+}
+
+func isEpayPaymentMethod(method map[string]string) bool {
+	switch method["type"] {
+	case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
+		return false
+	}
+	return true
 }
 
 type EpayRequest struct {
@@ -385,20 +406,51 @@ func checkedTopUpQuantity(c *gin.Context, userID int, amount, minimum int64, pay
 		return topUpQuantity{}, false
 	}
 	q, err := parseTopUpQuantity(amount)
-	if err == nil {
+	if err == nil && middleware.CurrentSubsite(c) == nil {
 		q.unroundedQuota, err = paymentMethodBonusQuota(q.unroundedQuota, paymentMethod, gateway)
 	}
 	if err == nil {
 		q.quota, err = validateCreditedQuota(q.unroundedQuota)
 	}
 	if err == nil {
-		err = model.ValidateTopUpQuotaCapacity(userID, q.quota)
+		if site := middleware.CurrentSubsite(c); site != nil {
+			wallet, walletErr := model.GetSubsiteWallet(site.ID, userID)
+			if walletErr != nil {
+				err = walletErr
+			} else if q.quota > common.MaxWalletQuota-wallet.Available-wallet.Held {
+				err = model.ErrTopUpQuotaLimitExceeded
+			}
+		} else {
+			err = model.ValidateTopUpQuotaCapacity(userID, q.quota)
+		}
 	}
 	if err != nil {
 		paymentError(c, err)
 		return topUpQuantity{}, false
 	}
 	return q, true
+}
+
+func checkEpayTopUpCapacity(c *gin.Context, userID int, amount int64) (int, error) {
+	quota, err := validateTopUpQuota(amount)
+	if err != nil {
+		return 0, err
+	}
+	site := middleware.CurrentSubsite(c)
+	if site == nil {
+		return quota, model.ValidateTopUpQuotaCapacity(userID, quota)
+	}
+	if site.Status != model.SubsiteActive || !isEpayTopUpEnabled() {
+		return 0, common.NewMessage("Payment information has not been configured by administrator")
+	}
+	wallet, err := model.GetSubsiteWallet(site.ID, userID)
+	if err != nil {
+		return 0, err
+	}
+	if quota > common.MaxWalletQuota-wallet.Available-wallet.Held {
+		return 0, model.ErrTopUpQuotaLimitExceeded
+	}
+	return quota, nil
 }
 
 func RequestEpay(c *gin.Context) {
@@ -409,8 +461,15 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
+	_, err = checkEpayTopUpCapacity(c, id, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+
+	siteID := middleware.CurrentSubsiteID(c)
 	payMethod, ok := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
-	if !ok {
+	if !ok || (siteID > 0 && !isEpayPaymentMethod(payMethod)) {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
 		return
 	}
@@ -435,9 +494,33 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 
-	callBackAddress := service.GetCallbackAddress()
+	callBackAddress := strings.TrimRight(service.GetCallbackAddress(), "/")
 	returnUrl, _ := url.Parse(paymentReturnPath("/usage-logs"))
-	notifyUrl, _ := url.Parse(callBackAddress + operation_setting.EpayTopUpNotifyPath(gateway))
+	notifyUrl, notifyErr := url.Parse(callBackAddress + operation_setting.EpayTopUpNotifyPath(gateway))
+	if notifyErr != nil || returnUrl == nil {
+		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
+		return
+	}
+	payMoneyText := strconv.FormatFloat(payMoney, 'f', 2, 64)
+	var paidMinor int64
+	if siteID > 0 {
+		if notifyUrl.Scheme != "https" || notifyUrl.Hostname() == "" || notifyUrl.User != nil || notifyUrl.RawQuery != "" || notifyUrl.Fragment != "" {
+			paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
+			return
+		}
+		cny, err := decimal.NewFromString(payMoneyText)
+		if err != nil {
+			paymentError(c, common.NewMessage("Invalid top-up amount"))
+			return
+		}
+		minor, err := common.WalletQuotaFromDecimalStrict(cny.Shift(2))
+		if err != nil || minor <= 0 {
+			paymentError(c, common.NewMessage("Invalid top-up amount"))
+			return
+		}
+		paidMinor = int64(minor)
+		returnUrl = &url.URL{Scheme: "https", Host: middleware.SubsiteRequestHost(c), Path: "/wallet"}
+	}
 	tradeNo := fmt.Sprintf("%s%d", common.GetRandomString(6), time.Now().Unix())
 	tradeNo = fmt.Sprintf("USR%dNO%s", id, tradeNo)
 	client := GetEpayClientFor(gateway)
@@ -449,7 +532,7 @@ func RequestEpay(c *gin.Context) {
 		Type:           epayType,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("TUC%d", req.Amount),
-		Money:          strconv.FormatFloat(payMoney, 'f', 2, 64),
+		Money:          payMoneyText,
 		Device:         epay.PC,
 		NotifyUrl:      notifyUrl,
 		ReturnUrl:      returnUrl,
@@ -460,6 +543,12 @@ func RequestEpay(c *gin.Context) {
 		return
 	}
 	topUp := quantity.pendingOrder(id, tradeNo, model.PaymentProviderEpay, epayType, payMoney, gateway)
+	if siteID > 0 {
+		topUp.CreditQuota = &quantity.quota
+		topUp.SiteID, topUp.QuotaSnapshot, topUp.PaidMinor, topUp.PaidCurrency = siteID, quantity.quota, paidMinor, "CNY"
+		topUp.EpayMerchantID = client.Config.PartnerID
+		topUp.Money = float64(paidMinor) / 100
+	}
 	err = topUp.Insert()
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
@@ -589,7 +678,7 @@ func handleEpayNotify(c *gin.Context, gateway string) {
 		// 数据库行锁 + 事务内状态校验保证（多实例部署下同样安全）。
 		LockOrder(verifyInfo.ServiceTradeNo)
 		defer UnlockOrder(verifyInfo.ServiceTradeNo)
-		alreadyDone, err := model.RechargeEpay(verifyInfo.ServiceTradeNo, verifyInfo.Type, verifyInfo.Money, gateway, c.ClientIP())
+		alreadyDone, err := model.RechargeEpay(verifyInfo.ServiceTradeNo, verifyInfo.Type, verifyInfo.Money, gateway, params["pid"], c.ClientIP())
 		if err != nil {
 			switch {
 			case errors.Is(err, model.ErrTopUpNotFound):
@@ -630,8 +719,12 @@ func RequestAmount(c *gin.Context) {
 	}
 
 	id := c.GetInt("id")
+	if _, err := checkEpayTopUpCapacity(c, id, req.Amount); err != nil {
+		paymentError(c, err)
+		return
+	}
 	payMethod, found := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
-	if !found {
+	if !found || (middleware.CurrentSubsiteID(c) > 0 && !isEpayPaymentMethod(payMethod)) {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
 		return
 	}

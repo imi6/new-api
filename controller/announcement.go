@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -36,7 +37,7 @@ type announcementView struct {
 // GetPublicAnnouncements serves the announcements live now, with the
 // signed-in user's reads and whether visitors get the popups too.
 func GetPublicAnnouncements(c *gin.Context) {
-	active := model.ActiveAnnouncements()
+	active := model.ActiveSubsiteAnnouncements(middleware.CurrentSubsite(c))
 	userId := c.GetInt("id")
 	ids := make([]int, 0, len(active))
 	for _, item := range active {
@@ -77,7 +78,7 @@ func MarkMyAnnouncementsRead(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	live, err := model.LiveAnnouncementIds(req.Ids)
+	live, err := model.LiveSubsiteAnnouncementIds(req.Ids, middleware.CurrentSubsite(c))
 	if err != nil {
 		respondStoreError(c, err, "check live announcements", "Failed to save")
 		return
@@ -97,6 +98,8 @@ type announcementRequest struct {
 	Status     string `json:"status"`
 	NotifyMode string `json:"notify_mode"`
 	Pinned     *bool  `json:"pinned"`
+	Broadcast  *bool  `json:"broadcast"`
+	Required   *bool  `json:"required"`
 	StartsAt   int64  `json:"starts_at"`
 	EndsAt     int64  `json:"ends_at"`
 }
@@ -124,6 +127,14 @@ func validateAnnouncement(req announcementRequest, item *model.Announcement) err
 	// 老版本客户端未传此字段时，保留已有置顶状态。
 	if req.Pinned != nil {
 		item.Pinned = *req.Pinned
+	}
+	if item.SiteID == 0 {
+		if req.Broadcast != nil {
+			item.Broadcast = *req.Broadcast
+		}
+		if req.Required != nil {
+			item.Required = *req.Required
+		}
 	}
 	item.StartsAt = req.StartsAt
 	item.EndsAt = req.EndsAt

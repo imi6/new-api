@@ -137,6 +137,24 @@ func TestTaskArtifactAuthorizationKeepsForeignTasksHidden(t *testing.T) {
 	_, exists, err = getTaskForArtifactRequest(apiToken, task.TaskID)
 	require.NoError(t, err)
 	assert.False(t, exists)
+
+	task.SiteID = 17
+	require.NoError(t, model.DB.Model(task).Update("site_id", task.SiteID).Error)
+	for _, signedAccess := range []bool{false, true} {
+		apiToken.Set("id", task.UserId)
+		apiToken.Set(middleware.TaskArtifactAccessContextKey, signedAccess)
+		apiToken.Request = httptest.NewRequest(http.MethodGet, "/v1/tasks/"+task.TaskID+"/artifacts/video/content", nil)
+		_, exists, err = getTaskForArtifactRequest(apiToken, task.TaskID)
+		require.NoError(t, err)
+		assert.False(t, exists)
+
+		subsite := model.SubsiteRequest{Site: &model.Subsite{ID: task.SiteID}}
+		apiToken.Request = apiToken.Request.WithContext(model.WithSubsiteRequest(apiToken.Request.Context(), subsite))
+		found, exists, err = getTaskForArtifactRequest(apiToken, task.TaskID)
+		require.NoError(t, err)
+		require.True(t, exists)
+		assert.Equal(t, task.ID, found.ID)
+	}
 }
 
 func TestDashboardTaskArtifactsReturnsLegacyCapabilityWithoutUpstreamURL(t *testing.T) {

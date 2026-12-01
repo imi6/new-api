@@ -33,7 +33,13 @@ import {
 } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
-import { getTicket, replyToTicket, setTicketStatus } from './api'
+import {
+  escalateSubsiteTicket,
+  getTicket,
+  replyToTicket,
+  setTicketStatus,
+  ticketQueryKey,
+} from './api'
 import { ticketCategoryLabel } from './labels'
 import { TicketComposer } from './ticket-composer'
 import { TicketScreenshot } from './ticket-screenshot'
@@ -45,6 +51,7 @@ interface TicketDetailDialogProps {
   id: number
   userId: number
   admin: boolean
+  siteId?: number
   onClose: () => void
 }
 
@@ -52,19 +59,25 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [closeConfirm, setCloseConfirm] = useState(false)
+  const [escalateConfirm, setEscalateConfirm] = useState(false)
   const [replyBusy, setReplyBusy] = useState(false)
   const messageLog = useRef<HTMLDivElement>(null)
-  const rootKey = ['support-tickets', props.userId, props.admin] as const
+  const rootKey = ticketQueryKey(props.userId, props.admin, props.siteId)
   const query = useQuery({
     queryKey: [...rootKey, 'detail', props.id],
-    queryFn: ({ signal }) => getTicket(props.admin, props.id, signal),
+    queryFn: ({ signal }) =>
+      props.siteId === undefined
+        ? getTicket(props.admin, props.id, signal)
+        : getTicket(true, props.id, signal, props.siteId),
     refetchInterval: 30_000,
     staleTime: 0,
     meta: { errorToast: false, errorRedirect: false },
   })
   const statusMutation = useMutation({
     mutationFn: (status: 'open' | 'closed') =>
-      setTicketStatus(props.admin, props.id, status),
+      props.siteId === undefined
+        ? setTicketStatus(props.admin, props.id, status)
+        : setTicketStatus(true, props.id, status, props.siteId),
     onSuccess: async (ticket) => {
       setCloseConfirm(false)
       toast.success(
@@ -73,7 +86,15 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
       await client.invalidateQueries({ queryKey: rootKey })
     },
   })
-  const busy = replyBusy || statusMutation.isPending
+  const escalate = useMutation({
+    mutationFn: (siteId: number) => escalateSubsiteTicket(siteId, props.id),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: rootKey })
+      props.onClose()
+      toast.success(t('Ticket transferred to platform support'))
+    },
+  })
+  const busy = replyBusy || statusMutation.isPending || escalate.isPending
   const unavailable =
     getServerErrorStatus(query.error) === 404 ||
     getServerErrorSources(query.error).some(
@@ -85,18 +106,19 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
   useVisibleTicketRead({
     userId: props.userId,
     ticketId: props.id,
-    enabled: !query.isError && !closeConfirm,
+    enabled: !query.isError && !closeConfirm && !escalateConfirm,
     admin: props.admin,
+    siteId: props.siteId,
     detail,
     container: messageLog,
   })
   useEffect(() => {
     if (unavailable) {
       void client.invalidateQueries({
-        queryKey: ticketReminderKey(props.userId, props.admin),
+        queryKey: ticketReminderKey(props.userId, props.admin, props.siteId),
       })
     }
-  }, [client, props.admin, props.userId, unavailable])
+  }, [client, props.admin, props.siteId, props.userId, unavailable])
 
   return (
     <>
@@ -130,29 +152,48 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
                     {t('User ID')}: {detail.ticket.user_id}
                   </span>
                 )}
+                {Boolean(detail.ticket.site_id) && (
+                  <span className='text-muted-foreground'>
+                    {t('Subsite')} #{detail.ticket.site_id}
+                  </span>
+                )}
               </div>
-              {detail.ticket.status !== 'closed' && (
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  disabled={busy}
-                  onClick={() => setCloseConfirm(true)}
-                >
-                  {t('Close ticket')}
-                </Button>
-              )}
-              {props.admin && detail.ticket.status === 'closed' && (
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  disabled={busy}
-                  onClick={() => statusMutation.mutate('open')}
-                >
-                  {t('Reopen ticket')}
-                </Button>
-              )}
+              <div className='flex flex-wrap items-center gap-2'>
+                {props.siteId !== undefined &&
+                  detail.ticket.status !== 'closed' && (
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      disabled={busy}
+                      onClick={() => setEscalateConfirm(true)}
+                    >
+                      {t('Transfer to platform support')}
+                    </Button>
+                  )}
+                {detail.ticket.status !== 'closed' && (
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    disabled={busy}
+                    onClick={() => setCloseConfirm(true)}
+                  >
+                    {t('Close ticket')}
+                  </Button>
+                )}
+                {props.admin && detail.ticket.status === 'closed' && (
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    disabled={busy}
+                    onClick={() => statusMutation.mutate('open')}
+                  >
+                    {t('Reopen ticket')}
+                  </Button>
+                )}
+              </div>
             </div>
             <div
               ref={messageLog}
@@ -163,6 +204,9 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
               {detail.messages.map((message) => {
                 let author = props.admin ? t('User') : t('You')
                 if (message.is_admin) author = t('Support')
+                const incoming =
+                  message.author_id !== props.userId &&
+                  (message.transferred || message.is_admin !== props.admin)
                 return (
                   <article
                     key={message.id}
@@ -184,7 +228,9 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
                       </time>
                     </div>
                     <p className='text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap'>
-                      {message.content}
+                      {message.transferred
+                        ? t('Ticket transferred to platform support')
+                        : message.content}
                     </p>
                     {message.attachments.length > 0 && (
                       <div className='flex flex-wrap gap-2'>
@@ -193,6 +239,7 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
                             key={attachment.id}
                             userId={props.userId}
                             admin={props.admin}
+                            siteId={props.siteId}
                             ticketId={props.id}
                             attachment={attachment}
                             number={index + 1}
@@ -200,14 +247,13 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
                         ))}
                       </div>
                     )}
-                    {message.is_admin !== props.admin &&
-                      message.author_id !== props.userId && (
-                        <div
-                          className='h-px'
-                          data-ticket-incoming-message-id={message.id}
-                          aria-hidden='true'
-                        />
-                      )}
+                    {incoming && (
+                      <div
+                        className='h-px'
+                        data-ticket-incoming-message-id={message.id}
+                        aria-hidden='true'
+                      />
+                    )}
                   </article>
                 )
               })}
@@ -221,10 +267,14 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
             )}
             <TicketComposer
               disabled={
-                detail.ticket.status === 'closed' || statusMutation.isPending
+                detail.ticket.status === 'closed' ||
+                statusMutation.isPending ||
+                escalate.isPending
               }
               submit={(payload) =>
-                replyToTicket(props.admin, props.id, payload)
+                props.siteId === undefined
+                  ? replyToTicket(props.admin, props.id, payload)
+                  : replyToTicket(true, props.id, payload, props.siteId)
               }
               onBusyChange={setReplyBusy}
               onSuccess={async () => {
@@ -245,6 +295,19 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
         confirmText={t('Close ticket')}
         isLoading={statusMutation.isPending}
         handleConfirm={() => statusMutation.mutate('closed')}
+      />
+      <ConfirmDialog
+        open={escalateConfirm}
+        onOpenChange={setEscalateConfirm}
+        title={t('Transfer to platform support')}
+        desc={t(
+          'Platform support will take over this ticket. The customer can continue the conversation from their account.'
+        )}
+        confirmText={t('Transfer to platform support')}
+        isLoading={escalate.isPending}
+        handleConfirm={() => {
+          if (props.siteId !== undefined) escalate.mutate(props.siteId)
+        }}
       />
     </>
   )
