@@ -21,7 +21,11 @@ import { memo, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { GroupLabels } from '@/components/group-labels'
-import { useGroupLabels } from '@/components/group-labels-context'
+import {
+  getGroupDisplayName,
+  useGroupLabels,
+  useGroupPresentation,
+} from '@/components/group-labels-context'
 import {
   type GroupRatioChange,
   RatioChangeBadge,
@@ -245,6 +249,7 @@ export const PricingSidebar = memo(function PricingSidebar(
       : props.groups.filter(
           (group) => platformOf(group) === props.platformFilter
         )
+  const presentation = useGroupPresentation()
   const groupOptions: FilterOption[] = [
     {
       value: FILTER_ALL,
@@ -253,7 +258,7 @@ export const PricingSidebar = memo(function PricingSidebar(
     ...shownGroups.map((group) => ({
       group,
       value: group,
-      label: group,
+      label: getGroupDisplayName(presentation, group),
       suffix: formatGroupRatio(props.groupRatios?.[group]),
       icon: props.groupPlatformOf ? platformIcon(platformOf(group)) : undefined,
       badge: <RatioChangeBadge change={props.groupRatioChanges?.[group]} />,

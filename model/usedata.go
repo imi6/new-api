@@ -14,6 +14,7 @@ import (
 type QuotaData struct {
 	Id                  int    `json:"id"`
 	UserID              int    `json:"user_id" gorm:"index"`
+	SiteID              int    `json:"-" gorm:"not null;default:0;index"`
 	Username            string `json:"username" gorm:"index:idx_qdt_model_user_name,priority:2;size:64;default:''"`
 	ModelName           string `json:"model_name" gorm:"index:idx_qdt_model_user_name,priority:1;size:64;default:''"`
 	CreatedAt           int64  `json:"created_at" gorm:"bigint;index:idx_qdt_created_at,priority:2"`
@@ -30,6 +31,7 @@ type QuotaData struct {
 
 type QuotaDataLogParams struct {
 	UserID              int
+	SiteID              int
 	Username            string
 	ModelName           string
 	Quota               int
@@ -72,8 +74,9 @@ var CacheQuotaData = make(map[string]*QuotaData)
 var CacheQuotaDataLock = sync.Mutex{}
 
 func logQuotaDataCache(quotaData *QuotaData) {
-	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
+	key := fmt.Sprintf("%d\x00%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
 		quotaData.UserID,
+		quotaData.SiteID,
 		quotaData.Username,
 		quotaData.ModelName,
 		quotaData.CreatedAt,
@@ -102,6 +105,7 @@ func LogQuotaData(params QuotaDataLogParams) {
 	createdAt := params.CreatedAt - (params.CreatedAt % 3600)
 	quotaData := &QuotaData{
 		UserID:              params.UserID,
+		SiteID:              params.SiteID,
 		Username:            params.Username,
 		ModelName:           params.ModelName,
 		CreatedAt:           createdAt,
@@ -139,8 +143,8 @@ func saveQuotaDataCache(ctx context.Context) {
 		db := DB.WithContext(ctx)
 		// Each entry increments count, so an unchanged row cannot be a match.
 		result := db.Table("quota_data").
-			Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-				quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
+			Where("user_id = ? AND site_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
+				quotaData.UserID, quotaData.SiteID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
 			Updates(map[string]any{
 				"count":                 gorm.Expr("count + ?", quotaData.Count),
 				"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
@@ -173,12 +177,12 @@ func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (qu
 	return quotaDatas, err
 }
 
-func GetQuotaDataByUserId(userId int, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {
+func GetQuotaDataByUserId(userId, siteID int, startTime, endTime int64) (quotaData []*QuotaData, err error) {
 	var quotaDatas []*QuotaData
 	// 从quota_data表中查询数据
-	err = DB.Table("quota_data").
+	err = DB.Model(&QuotaData{}).
 		Select("user_id, username, model_name, created_at, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used, sum(cache_read_tokens) as cache_read_tokens, sum(cache_creation_tokens) as cache_creation_tokens").
-		Where("user_id = ? and created_at >= ? and created_at <= ?", userId, startTime, endTime).
+		Where("user_id = ? AND site_id = ? and created_at >= ? and created_at <= ?", userId, siteID, startTime, endTime).
 		Group("user_id, username, model_name, created_at").
 		Find(&quotaDatas).Error
 	return quotaDatas, err

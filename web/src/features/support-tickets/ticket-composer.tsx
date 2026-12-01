@@ -22,6 +22,7 @@ import {
   AlertTriangle,
   CircleHelp,
   CreditCard,
+  Receipt,
   RotateCcw,
   Send,
   UserRound,
@@ -52,18 +53,26 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { ticketCategoryLabel } from './labels'
 import { ScreenshotPicker } from './screenshot-picker'
-import { TICKET_CATEGORIES, type TicketSubmission } from './types'
+import {
+  TICKET_CATEGORIES,
+  type TicketCategory,
+  type TicketSubmission,
+} from './types'
 
 const CATEGORY_ICONS = {
   api_error: AlertTriangle,
   topup: CreditCard,
   refund: RotateCcw,
   account: UserRound,
+  invoice: Receipt,
   other: CircleHelp,
 }
 
 interface TicketComposerProps {
   creating?: boolean
+  invoiceAvailable?: boolean
+  platformReport?: boolean
+  initialCategory?: TicketCategory
   disabled?: boolean
   submit: (payload: TicketSubmission) => Promise<unknown>
   onSuccess: () => void | Promise<void>
@@ -94,7 +103,7 @@ export function TicketComposer(props: TicketComposerProps) {
   })
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
-    defaultValues: { category: 'other', content: '' },
+    defaultValues: { category: props.initialCategory ?? 'other', content: '' },
   })
   const content = form.watch('content')
   const category = form.watch('category')
@@ -150,6 +159,10 @@ export function TicketComposer(props: TicketComposerProps) {
     },
   })
   const disabled = mutation.isPending || props.disabled === true
+  let categoryColumns = props.invoiceAvailable
+    ? 'sm:grid-cols-6'
+    : 'sm:grid-cols-5'
+  if (props.platformReport) categoryColumns = 'sm:grid-cols-2'
 
   return (
     <Form {...form}>
@@ -188,11 +201,16 @@ export function TicketComposer(props: TicketComposerProps) {
                 <FormLabel>{t('What went wrong?')}</FormLabel>
                 <FormControl>
                   <div
-                    className='grid grid-cols-2 gap-2 sm:grid-cols-5'
+                    className={cn('grid grid-cols-2 gap-2', categoryColumns)}
                     role='group'
                     aria-label={t('What went wrong?')}
                   >
-                    {TICKET_CATEGORIES.map((category) => {
+                    {TICKET_CATEGORIES.filter((category) => {
+                      if (props.platformReport) {
+                        return category === 'api_error' || category === 'other'
+                      }
+                      return category !== 'invoice' || props.invoiceAvailable
+                    }).map((category) => {
                       const Icon = CATEGORY_ICONS[category]
                       return (
                         <Button
@@ -224,6 +242,15 @@ export function TicketComposer(props: TicketComposerProps) {
               </FormItem>
             )}
           />
+        )}
+        {props.creating && category === 'invoice' && (
+          <Alert>
+            <AlertDescription>
+              {t(
+                'Include the original recharge order number. Platform support will review the invoice request.'
+              )}
+            </AlertDescription>
+          </Alert>
         )}
         {refund && (
           <Alert variant={refundBlocked ? 'destructive' : 'default'}>

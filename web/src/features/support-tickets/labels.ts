@@ -33,6 +33,8 @@ export function ticketCategoryLabel(
       return t('Refund')
     case 'account':
       return t('Account issue')
+    case 'invoice':
+      return t('Invoice application')
     default:
       return t('Other')
   }

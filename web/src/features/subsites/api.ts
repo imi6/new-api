@@ -1,0 +1,956 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import type { AxiosRequestConfig, AxiosResponse } from 'axios'
+
+import type {
+  AffiliateCashConfig,
+  AffiliateWithdrawal,
+  AffiliateWithdrawalInput,
+  AffiliateWithdrawalPreview,
+} from '@/features/affiliate-cash/types'
+import type { BulletinInput, ManagedBulletin } from '@/features/bulletins/types'
+import type { ApiKey } from '@/features/keys/types'
+import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
+
+export type SubsiteApplication = {
+  id: number
+  user_id?: number
+  name: string
+  slug: string
+  contact: string
+  status: string
+  review_note: string
+  fee?: { charged_quota: number; status: string }
+}
+
+export type SubsiteApplicationFee = {
+  enabled: boolean
+  minimum_paid_quota: number
+  fee_quota: number
+  application_enabled: boolean
+  version: number
+}
+export type SubsiteApplicationOffer = SubsiteApplicationFee & {
+  verified_paid_quota: number
+  charge_quota: number
+  can_apply: boolean
+}
+
+export type SubsiteBrand = {
+  name: string
+  tagline: string
+  contact: string
+  logo_url: string
+  footer: string
+  show_main_announcements: boolean
+}
+
+export type Subsite = SubsiteBrand & {
+  id: number
+  owner_id: number
+  slug: string
+  status: string
+  primary_domain_id?: number
+  settlement_days: number
+  commission_bps: number
+  max_markup: number
+  withdrawals_enabled: boolean
+  mixed_rebates: boolean
+  takeover_enabled: boolean
+  daily_operating_limit_units: number
+  max_redeem_quota: number
+}
+
+export type SubsiteDomain = {
+  id: number
+  host: string
+  status: string
+  txt_name?: string
+  txt_value?: string
+  verified_at: number
+  cname_ready_at: number
+  https_ready_at: number
+  platform: boolean
+  retired_host?: string
+}
+export type SubsiteDomainReadiness = {
+  txt_verified: boolean
+  cname_ready: boolean
+  https_ready: boolean
+  routing_ready: boolean
+  cname_target: string
+}
+
+export type SubsiteGroup = {
+  id?: number
+  group_name: string
+  display_name: string
+  description: string
+  enabled: boolean
+  authorized: boolean
+  base_ratio: number
+  retail_ratio: number
+  procurement_rate?: number | null
+  sort_order?: number
+}
+export type SubsiteGroupImpact = {
+  group_id: number
+  group_name: string
+  site_id: number
+  current_base_ratio: number
+  next_base_ratio: number
+  retail_ratio: number
+  will_disable: boolean
+  affected_user_count: number
+  affected_user_ids: number[] | null
+}
+
+export type SubsiteDetail = {
+  site: Subsite | null
+  domains: SubsiteDomain[]
+  groups: SubsiteGroup[]
+  platform_funding_enabled: boolean
+}
+
+type SubsiteResponse<T> = { success: boolean; data: T; message?: string }
+
+export type SubsitePage<T> = {
+  items: T[]
+  total: number
+  page: number
+  page_size: number
+}
+export type PageParams = { p: number; page_size: number }
+export type SubsiteProof = { body: string; token: string }
+export type SubsiteCommission = {
+  available_units: number
+  pending_units: number
+  frozen_units: number
+  transferred_units: number
+  debt_units: number
+}
+export type SubsiteAudit = {
+  id: number
+  actor_id: number
+  action: string
+  subject_id: number
+  created_at: number
+}
+export type SubsiteNotice = Pick<
+  SubsiteAudit,
+  'id' | 'action' | 'subject_id' | 'created_at'
+> & {
+  site_id: number
+}
+export type SubsiteRedeemCode = {
+  id: number
+  operation_id: number
+  code?: string
+  quota: number
+  expires_at: number
+  status: string
+  used_by: number
+  remark?: string
+}
+export type SubsiteSecurityMode = 'inherit' | 'off' | 'custom'
+export type SubsiteUser = {
+  id: number
+  username: string
+  display_name: string
+  status: number
+}
+export type SubsiteUserGroup = {
+  subsite_group_id: number
+  enabled: boolean
+  ratio: number
+}
+export type SubsiteOrder = {
+  id: number
+  user_id: number
+  order_no: string
+  currency: string
+  paid_minor: number
+  net_units: number
+  cleared_at: number
+  original_quota: number
+  available: number
+  held: number
+  consumed: number
+  refunded: number
+  created_at: number
+}
+export type SubsiteClosure = {
+  available_paid_quota: number
+  held_paid_quota: number
+  pending_topups: number
+  pending_refunds: number
+  unused_codes: number
+  open_withdrawals: number
+  open_usage_holds: number
+  pending_subscription_orders: number
+  pending_subscription_refunds: number
+  pending_subscription_settlements: number
+  payment_disputes: number
+}
+export type SubsiteOwnerTransfer = {
+  owner_id: number
+  can_transfer: boolean
+  status: string
+  open_holds: number
+  pending_orders: number
+  pending_refunds: number
+  open_tickets: number
+  active_codes: number
+  open_withdrawals: number
+  pending_disputes: number
+  pending_commissions: number
+  available_commission_units: number
+  debt_units: number
+}
+type SubsiteOverviewPeriod = {
+  start: number
+  end: number
+  recharge_minor: number
+  charged_quota: number
+  requests: number
+  tokens: number
+}
+export type SubsiteOverview = {
+  users: number
+  enabled_groups: number
+  open_tickets: number
+  pending_refunds: number
+  unsettled_recharges: number
+  open_payment_disputes: number
+  pending_reconciliation_quota: number
+  token_logs_enabled: boolean
+  today: SubsiteOverviewPeriod
+  last_7_days: SubsiteOverviewPeriod
+  last_30_days: SubsiteOverviewPeriod
+}
+export type SubsiteTakeover = {
+  site_id: number
+  allowed: boolean
+  accepted_at: number
+  available: number
+  held: number
+  disputed?: number
+}
+export type SubsiteRecovery = {
+  expires_at: number
+}
+export type SubsiteRefund = {
+  id: number
+  user_id: number
+  batch_id: number
+  reference: string
+  quota: number
+  paid_minor: number
+  currency: string
+  status: 'pending' | 'queued' | 'processing' | 'refunded' | 'failed'
+  evidence: string
+  created_at: number
+}
+export type SubsitePaymentDispute = {
+  id: number
+  order_no: string
+  reference: string
+  reason: string
+  status: 'open' | 'cleared' | 'loss_review' | 'applied'
+  evidence: string
+  loss_minor: number
+  settlement_evidence: string
+  net_loss_units: number
+  created_at: number
+  resolved_at: number
+}
+export type SubsiteSubscriptionSettlement = {
+  id: number
+  request_id: string
+  user_id: number
+  user_subscription_id: number
+  pre_consumed: number
+  final_quota: number
+  cycle_started_at: number
+  updated_at: number
+}
+export type SubsiteUsageCorrectionInput = {
+  reference: string
+  evidence: string
+  remaining_quota: number
+  floor_units: number
+  procurement_units: number
+}
+export type SubsiteUsageCorrection = SubsiteUsageCorrectionInput & {
+  id: number
+  user_id: number
+  returned_quota: number
+  reversed_units: number
+  rebate_loss_units: number
+  created_at: number
+}
+export type SubsiteWalletHold = {
+  id: number
+  user_id: number
+  team_id: number
+  reference: string
+  quota: number
+  created_at: number
+  status: 'held' | 'released' | 'settled'
+  reviewed_by: number
+  review_evidence: string
+  known_result: boolean
+  can_review: boolean
+  can_settle: boolean
+}
+export type SubsiteSubscriptionOffer = { plan_id: number; price_minor: number }
+export type SubsiteRewardRule = {
+  enabled: boolean
+  quota: number
+  daily_limit: number
+  total_limit: number
+}
+export type SubsiteRewardPolicy = {
+  site_id: number
+  version: number
+  telegram_notifications: boolean
+  checkin: SubsiteRewardRule
+  telegram_trial: SubsiteRewardRule
+  consume_rebate_bps: number
+  consume_rebate_daily_limit: number
+  consume_rebate_total_limit: number
+}
+export type SubsiteSubscriptionOrder = {
+  id: number
+  user_id: number
+  plan_id: number
+  trade_no: string
+  status: string
+  paid_minor: number
+  closure_refund: '' | 'review' | 'processing' | 'refunded'
+  closure_refund_minor: number
+}
+export type SubsiteSubscriptionOffers = {
+  offers: SubsiteSubscriptionOffer[]
+  plans: { id: number; title: string; price_amount: number; enabled: boolean }[]
+  sales_enabled: boolean
+}
+export type SubsiteSecurity = {
+  turnstile_mode: SubsiteSecurityMode
+  turnstile_site_key: string
+  turnstile_secret_configured: boolean
+  captcha_provider?: 'turnstile' | 'tencent' | 'aliyun'
+  captcha_prefix?: string
+  captcha_cloud_id?: string
+  captcha_cloud_key_configured?: boolean
+  oauth_inherit_available?: Record<string, boolean>
+  mail_mode: SubsiteSecurityMode
+  mail_host: string
+  mail_port: number
+  mail_address: string
+  mail_account: string
+  mail_password_configured: boolean
+  github_mode?: SubsiteSecurityMode
+  github_client_id?: string
+  github_client_secret_configured?: boolean
+  google_mode?: SubsiteSecurityMode
+  google_client_id?: string
+  google_client_secret_configured?: boolean
+  oidc_available?: boolean
+  oidc_mode?: SubsiteSecurityMode
+  oidc_client_id?: string
+  oidc_client_secret_configured?: boolean
+  linuxdo_mode?: SubsiteSecurityMode
+  linuxdo_client_id?: string
+  linuxdo_client_secret_configured?: boolean
+  wechat_mode?: SubsiteSecurityMode
+  wechat_client_id?: string
+  wechat_client_secret_configured?: boolean
+  dingtalk_mode?: SubsiteSecurityMode
+  dingtalk_client_id?: string
+  dingtalk_client_secret_configured?: boolean
+}
+
+export type ApplicationInput = Pick<
+  SubsiteApplication,
+  'name' | 'slug' | 'contact'
+>
+export type CreateSubsiteInput = Pick<Subsite, 'name' | 'slug' | 'owner_id'>
+export type ReviewInput = {
+  status: 'approved' | 'rejected' | 'closed'
+  review_note: string
+}
+export type SubsitePolicy = Pick<
+  Subsite,
+  | 'status'
+  | 'settlement_days'
+  | 'commission_bps'
+  | 'max_markup'
+  | 'withdrawals_enabled'
+  | 'mixed_rebates'
+  | 'takeover_enabled'
+  | 'daily_operating_limit_units'
+  | 'max_redeem_quota'
+>
+
+const applicationPath = '/api/user/self/subsite-application'
+const adminPath = '/api/admin/subsites'
+const ownerPath = (id: number) => `/api/subsites/${id}/owner`
+const takeoverPath = '/api/user/self/subsite-takeover'
+
+async function read<T>(
+  request: Promise<AxiosResponse<SubsiteResponse<T>>>
+): Promise<T> {
+  return requireServerSuccess((await request).data).data
+}
+
+export const subsiteKeys = {
+  applicationOffer: (userId: number | undefined) =>
+    ['subsites', 'application-offer', userId] as const,
+  applicationFee: ['subsites', 'application-fee'] as const,
+  users: (id: number, params: PageParams & { username: string }) =>
+    ['subsites', 'users', id, params] as const,
+  userGroups: (id: number, userId: number) =>
+    ['subsites', 'user-groups', id, userId] as const,
+  userKeys: (id: number, userId: number, params: PageParams) =>
+    ['subsites', 'user-keys', id, userId, params] as const,
+  orders: (id: number, params: PageParams) =>
+    ['subsites', 'orders', id, params] as const,
+  announcements: (id: number, params: PageParams) =>
+    ['subsites', 'announcements', id, params] as const,
+  security: (id: number) => ['subsites', 'security', id] as const,
+  withdrawalConfig: (id: number) =>
+    ['subsites', 'withdrawal-config', id] as const,
+  withdrawals: (id: number, admin: boolean, params: PageParams) =>
+    ['subsites', 'withdrawals', id, admin, params] as const,
+  all: ['subsites'] as const,
+  application: (userId: number | undefined) =>
+    ['subsites', 'application', userId] as const,
+  owner: (userId: number | undefined) => ['subsites', 'owner', userId] as const,
+  notices: (userId: number, params: PageParams) =>
+    ['subsites', 'notices', userId, params] as const,
+  overview: (id: number) => ['subsites', 'overview', id] as const,
+  adminSites: (params: PageParams) =>
+    ['subsites', 'admin', 'sites', params] as const,
+  adminApplications: (params: PageParams) =>
+    ['subsites', 'admin', 'applications', params] as const,
+  adminSite: (id: number) => ['subsites', 'admin', 'detail', id] as const,
+  closure: (id: number) => ['subsites', 'admin', id, 'closure'] as const,
+  ownerTransfer: (id: number) =>
+    ['subsites', 'admin', id, 'owner-transfer'] as const,
+  takeover: (userId: number) => ['subsites', 'takeover', userId] as const,
+  adminRecharges: (id: number, params: PageParams) =>
+    ['subsites', 'admin', id, 'recharges', params] as const,
+  adminRefunds: (id: number, params: PageParams) =>
+    ['subsites', 'admin', id, 'refunds', params] as const,
+  adminPaymentDisputes: (id: number, params: PageParams) =>
+    ['subsites', 'admin', id, 'payment-disputes', params] as const,
+  adminUsageCorrections: (id: number, params: PageParams) =>
+    ['subsites', 'admin', id, 'usage-corrections', params] as const,
+  adminWalletHolds: (id: number, params: PageParams) =>
+    ['subsites', 'admin', id, 'wallet-holds', params] as const,
+  adminSubscriptionOffers: (id: number) =>
+    ['subsites', 'admin', id, 'subscription-offers'] as const,
+  adminRewards: (id: number) => ['subsites', 'admin', id, 'rewards'] as const,
+  adminSubscriptionOrders: (id: number, params: PageParams) =>
+    ['subsites', 'admin', id, 'subscription-orders', params] as const,
+  adminSubscriptionSettlements: (id: number, params: PageParams) =>
+    ['subsites', 'admin', id, 'subscription-settlements', params] as const,
+  commission: (id: number) => ['subsites', 'commission', id] as const,
+  audit: (id: number, admin: boolean, params: PageParams) =>
+    ['subsites', 'audit', id, admin, params] as const,
+  redeemCodes: (id: number, params: PageParams) =>
+    ['subsites', 'redeem-codes', id, params] as const,
+}
+
+function proofConfig(proof: SubsiteProof): AxiosRequestConfig {
+  return {
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Security-Proof': proof.token,
+    },
+  }
+}
+
+export const subsites = {
+  notices: (params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsiteNotice>>(
+      api.get('/api/user/self/subsite-notices', { params, signal })
+    ),
+  applicationOffer: (signal: AbortSignal) =>
+    read<SubsiteApplicationOffer>(
+      api.get(`${applicationPath}/fee`, { signal })
+    ),
+  applicationFee: (signal: AbortSignal) =>
+    read<SubsiteApplicationFee>(
+      api.get(`${adminPath}/application-fee`, { signal })
+    ),
+  saveApplicationFee: (proof: SubsiteProof) =>
+    read(
+      api.put(`${adminPath}/application-fee`, proof.body, proofConfig(proof))
+    ),
+  withdrawApplication: (id: number) =>
+    read(api.post(`${applicationPath}/${id}/withdraw`)),
+  users: (
+    id: number,
+    params: PageParams & { username: string },
+    signal: AbortSignal
+  ) =>
+    read<SubsitePage<SubsiteUser>>(
+      api.get(`${ownerPath(id)}/users`, { signal, params })
+    ),
+  userGroups: async (id: number, userId: number, signal: AbortSignal) => {
+    const url = `${ownerPath(id)}/users/${userId}/groups`
+    const first = await read<SubsitePage<SubsiteUserGroup>>(
+      api.get(url, { signal, params: { p: 1, page_size: 100 } })
+    )
+    const remaining = Math.max(0, Math.ceil(first.total / first.page_size) - 1)
+    const pages = await Promise.all(
+      Array.from({ length: remaining }, (_, index) =>
+        read<SubsitePage<SubsiteUserGroup>>(
+          api.get(url, {
+            signal,
+            params: { p: index + 2, page_size: first.page_size },
+          })
+        )
+      )
+    )
+    return [first, ...pages].flatMap((page) => page.items)
+  },
+  saveUserStatus: (id: number, proof: SubsiteProof) =>
+    read(
+      api.put(`${ownerPath(id)}/users/status`, proof.body, proofConfig(proof))
+    ),
+  sendUserResetEmail: (id: number, userId: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${ownerPath(id)}/users/${userId}/reset-email`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  userKeys: (
+    id: number,
+    userId: number,
+    params: PageParams,
+    signal: AbortSignal
+  ) =>
+    read<SubsitePage<ApiKey>>(
+      api.get(`${ownerPath(id)}/users/${userId}/tokens`, { params, signal })
+    ),
+  saveUserGroup: (id: number, proof: SubsiteProof) =>
+    read(
+      api.put(`${ownerPath(id)}/users/group`, proof.body, proofConfig(proof))
+    ),
+  disableUserKey: (
+    id: number,
+    userId: number,
+    tokenId: number,
+    proof: SubsiteProof
+  ) =>
+    read(
+      api.post(
+        `${ownerPath(id)}/users/${userId}/tokens/${tokenId}/disable`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  orders: (id: number, params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsiteOrder>>(
+      api.get(`${ownerPath(id)}/orders`, { signal, params })
+    ),
+  announcements: (id: number, params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<ManagedBulletin>>(
+      api.get(`${ownerPath(id)}/announcements`, { signal, params })
+    ),
+  saveAnnouncement: (id: number, body: BulletinInput, itemId?: number) => {
+    const url = `${ownerPath(id)}/announcements`
+    return itemId
+      ? read(api.put(`${url}/${itemId}`, body))
+      : read(api.post(url, body))
+  },
+  removeAnnouncement: (id: number, itemId: number) =>
+    read(api.delete(`${ownerPath(id)}/announcements/${itemId}`)),
+  withdrawalConfig: (id: number, signal: AbortSignal) =>
+    read<AffiliateCashConfig>(
+      api.get(`${ownerPath(id)}/withdrawals/config`, { signal })
+    ),
+  withdrawals: (
+    id: number,
+    admin: boolean,
+    params: PageParams,
+    signal: AbortSignal
+  ) =>
+    read<SubsitePage<AffiliateWithdrawal>>(
+      api.get(`${admin ? `${adminPath}/${id}` : ownerPath(id)}/withdrawals`, {
+        signal,
+        params,
+      })
+    ),
+  previewWithdrawal: (id: number, input: AffiliateWithdrawalInput) =>
+    read<AffiliateWithdrawalPreview>(
+      api.post(`${ownerPath(id)}/withdrawals/preview`, input)
+    ),
+  createWithdrawal: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(`${ownerPath(id)}/withdrawals`, proof.body, proofConfig(proof))
+    ),
+  actOnWithdrawal: (
+    id: number,
+    orderId: number,
+    admin: boolean,
+    proof: SubsiteProof
+  ) =>
+    read(
+      api.post(
+        `${admin ? `${adminPath}/${id}` : ownerPath(id)}/withdrawals/${orderId}`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  ownerSecurity: (id: number, signal: AbortSignal) =>
+    read<SubsiteSecurity>(api.get(`${ownerPath(id)}/security`, { signal })),
+  saveSecurity: (id: number, proof: SubsiteProof) =>
+    read(api.put(`${ownerPath(id)}/security`, proof.body, proofConfig(proof))),
+  testMail: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${ownerPath(id)}/security/test-mail`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  resetSecurity: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/security/reset`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  sendRecoveryEmail: (id: number, userId: number, proof: SubsiteProof) =>
+    read<SubsiteRecovery>(
+      api.post(
+        `${adminPath}/${id}/users/${userId}/recovery`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  application: (signal: AbortSignal) =>
+    read<SubsiteApplication | null>(api.get(applicationPath, { signal })),
+  apply: (
+    body: ApplicationInput & {
+      accept_fee: boolean
+      fee_quota: number
+      request_id: string
+    }
+  ) => read<SubsiteApplication>(api.post(applicationPath, body)),
+  ownSite: (signal: AbortSignal) =>
+    read<SubsiteDetail>(api.get('/api/subsites/owner', { signal })),
+  ownerOverview: (id: number, signal: AbortSignal) =>
+    read<SubsiteOverview>(api.get(`${ownerPath(id)}/overview`, { signal })),
+  saveBrand: (id: number, body: SubsiteBrand) =>
+    read(api.put(ownerPath(id), body)),
+  addDomain: (id: number, host: string) =>
+    read(api.post(`${ownerPath(id)}/domains`, { host })),
+  verifyDomain: (id: number, domainId: number) =>
+    read<SubsiteDomainReadiness>(
+      api.post(`${ownerPath(id)}/domains/${domainId}/verify-dns`)
+    ),
+  removeDomain: (
+    id: number,
+    domainId: number,
+    admin: boolean,
+    proof: SubsiteProof
+  ) =>
+    read(
+      api.delete(
+        `${admin ? `${adminPath}/${id}` : ownerPath(id)}/domains/${domainId}`,
+        {
+          ...proofConfig(proof),
+          data: proof.body,
+        }
+      )
+    ),
+  setPrimaryDomain: (
+    id: number,
+    domainId: number,
+    admin: boolean,
+    proof: SubsiteProof
+  ) =>
+    read(
+      api.put(
+        `${admin ? `${adminPath}/${id}` : ownerPath(id)}/domains/${domainId}/primary`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  saveGroups: (
+    id: number,
+    groups: Omit<SubsiteGroup, 'base_ratio' | 'authorized'>[]
+  ) => read(api.put(`${ownerPath(id)}/groups`, { groups })),
+  adminList: (params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<Subsite>>(api.get(adminPath, { signal, params })),
+  adminDetail: (id: number, signal: AbortSignal) =>
+    read<SubsiteDetail>(api.get(`${adminPath}/${id}`, { signal })),
+  closure: (id: number, signal: AbortSignal) =>
+    read<SubsiteClosure>(api.get(`${adminPath}/${id}/closure`, { signal })),
+  reconcileClosure: (id: number, proof: SubsiteProof) =>
+    read<SubsiteClosure>(
+      api.post(
+        `${adminPath}/${id}/closure/reconcile`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  takeover: (signal: AbortSignal) =>
+    read<SubsiteTakeover>(api.get(takeoverPath, { signal })),
+  acceptTakeover: (proof: SubsiteProof) =>
+    read<SubsiteTakeover>(
+      api.post(takeoverPath, proof.body, proofConfig(proof))
+    ),
+  adminRecharges: (id: number, params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsiteOrder>>(
+      api.get(`${adminPath}/${id}/recharges`, { signal, params })
+    ),
+  adminRefunds: (id: number, params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsiteRefund>>(
+      api.get(`${adminPath}/${id}/refunds`, { signal, params })
+    ),
+  adminPaymentDisputes: (id: number, params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsitePaymentDispute>>(
+      api.get(`${adminPath}/${id}/payment-disputes`, { signal, params })
+    ),
+  adminUsageCorrections: (
+    id: number,
+    params: PageParams,
+    signal: AbortSignal
+  ) =>
+    read<SubsitePage<SubsiteUsageCorrection>>(
+      api.get(`${adminPath}/${id}/usage-corrections`, { params, signal })
+    ),
+  recordUsageCorrection: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/usage-corrections`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  adminWalletHolds: (id: number, params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsiteWalletHold>>(
+      api.get(`${adminPath}/${id}/wallet-holds`, { params, signal })
+    ),
+  resolveWalletHold: (id: number, holdId: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/wallet-holds/${holdId}/resolve`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  savePaymentDispute: (
+    id: number,
+    proof: SubsiteProof,
+    disputeId?: number,
+    apply = false
+  ) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/payment-disputes${disputeId === undefined ? '' : `/${disputeId}${apply ? '/apply' : ''}`}`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  adminSubscriptionOffers: (id: number, signal: AbortSignal) =>
+    read<SubsiteSubscriptionOffers>(
+      api.get(`${adminPath}/${id}/subscription-offers`, { signal })
+    ),
+  adminRewards: (id: number, signal: AbortSignal) =>
+    read<SubsiteRewardPolicy>(
+      api.get(`${adminPath}/${id}/rewards`, { signal })
+    ),
+  saveRewards: (id: number, proof: SubsiteProof) =>
+    read(api.put(`${adminPath}/${id}/rewards`, proof.body, proofConfig(proof))),
+  saveSubscriptionOffers: (id: number, proof: SubsiteProof) =>
+    read(
+      api.put(
+        `${adminPath}/${id}/subscription-offers`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  adminSubscriptionOrders: (
+    id: number,
+    params: PageParams,
+    signal: AbortSignal
+  ) =>
+    read<SubsitePage<SubsiteSubscriptionOrder>>(
+      api.get(`${adminPath}/${id}/subscription-orders`, { signal, params })
+    ),
+  adminSubscriptionSettlements: (
+    id: number,
+    params: PageParams,
+    signal: AbortSignal
+  ) =>
+    read<SubsitePage<SubsiteSubscriptionSettlement>>(
+      api.get(`${adminPath}/${id}/subscription-settlements`, { signal, params })
+    ),
+  settleSubscriptionShortfall: (
+    id: number,
+    recordId: number,
+    proof: SubsiteProof
+  ) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/subscription-settlements/${recordId}`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  refundSubscription: (
+    id: number,
+    orderId: number,
+    start: boolean,
+    proof: SubsiteProof
+  ) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/subscription-orders/${orderId}/refund${start ? '/start' : ''}`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  clearRecharge: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/recharges/clear`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  reserveRefund: (id: number, proof: SubsiteProof) =>
+    read<SubsiteRefund>(
+      api.post(`${adminPath}/${id}/refunds`, proof.body, proofConfig(proof))
+    ),
+  startRefund: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/refunds/start`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  resolveRefund: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/refunds/resolve`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  adminCreate: (proof: SubsiteProof) =>
+    read(api.post(adminPath, proof.body, proofConfig(proof))),
+  adminPolicy: (id: number, proof: SubsiteProof) =>
+    read(api.patch(`${adminPath}/${id}`, proof.body, proofConfig(proof))),
+  ownerTransferPreview: (id: number, signal: AbortSignal) =>
+    read<SubsiteOwnerTransfer>(
+      api.get(`${adminPath}/${id}/owner-transfer`, { signal })
+    ),
+  transferOwner: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${adminPath}/${id}/owner-transfer`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  adminGroups: (id: number, proof: SubsiteProof) =>
+    read(api.put(`${adminPath}/${id}/groups`, proof.body, proofConfig(proof))),
+  adminGroupImpact: (
+    id: number,
+    body: { groups?: SubsiteGroup[]; max_markup?: number }
+  ) =>
+    read<SubsiteGroupImpact[]>(
+      api.post(`${adminPath}/${id}/groups/preview`, body)
+    ),
+  adminDomain: (id: number, domainId: number, proof: SubsiteProof) =>
+    read(
+      api.put(
+        `${adminPath}/${id}/domains/${domainId}`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  adminApplications: (params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsiteApplication>>(
+      api.get(`${adminPath}/applications`, { signal, params })
+    ),
+  reviewApplication: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${adminPath}/applications/${id}`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  ownerCommission: (id: number, signal: AbortSignal) =>
+    read<SubsiteCommission>(api.get(`${ownerPath(id)}/commission`, { signal })),
+  transferCommission: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${ownerPath(id)}/commission/transfer`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+  audit: (
+    id: number,
+    admin: boolean,
+    params: PageParams,
+    signal: AbortSignal
+  ) =>
+    read<SubsitePage<SubsiteAudit>>(
+      api.get(`${admin ? `${adminPath}/${id}` : ownerPath(id)}/audit`, {
+        params,
+        signal,
+      })
+    ),
+  operatingTransfer: (id: number, proof: SubsiteProof) =>
+    read(
+      api.post(`${ownerPath(id)}/transfers`, proof.body, proofConfig(proof))
+    ),
+  redeemCodes: (id: number, params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsiteRedeemCode>>(
+      api.get(`${ownerPath(id)}/redeem-codes`, { params, signal })
+    ),
+  createRedeemCodes: (id: number, proof: SubsiteProof) =>
+    read<SubsiteRedeemCode[]>(
+      api.post(`${ownerPath(id)}/redeem-codes`, proof.body, proofConfig(proof))
+    ),
+  revokeRedeemCode: (id: number, codeId: number, proof: SubsiteProof) =>
+    read(
+      api.post(
+        `${ownerPath(id)}/redeem-codes/${codeId}/revoke`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
+}

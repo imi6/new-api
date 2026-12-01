@@ -31,7 +31,7 @@ func VerifyLogin(c *gin.Context) {
 		writeSecurityOperationError(c, service.ErrProofMethod)
 		return
 	}
-	bundle, migration, err := service.VerifyLoginCode(request.FlowToken, request.Code, c.ClientIP(), c.Request.UserAgent())
+	bundle, migration, err := service.VerifyLoginCode(request.FlowToken, request.Code, c.ClientIP(), c.Request.UserAgent(), c.Request.Context())
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -48,7 +48,7 @@ func LoginPasskeyBegin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	verification, err := service.RequireLoginVerification(request.FlowToken, service.VerificationMethodPasskey)
+	verification, err := service.RequireLoginVerification(request.FlowToken, service.VerificationMethodPasskey, c.Request.Context())
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -94,7 +94,7 @@ func LoginPasskeyFinish(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	verification, err := service.RequireLoginVerification(request.FlowToken, service.VerificationMethodPasskey)
+	verification, err := service.RequireLoginVerification(request.FlowToken, service.VerificationMethodPasskey, c.Request.Context())
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return

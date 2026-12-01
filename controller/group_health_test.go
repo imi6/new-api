@@ -30,7 +30,7 @@ func TestUserGroupHealthPermissionsAndCachedSummary(t *testing.T) {
 	previousCacheHitRate := operation_setting.GetChannelStatusSetting().CacheHitRateEnabled
 	groupHealthCacheMu.Lock()
 	previousCache := userGroupHealthCache
-	userGroupHealthCache = map[string]userGroupHealthCacheEntry{}
+	userGroupHealthCache = map[groupHealthCacheKey]userGroupHealthCacheEntry{}
 	groupHealthCacheMu.Unlock()
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = previousDB, previousLogDB

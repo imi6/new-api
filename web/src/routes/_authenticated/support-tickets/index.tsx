@@ -21,5 +21,20 @@ import { createFileRoute } from '@tanstack/react-router'
 import { SupportTickets } from '@/features/support-tickets'
 
 export const Route = createFileRoute('/_authenticated/support-tickets/')({
-  component: SupportTickets,
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { category?: 'invoice' } =>
+    search.category === 'invoice' ? { category: 'invoice' } : {},
+  component: SupportTicketsPage,
 })
+
+function SupportTicketsPage() {
+  const { category } = Route.useSearch()
+  const navigate = Route.useNavigate()
+  return (
+    <SupportTickets
+      invoiceRequested={category === 'invoice'}
+      onInvoiceRequestClose={() => void navigate({ search: {}, replace: true })}
+    />
+  )
+}

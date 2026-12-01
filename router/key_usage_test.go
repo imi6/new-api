@@ -59,7 +59,7 @@ func setupKeyUsageTestDB(t *testing.T, dialect common.DatabaseType) {
 	require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database version: %s", version)
 	logDB := db
-	tables := []any{&model.User{}, &model.Token{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Option{}}
+	tables := []any{&model.User{}, &model.Token{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Option{}, &model.SubsiteTeam{}, &model.SubsiteTeamMember{}}
 	if dialect == common.DatabaseTypeSQLite {
 		logDB, err = gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "key-usage-logs.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 		require.NoError(t, err)
@@ -253,6 +253,33 @@ func TestKeyUsageRoutes(t *testing.T) {
 						assert.Equal(t, tc.status, response.Code, response.Body.String())
 						assert.NotContains(t, response.Body.String(), key)
 					})
+				}
+			})
+
+			t.Run("团队密钥的公开查询要求当前成员资格", func(t *testing.T) {
+				site := &model.Subsite{ID: 57, Status: model.SubsiteActive}
+				member := model.User{HomeSiteID: site.ID, Username: "key-usage-team", AffCode: "keyuteam", Status: common.UserStatusEnabled}
+				require.NoError(t, db.Create(&member).Error)
+				team := model.SubsiteTeam{SiteID: site.ID, OwnerID: user.Id, Name: "Usage team", Status: model.SubsiteActive}
+				require.NoError(t, db.Create(&team).Error)
+				membership := model.SubsiteTeamMember{TeamID: team.ID, UserID: member.Id, Status: model.SubsiteActive}
+				require.NoError(t, db.Create(&membership).Error)
+				token := model.Token{UserId: member.Id, SiteID: site.ID, TeamID: team.ID, Key: "TeamKeyUsageExampleOnly", Status: common.TokenStatusEnabled}
+				require.NoError(t, db.Create(&token).Error)
+				authorization := "Bearer sk-" + token.Key
+
+				subsiteEngine := gin.New()
+				require.NoError(t, subsiteEngine.SetTrustedProxies(nil))
+				subsiteEngine.Use(func(c *gin.Context) {
+					ctx := model.WithSubsiteRequest(c.Request.Context(), model.SubsiteRequest{Site: site, CommerceEnabled: true})
+					c.Request = c.Request.WithContext(ctx)
+				})
+				SetApiRouter(subsiteEngine)
+				requireKeyUsageResponse(t, keyUsageTestRequest(subsiteEngine, publicPath, authorization, "", ""))
+				assert.Equal(t, http.StatusUnauthorized, keyUsageTestRequest(engine, publicPath, authorization, "", "").Code)
+				require.NoError(t, db.Delete(&membership).Error)
+				for _, path := range []string{publicPath, publicPath + "export"} {
+					assert.Equal(t, http.StatusUnauthorized, keyUsageTestRequest(subsiteEngine, path, authorization, "", "").Code)
 				}
 			})
 

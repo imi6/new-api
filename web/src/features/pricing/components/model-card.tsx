@@ -22,7 +22,11 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { GroupLabels } from '@/components/group-labels'
-import { useGroupLabels } from '@/components/group-labels-context'
+import {
+  getGroupDisplayName,
+  useGroupLabels,
+  useGroupPresentation,
+} from '@/components/group-labels-context'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -71,6 +75,10 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const tags = parseTags(props.model.tags)
   const groups = props.model.enable_groups || []
   const groupLabels = useGroupLabels(groups[0])
+  const groupPresentation = useGroupPresentation()
+  const groupNames = groups.map((group) =>
+    getGroupDisplayName(groupPresentation, group)
+  )
   const endpoints = props.model.supported_endpoint_types || []
   const modelIconKey = props.model.icon || props.model.vendor_icon
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
@@ -365,13 +373,13 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                 <dd className='flex min-w-0 flex-1 flex-nowrap items-center gap-1'>
                   <GroupLabels labels={groupLabels} />
                   <span className='flex max-w-full min-w-0 items-baseline gap-1'>
-                    <span className='truncate' title={groups.join(', ')}>
-                      {groups[0]}
+                    <span className='truncate' title={groupNames.join(', ')}>
+                      {groupNames[0]}
                     </span>
                     {groups.length > 1 && (
                       <span
                         className='text-muted-foreground shrink-0'
-                        title={groups.slice(1).join(', ')}
+                        title={groupNames.slice(1).join(', ')}
                       >
                         +{groups.length - 1}
                       </span>

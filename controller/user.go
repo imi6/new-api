@@ -157,7 +157,11 @@ func recordLoginAudit(user *model.User, c *gin.Context) {
 // pending legacy GitHub binding rewrite travels inside the challenge and is
 // written only when the verification completes.
 func setupLogin(user *model.User, migration *service.LegacyGitHubMigration, c *gin.Context) {
-	challenge, err := service.StartLoginVerification(user, loginMethodFromContext(c), migration)
+	if user == nil || !middleware.SubsiteCanLogin(c, user) {
+		common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+		return
+	}
+	challenge, err := service.StartLoginVerification(user, loginMethodFromContext(c), migration, c.Request.Context())
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -180,23 +184,13 @@ func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin
 		common.ApiError(c, err)
 		return
 	}
-	var bundle *service.AuthBundle
-	if expectedAuthVersion > 0 {
-		bundle, err = service.CreateLoginSessionAtAuthVersion(
-			user.Id,
-			expectedAuthVersion,
-			loginMethodFromContext(c),
-			c.ClientIP(),
-			c.Request.UserAgent(),
-		)
-	} else {
-		bundle, err = service.CreateLoginSession(
-			user.Id,
-			loginMethodFromContext(c),
-			c.ClientIP(),
-			c.Request.UserAgent(),
-		)
+	if !middleware.SubsiteCanLogin(c, currentUser) {
+		common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+		return
 	}
+	bundle, err := service.CreateRequestLoginSession(
+		c.Request.Context(), user.Id, expectedAuthVersion, loginMethodFromContext(c), c.ClientIP(), c.Request.UserAgent(),
+	)
 	if err != nil {
 		writeAuthSessionError(c, err)
 		return
@@ -225,20 +219,21 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 
 // Read the registration and email requirements together so a settings change
 // cannot make a single request skip verification and still bind an email.
-func passwordRegistrationPolicy() (requireEmail bool, err error) {
+func passwordRegistrationPolicy(site *model.Subsite) (requireEmail bool, err error) {
 	common.OptionMapRWMutex.RLock()
-	defer common.OptionMapRWMutex.RUnlock()
-	if !common.RegisterEnabled {
+	registerEnabled, passwordEnabled, requireEmail := common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled
+	common.OptionMapRWMutex.RUnlock()
+	if !registerEnabled || (site != nil && (site.Status != model.SubsiteActive || !requireEmail || !service.SubsiteAuthMailAvailable(site))) {
 		return false, common.NewMessage("New user registration has been disabled by administrator")
 	}
-	if !common.PasswordRegisterEnabled {
+	if !passwordEnabled {
 		return false, common.NewMessage("Password registration has been disabled by administrator, please use third-party account verification")
 	}
-	return common.EmailVerificationEnabled, nil
+	return requireEmail, nil
 }
 
 func Register(c *gin.Context) {
-	requireEmail, err := passwordRegistrationPolicy()
+	requireEmail, err := passwordRegistrationPolicy(middleware.CurrentSubsite(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -250,6 +245,7 @@ func Register(c *gin.Context) {
 	}
 	user.Username = strings.TrimSpace(user.Username)
 	user.Email = model.NormalizeEmail(user.Email)
+	siteID := middleware.CurrentSubsiteID(c)
 	if user.Username == "" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -264,7 +260,8 @@ func Register(c *gin.Context) {
 			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
 			return
 		}
-		if !common.VerifyCodeWithKey(user.Email, user.VerificationCode, common.EmailVerificationPurpose) {
+		mailKey := model.SubsiteVerificationKey(c.Request.Context(), user.Email)
+		if !common.VerifyCodeWithKey(mailKey, user.VerificationCode, common.EmailVerificationPurpose) {
 			common.ApiErrorT(c, "Verification code is incorrect or has expired")
 			return
 		}
@@ -289,14 +286,15 @@ func Register(c *gin.Context) {
 		return
 	}
 	// Allow correcting a taken username, then claim the code atomically before insertion.
-	if requireEmail && !common.ConsumeCodeWithKey(verifiedEmail, user.VerificationCode, common.EmailVerificationPurpose) {
+	if requireEmail && !common.ConsumeCodeWithKey(model.SubsiteVerificationKey(c.Request.Context(), verifiedEmail), user.VerificationCode, common.EmailVerificationPurpose) {
 		common.ApiErrorT(c, "Verification code is incorrect or has expired")
 		return
 	}
 	affCode := user.AffCode // this code is the inviter's code, not the user's own code
-	inviterId, _ := model.GetUserIdByAffCode(affCode)
+	inviterId, _ := model.GetUserIdByAffCodeForSite(affCode, siteID)
 	cleanUser := model.User{
 		Username:    user.Username,
+		HomeSiteID:  siteID,
 		Password:    user.Password,
 		Email:       verifiedEmail,
 		DisplayName: user.Username,
@@ -319,7 +317,7 @@ func Register(c *gin.Context) {
 		return
 	}
 	// 生成默认令牌
-	if constant.GenerateDefaultToken {
+	if constant.GenerateDefaultToken && siteID == 0 {
 		key, err := common.GenerateKey()
 		if err != nil {
 			common.ApiErrorT(c, "Failed to generate default token")
@@ -511,6 +509,23 @@ func GetSelf(c *gin.Context) {
 		return
 	}
 	responseData := buildSelfUserData(user)
+	if user.HomeSiteID != 0 {
+		accepted, err := model.HasAcceptedSubsiteTakeover(c.Request.Context(), user.HomeSiteID, user.Id)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if !accepted || middleware.CurrentSubsiteID(c) != 0 {
+			wallet, err := model.GetSubsiteWallet(user.HomeSiteID, user.Id)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			responseData["quota"] = wallet.Spendable()
+			responseData["held_quota"] = wallet.Held
+			responseData["disputed_quota"] = wallet.Disputed
+		}
+	}
 	// The authenticated role is loaded from GetUserCache. It should equal the
 	// row role, but use it for capabilities so GetSelf and login/refresh remain
 	// consistent with the authorization decision made for this request.
@@ -535,6 +550,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
 	return map[string]any{
 		"id":                user.Id,
+		"home_site_id":      user.HomeSiteID,
 		"username":          user.Username,
 		"display_name":      user.DisplayName,
 		"has_password":      user.HasPassword,
@@ -663,7 +679,11 @@ func GetUserModels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	groups := service.GetUserUsableGroups(user.Group)
+	groups, _, err := service.GetRequestUsableGroups(c, user.Group)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	group := c.Query("group")
 	var groupsToQuery []string
 	switch {
@@ -673,7 +693,7 @@ func GetUserModels(c *gin.Context) {
 		}
 	case group == "auto":
 		if _, ok := groups[group]; ok {
-			groupsToQuery = service.GetUserAutoGroup(user.Group)
+			groupsToQuery = service.GetRequestAutoGroups(c, user.Group)
 		}
 	default:
 		if _, ok := groups[group]; ok {
@@ -1350,11 +1370,16 @@ func TopUp(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	quota, err := model.Redeem(req.Key, id)
+	var quota int
+	if siteID := middleware.CurrentSubsiteID(c); siteID != 0 {
+		quota, err = model.RedeemSubsiteCode(siteID, id, strings.TrimSpace(req.Key))
+	} else {
+		quota, err = model.Redeem(req.Key, id)
+	}
 	if err != nil {
 		// 不向用户暴露兑换失败的细分原因，避免攻击者根据错误类型判断兑换码状态。
 		common.ApiErrorT(c, "Redemption failed, please try again later")
-		logger.LogError(c, common.LogText("failed to redeem key %s for user %d: %s", req.Key, id, err.Error()))
+		logger.LogError(c, common.LogText("failed to redeem code for user %d: %s", id, err.Error()))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

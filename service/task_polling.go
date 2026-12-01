@@ -127,6 +127,7 @@ func sweepTimedOutTasks(ctx context.Context) {
 			task.FailReason = reason
 		}
 
+		prepareSubsiteTaskSettlement(ctx, nil, task, nil)
 		won, err := task.UpdateWithStatus(oldStatus)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("sweepTimedOutTasks CAS update error for task %s: %v", task.TaskID, err))
@@ -137,6 +138,10 @@ func sweepTimedOutTasks(ctx context.Context) {
 			continue
 		}
 		timedOutCount++
+		if task.SiteID != 0 {
+			finalizeTerminalTask(ctx, nil, task, nil)
+			continue
+		}
 		if !isLegacy && task.Quota != 0 {
 			RefundTaskQuota(ctx, task, reason)
 		}
@@ -195,14 +200,26 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 		summary.PlatformsScanned++
 		taskChannelM := make(map[int][]string)
 		taskM := make(map[string]*model.Task)
+		var duplicatePasses []*model.Task
 		nullTaskIds := make([]int64, 0)
 		var nullTasks []*model.Task
 		for _, task := range tasks {
 			upstreamID := task.GetUpstreamTaskID()
 			if upstreamID == "" {
+				if task.SiteID != 0 {
+					summary.NullTasksFailed++
+					if err := failTaskFromPoll(ctx, nil, task, task.Status, "Missing upstream task ID"); err != nil {
+						logger.LogError(ctx, err.Error())
+					}
+					continue
+				}
 				// 统计失败的未完成任务
 				nullTaskIds = append(nullTaskIds, task.ID)
 				nullTasks = append(nullTasks, task)
+				continue
+			}
+			if taskM[upstreamID] != nil {
+				duplicatePasses = append(duplicatePasses, task)
 				continue
 			}
 			taskM[upstreamID] = task
@@ -226,6 +243,14 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 		}
 
 		DispatchPlatformUpdate(ctx, platform, taskChannelM, taskM)
+		// 不同上游账号可以返回相同的任务编号，不能覆盖另一条任务。
+		for _, task := range duplicatePasses {
+			if ctx.Err() != nil {
+				break
+			}
+			id := task.GetUpstreamTaskID()
+			DispatchPlatformUpdate(ctx, platform, map[int][]string{task.ChannelId: {id}}, map[string]*model.Task{id: task})
+		}
 	}
 	if report != nil && ctx.Err() == nil {
 		report(totalPlatforms, totalPlatforms)
@@ -283,6 +308,12 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		var failedIDs []int64
 		for _, upstreamID := range taskIds {
 			if t, ok := taskM[upstreamID]; ok {
+				if t.SiteID != 0 {
+					if err := failTaskFromPoll(ctx, nil, t, t.Status, "Failed to get the channel information. Please contact the administrator"); err != nil {
+						logger.LogError(ctx, err.Error())
+					}
+					continue
+				}
 				failedIDs = append(failedIDs, t.ID)
 			}
 		}
@@ -441,6 +472,9 @@ func pollTaskBatch(ctx context.Context, adaptor BatchTaskPollingAdaptor, channel
 
 		isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 		terminalTransition := isDone && snap.Status != task.Status
+		if terminalTransition {
+			prepareSubsiteTaskSettlement(ctx, adaptor, task, &responseItem.TaskInfo)
+		}
 		won, updateErr := task.UpdateWithStatus(snap.Status)
 		if updateErr != nil {
 			common.SysLog(common.LogText("UpdateSunoTask task error: %s", updateErr.Error()))
@@ -502,6 +536,12 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		var failedIDs []int64
 		for _, upstreamID := range taskIds {
 			if t, ok := taskM[upstreamID]; ok {
+				if t.SiteID != 0 {
+					if err := failTaskFromPoll(ctx, nil, t, t.Status, "Failed to get the channel information. Please contact the administrator"); err != nil {
+						logger.LogError(ctx, err.Error())
+					}
+					continue
+				}
 				failedIDs = append(failedIDs, t.ID)
 			}
 		}
@@ -653,13 +693,13 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 		if strings.HasPrefix(taskResult.Url, "data:") {
 			// data: URI (e.g. Vertex base64 encoded video) — keep in Data, not in ResultURL
-			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
+			task.PrivateData.ResultURL = taskcommon.BuildTaskProxyURL(task)
 		} else if taskResult.Url != "" {
 			// Direct upstream URL (e.g. Kling, Ali, Doubao, etc.)
 			task.PrivateData.ResultURL = taskResult.Url
 		} else {
 			// No URL from adaptor — construct proxy URL using public task ID
-			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
+			task.PrivateData.ResultURL = taskcommon.BuildTaskProxyURL(task)
 		}
 		shouldFinalizeBilling = true
 	case model.TaskStatusFailure:
@@ -680,6 +720,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 
 	isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 	if isDone && snap.Status != task.Status {
+		prepareSubsiteTaskSettlement(ctx, adaptor, task, taskResult)
 		won, err := task.UpdateWithStatus(snap.Status)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("UpdateWithStatus failed for task %s: %s", task.TaskID, err.Error()))
@@ -707,6 +748,12 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 // finalizeTerminalTask 终态统一收尾（状态 CAS 赢家调用，恰好一次）：采样 + 结算 + 失败兜底退款。
 func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
 	perfmetrics.RecordTaskResult(task, taskResult)
+	if task.SiteID != 0 {
+		if err := FinishSubsiteTaskSettlement(ctx, task); err != nil && !errors.Is(err, model.ErrSubsiteInsufficientQuota) {
+			logger.LogError(ctx, common.LogText("task %s settlement failed: %v", task.TaskID, err))
+		}
+		return
+	}
 	billingSettled := settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
 	if task.Status == model.TaskStatusFailure && !billingSettled && task.Quota != 0 {
 		RefundTaskQuota(ctx, task, task.FailReason)
@@ -903,6 +950,7 @@ func failTaskFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, task *mod
 		task.FinishTime = now
 	}
 	task.FailReason = reason
+	prepareSubsiteTaskSettlement(ctx, adaptor, task, nil)
 	won, err := task.UpdateWithStatus(fromStatus)
 	if err != nil {
 		return err

@@ -35,6 +35,9 @@ var AnnouncementNotifyModes = []string{AnnouncementNotifySilent, AnnouncementNot
 
 type Announcement struct {
 	Id         int    `json:"id"`
+	SiteID     int    `json:"site_id" gorm:"default:0;index"`
+	Broadcast  bool   `json:"broadcast"`
+	Required   bool   `json:"required"`
 	Title      string `json:"title" gorm:"type:varchar(255)"`
 	Content    string `json:"content" gorm:"type:text"`
 	Status     string `json:"status" gorm:"type:varchar(16);index"`
@@ -121,10 +124,14 @@ func invalidateAnnouncementCache() {
 
 // ActiveAnnouncements 返回当前生效的公告，置顶优先，其次按原展示时间倒序排列。
 func ActiveAnnouncements() []Announcement {
+	return ActiveSubsiteAnnouncements(nil)
+}
+
+func ActiveSubsiteAnnouncements(site *Subsite) []Announcement {
 	now := common.GetTimestamp()
 	active := make([]Announcement, 0)
 	for _, item := range publishedAnnouncements() {
-		if item.activeAt(now) {
+		if item.activeAt(now) && item.visibleAtSite(site) {
 			active = append(active, item)
 		}
 	}
@@ -147,6 +154,13 @@ func ActiveAnnouncements() []Announcement {
 		active = active[:AnnouncementPublicLimit]
 	}
 	return active
+}
+
+func (item Announcement) visibleAtSite(site *Subsite) bool {
+	if site == nil {
+		return item.SiteID == 0
+	}
+	return item.SiteID == site.ID || item.SiteID == 0 && (item.Required || item.Broadcast && site.ShowMainAnnouncements)
 }
 
 // ReadAnnouncementIds returns which of the announcements the user has read.
@@ -172,12 +186,16 @@ func ReadAnnouncementIds(userId int, announcementIds []int) (map[int]bool, error
 // database rather than the cache: another instance may have published one
 // in the last minute, and a read of it must not be dropped.
 func LiveAnnouncementIds(ids []int) ([]int, error) {
+	return LiveSubsiteAnnouncementIds(ids, nil)
+}
+
+func LiveSubsiteAnnouncementIds(ids []int, site *Subsite) ([]int, error) {
 	live := make([]int, 0, len(ids))
 	if len(ids) == 0 {
 		return live, nil
 	}
 	var items []Announcement
-	err := DB.Select("id", "status", "starts_at", "ends_at").
+	err := DB.Select("id", "site_id", "broadcast", "required", "status", "starts_at", "ends_at").
 		Where("id IN ? AND status = ?", ids, AnnouncementStatusPublished).
 		Find(&items).Error
 	if err != nil {
@@ -185,7 +203,7 @@ func LiveAnnouncementIds(ids []int) ([]int, error) {
 	}
 	now := common.GetTimestamp()
 	for _, item := range items {
-		if item.activeAt(now) {
+		if item.activeAt(now) && item.visibleAtSite(site) {
 			live = append(live, item.Id)
 		}
 	}
@@ -209,7 +227,7 @@ func MarkAnnouncementsRead(userId int, announcementIds []int) error {
 // GetAllAnnouncements 返回管理端公告，置顶优先，其次保持原有的新建顺序。
 func GetAllAnnouncements() ([]Announcement, error) {
 	items := make([]Announcement, 0)
-	err := DB.Order("id DESC").Find(&items).Error
+	err := DB.Where("site_id = ?", 0).Order("id DESC").Find(&items).Error
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +246,7 @@ func GetAllAnnouncements() ([]Announcement, error) {
 
 func GetAnnouncementById(id int) (*Announcement, error) {
 	var item Announcement
-	err := DB.Where("id = ?", id).First(&item).Error
+	err := DB.Where("id = ? AND site_id = ?", id, 0).First(&item).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.NewMessage("The announcement does not exist")
 	}
@@ -248,11 +266,11 @@ func CreateAnnouncement(item *Announcement) error {
 
 // UpdateAnnouncement 只保存可编辑字段；未提交置顶状态时不写该列，避免覆盖并发置顶操作。
 func UpdateAnnouncement(item *Announcement, updatePinned bool) error {
-	columns := []string{"title", "content", "status", "notify_mode", "starts_at", "ends_at", "published_at", "updated_by", "updated_at"}
+	columns := []string{"title", "content", "status", "notify_mode", "starts_at", "ends_at", "published_at", "updated_by", "updated_at", "broadcast", "required"}
 	if updatePinned {
 		columns = append(columns, "pinned")
 	}
-	err := DB.Model(&Announcement{}).Where("id = ?", item.Id).
+	err := DB.Model(&Announcement{}).Where("id = ? AND site_id = ?", item.Id, 0).
 		Select(columns).
 		Updates(item).Error
 	if err != nil {
@@ -264,7 +282,7 @@ func UpdateAnnouncement(item *Announcement, updatePinned bool) error {
 
 // SetAnnouncementPinned 仅更新置顶状态和操作信息，避免快捷操作覆盖同时编辑的公告正文。
 func SetAnnouncementPinned(id int, pinned bool, updatedBy int) error {
-	result := DB.Model(&Announcement{}).Where("id = ?", id).Updates(map[string]any{
+	result := DB.Model(&Announcement{}).Where("id = ? AND site_id = ?", id, 0).Updates(map[string]any{
 		"pinned": pinned, "updated_by": updatedBy, "updated_at": common.GetTimestamp(),
 	})
 	if result.Error != nil {
@@ -273,7 +291,7 @@ func SetAnnouncementPinned(id int, pinned bool, updatedBy int) error {
 	if result.RowsAffected == 0 {
 		// MySQL 对同秒内的重复设置可能返回零行，需区分幂等成功和公告不存在。
 		var count int64
-		if err := DB.Model(&Announcement{}).Where("id = ?", id).Count(&count).Error; err != nil {
+		if err := DB.Model(&Announcement{}).Where("id = ? AND site_id = ?", id, 0).Count(&count).Error; err != nil {
 			return err
 		}
 		if count == 0 {
@@ -288,21 +306,26 @@ func SetAnnouncementPinned(id int, pinned bool, updatedBy int) error {
 // tables have no foreign keys to do it.
 func DeleteAnnouncement(id int) error {
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("announcement_id = ?", id).Delete(&AnnouncementRead{}).Error; err != nil {
-			return err
-		}
-		result := tx.Where("id = ?", id).Delete(&Announcement{})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return common.NewMessage("The announcement does not exist")
-		}
-		return nil
+		return DeleteSubsiteAnnouncementTx(tx, 0, id)
 	})
 	if err != nil {
 		return err
 	}
 	invalidateAnnouncementCache()
 	return nil
+}
+
+func DeleteSubsiteAnnouncementTx(tx *gorm.DB, siteID, id int) error {
+	result := tx.Where("site_id = ? AND id = ?", siteID, id).Delete(&Announcement{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return tx.Where("announcement_id = ?", id).Delete(&AnnouncementRead{}).Error
+}
+
+func InvalidateSubsiteAnnouncementCache() {
+	invalidateAnnouncementCache()
 }

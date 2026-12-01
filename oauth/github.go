@@ -3,7 +3,6 @@ package oauth
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,16 +49,32 @@ func (p *GitHubProvider) IsEnabled() bool {
 }
 
 func (p *GitHubProvider) ExchangeToken(ctx context.Context, code string, c *gin.Context) (*OAuthToken, error) {
+	return p.exchangeToken(ctx, code, common.GitHubClientId, common.GitHubClientSecret, "", "")
+}
+
+// ExchangeSubsiteToken 收取绑定本站回调地址和 PKCE 的授权码。
+func (p *GitHubProvider) ExchangeSubsiteToken(ctx context.Context, code, clientID, secret, redirectURI, verifier string) (*OAuthToken, error) {
+	if clientID == "" || secret == "" || redirectURI == "" || verifier == "" {
+		return nil, NewOAuthError(common.NewMessage(msgInvalidCode))
+	}
+	return p.exchangeToken(ctx, code, clientID, secret, redirectURI, verifier)
+}
+
+func (p *GitHubProvider) exchangeToken(ctx context.Context, code, clientID, secret, redirectURI, verifier string) (*OAuthToken, error) {
 	if code == "" {
 		return nil, NewOAuthError(common.NewMessage(msgInvalidCode))
 	}
 
 	values := map[string]string{
-		"client_id":     common.GitHubClientId,
-		"client_secret": common.GitHubClientSecret,
+		"client_id":     clientID,
+		"client_secret": secret,
 		"code":          code,
 	}
-	jsonData, err := json.Marshal(values)
+	if verifier != "" {
+		values["redirect_uri"] = redirectURI
+		values["code_verifier"] = verifier
+	}
+	jsonData, err := common.Marshal(values)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +87,8 @@ func (p *GitHubProvider) ExchangeToken(ctx context.Context, code string, c *gin.
 	req.Header.Set("Accept", "application/json")
 
 	client := http.Client{
-		Timeout: 20 * time.Second,
+		Timeout:       20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	res, err := client.Do(req)
 	if err != nil {
@@ -84,7 +100,7 @@ func (p *GitHubProvider) ExchangeToken(ctx context.Context, code string, c *gin.
 	logger.LogDebug(ctx, "[OAuth-GitHub] ExchangeToken response status: %d", res.StatusCode)
 
 	var oAuthResponse gitHubOAuthResponse
-	err = json.NewDecoder(res.Body).Decode(&oAuthResponse)
+	err = common.DecodeJson(io.LimitReader(res.Body, 1<<20), &oAuthResponse)
 	if err != nil {
 		logger.LogError(ctx, common.LogText("[OAuth-GitHub] ExchangeToken decode error: %s", err.Error()))
 		return nil, err
@@ -127,17 +143,12 @@ func (p *GitHubProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*O
 
 	// Check for non-200 status codes before attempting to decode
 	if res.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(res.Body)
-		bodyStr := string(body)
-		if len(bodyStr) > 500 {
-			bodyStr = bodyStr[:500] + "..."
-		}
-		logger.LogError(ctx, common.LogText("[OAuth-GitHub] GetUserInfo failed: status=%d, body=%s", res.StatusCode, bodyStr))
+		logger.LogError(ctx, common.LogText("[OAuth-GitHub] GetUserInfo failed: status=%d", res.StatusCode))
 		return nil, NewOAuthErrorWithRaw(common.NewMessage(msgGetUserFailed), fmt.Sprintf("status %d", res.StatusCode))
 	}
 
 	var githubUser gitHubUser
-	err = json.NewDecoder(res.Body).Decode(&githubUser)
+	err = common.DecodeJson(io.LimitReader(res.Body, 1<<20), &githubUser)
 	if err != nil {
 		logger.LogError(ctx, common.LogText("[OAuth-GitHub] GetUserInfo decode error: %s", err.Error()))
 		return nil, err
@@ -189,7 +200,7 @@ func (p *GitHubProvider) GetVerifiedEmails(ctx context.Context, token *OAuthToke
 	}
 
 	var emails []gitHubEmail
-	if err := common.DecodeJson(res.Body, &emails); err != nil {
+	if err := common.DecodeJson(io.LimitReader(res.Body, 1<<20), &emails); err != nil {
 		logger.LogError(ctx, common.LogText("[OAuth-GitHub] GetVerifiedEmails decode error: %s", err.Error()))
 		return nil, err
 	}

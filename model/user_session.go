@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"crypto/hmac"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,7 +19,7 @@ const (
 	UserSessionStatusRevoking = "revoking"
 	UserSessionStatusRevoked  = "revoked"
 
-	userSessionCacheSchema      = 1
+	userSessionCacheSchema      = 2
 	userSessionListLimit        = 100
 	userSessionRevokeBatchSize  = 500
 	userSessionCleanupScanLimit = 1000
@@ -42,6 +43,7 @@ var (
 type UserSession struct {
 	SID                 string `json:"sid" gorm:"column:sid;type:varchar(64);primaryKey"`
 	UserID              int    `json:"user_id" gorm:"column:user_id;not null;index:idx_user_sessions_user_status_expiry,priority:1;index:idx_user_sessions_user_created,priority:1"`
+	LoginHost           string `json:"-" gorm:"type:varchar(253);not null;default:''"`
 	Version             int64  `json:"version" gorm:"type:bigint;not null;default:1"`
 	UserAuthVersion     int64  `json:"user_auth_version" gorm:"type:bigint;not null"`
 	Status              string `json:"status" gorm:"type:varchar(16);not null;index:idx_user_sessions_user_status_expiry,priority:2;index:idx_user_sessions_status_revoked,priority:1"`
@@ -70,6 +72,7 @@ func (session *UserSession) AfterFind(_ *gorm.DB) error {
 type userSessionCacheEntry struct {
 	SID             string
 	UserID          int
+	LoginHost       string
 	Version         int64
 	UserAuthVersion int64
 	Status          string
@@ -90,6 +93,7 @@ func (session *UserSession) cacheEntry() *userSessionCacheEntry {
 	return &userSessionCacheEntry{
 		SID:             session.SID,
 		UserID:          session.UserID,
+		LoginHost:       session.LoginHost,
 		Version:         session.Version,
 		UserAuthVersion: session.UserAuthVersion,
 		Status:          session.Status,
@@ -109,6 +113,7 @@ func (entry *userSessionCacheEntry) session() *UserSession {
 	return &UserSession{
 		SID:             entry.SID,
 		UserID:          entry.UserID,
+		LoginHost:       entry.LoginHost,
 		Version:         entry.Version,
 		UserAuthVersion: entry.UserAuthVersion,
 		Status:          entry.Status,
@@ -138,6 +143,62 @@ func CreateUserSession(session *UserSession) error {
 		return err
 	}
 	return publishCreatedUserSession(session, cacheDeadline)
+}
+
+// IssueUserSession 在同一事务中验证账户状态、检查会话上限并签发会话。
+func IssueUserSession(session *UserSession) error {
+	if session == nil || session.UserID <= 0 {
+		return ErrUserSessionInvalid
+	}
+	cacheDeadline := userSessionCacheDeadline()
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			// 自定义连接串可能使用延迟事务。先取得写锁，避免读完账户后无法升级快照。
+			if err := tx.Model(&UserSession{}).Where("1 = 0").UpdateColumn("version", gorm.Expr("version")).Error; err != nil {
+				return err
+			}
+		}
+		var user User
+		if err := lockForUpdate(tx).Select("status", "auth_version").First(&user, session.UserID).Error; err != nil {
+			return err
+		}
+		if user.Status != common.UserStatusEnabled || user.AuthVersion != session.UserAuthVersion {
+			return ErrUserSessionInactive
+		}
+		return issueUserSessionWithTx(tx, session)
+	}, sessionIssuanceTxOptions())
+	if err != nil {
+		return err
+	}
+	return publishCreatedUserSession(session, cacheDeadline)
+}
+
+func sessionIssuanceTxOptions() *sql.TxOptions {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		return nil
+	}
+	// 登录验证可能在锁定账户前读取挑战。计数必须看到拿到锁后最新的提交。
+	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+}
+
+func issueUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
+	now := time.Now().Unix()
+	activeCount, err := countActiveUserSessions(tx, session.UserID, now)
+	if err != nil {
+		return err
+	}
+	if activeCount >= int64(common.UserSessionActiveLimit) {
+		return ErrUserSessionLimit
+	}
+	issuanceCount, err := countUserSessionsCreatedSince(tx, session.UserID, now-common.UserSessionIssuanceWindowSeconds)
+	if err != nil {
+		return err
+	}
+	if issuanceCount >= int64(common.UserSessionIssuanceLimit) {
+		return ErrUserSessionIssuanceLimit
+	}
+	session.CreatedAt, session.LastActiveAt = now, now
+	return createUserSessionWithTx(tx, session)
 }
 
 func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
@@ -177,6 +238,10 @@ func publishCreatedUserSession(session *UserSession, cacheDeadline time.Time) er
 }
 
 func CountActiveUserSessions(userID int, now int64) (int64, error) {
+	return countActiveUserSessions(DB, userID, now)
+}
+
+func countActiveUserSessions(tx *gorm.DB, userID int, now int64) (int64, error) {
 	if userID <= 0 {
 		return 0, ErrUserSessionInvalid
 	}
@@ -184,7 +249,7 @@ func CountActiveUserSessions(userID int, now int64) (int64, error) {
 		now = time.Now().Unix()
 	}
 	var count int64
-	err := DB.Model(&UserSession{}).
+	err := tx.Model(&UserSession{}).
 		Where("user_id = ? AND status = ? AND expires_at > ?", userID, UserSessionStatusActive, now).
 		Count(&count).Error
 	return count, err
@@ -193,10 +258,14 @@ func CountActiveUserSessions(userID int, now int64) (int64, error) {
 // CountUserSessionsCreatedSince counts every issued row, regardless of its
 // current status or expiry. userID zero selects the global count.
 func CountUserSessionsCreatedSince(userID int, createdAfter int64) (int64, error) {
+	return countUserSessionsCreatedSince(DB, userID, createdAfter)
+}
+
+func countUserSessionsCreatedSince(tx *gorm.DB, userID int, createdAfter int64) (int64, error) {
 	if userID < 0 || createdAfter <= 0 {
 		return 0, ErrUserSessionInvalid
 	}
-	query := DB.Model(&UserSession{}).Where("created_at > ?", createdAfter)
+	query := tx.Model(&UserSession{}).Where("created_at > ?", createdAfter)
 	if userID > 0 {
 		query = query.Where("user_id = ?", userID)
 	}
@@ -346,7 +415,7 @@ redis.call('HSET', KEYS[1],
   'LoginMethod', ARGV[6], 'IP', ARGV[7], 'UserAgent', ARGV[8],
   'CreatedAt', ARGV[9], 'LastActiveAt', ARGV[10], 'ExpiresAt', ARGV[11],
   'RevokedAt', ARGV[12], 'RevokedReason', ARGV[13], 'CacheSchema', ARGV[14],
-  'CacheExpiresAt', ARGV[16], 'CacheMAC', ARGV[17])
+  'CacheExpiresAt', ARGV[16], 'CacheMAC', ARGV[17], 'LoginHost', ARGV[18])
 if ARGV[5] == 'active' then
   redis.call('PEXPIREAT', KEYS[1], ARGV[15])
 else
@@ -357,7 +426,7 @@ return 1`
 		entry.SID, entry.UserID, entry.Version, entry.UserAuthVersion, entry.Status,
 		entry.LoginMethod, entry.IP, entry.UserAgent, entry.CreatedAt, entry.LastActiveAt,
 		entry.ExpiresAt, entry.RevokedAt, entry.RevokedReason, entry.CacheSchema, redisExpiration,
-		entry.CacheExpiresAt, mac,
+		entry.CacheExpiresAt, mac, entry.LoginHost,
 	).Int()
 	if err != nil {
 		return err
@@ -729,6 +798,12 @@ func RevokeOtherUserSessions(userID int, currentSID, reason string) (int64, erro
 
 func RevokeAllUserSessions(userID int, reason string) (int64, error) {
 	return revokeUserSessions(userID, "", reason)
+}
+
+// revokeStaleUserSessionsWithTx 释放已由认证版本围栏失效的会话名额。
+func revokeStaleUserSessionsWithTx(tx *gorm.DB, userID int, authVersion int64, reason string) error {
+	return tx.Model(&UserSession{}).Where("user_id = ? AND status = ? AND user_auth_version < ?", userID, UserSessionStatusActive, authVersion).
+		Updates(map[string]any{"status": UserSessionStatusRevoked, "revoked_at": time.Now().Unix(), "revoked_reason": reason}).Error
 }
 
 func revokeUserSessions(userID int, excludedSID, reason string) (int64, error) {

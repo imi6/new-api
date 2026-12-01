@@ -49,14 +49,24 @@ func getUserVerificationState(tx *gorm.DB, userID int, forUpdate bool) (*UserVer
 // the resulting session together. The user lock serializes credential changes
 // and session issuance, including the per-user session limits. validate runs
 // inside the transaction and may write through tx.
-func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate func(*gorm.DB, *AuthFlow, *UserVerificationState) error) error {
+func CreateUserSessionFromLoginFlow(token string, session *UserSession, oauthLogin SubsiteOAuthLogin, validate func(*gorm.DB, *AuthFlow, *UserVerificationState) error) error {
 	if session == nil || validate == nil {
 		return ErrUserSessionInvalid
 	}
 	cacheDeadline := userSessionCacheDeadline()
-	_, err := ConsumeAuthFlowWithAction(token, AuthFlowMatch{
+	_, err := consumeAuthFlowWithAction(token, AuthFlowMatch{
 		Purpose: AuthFlowPurposeLoginVerification, UserId: session.UserID,
 	}, func(tx *gorm.DB, flow *AuthFlow) error {
+		if oauthLogin.SiteID > 0 {
+			// 先锁定站点，再锁定用户，与分站用户管理操作保持相同的加锁顺序。
+			var site Subsite
+			if err := lockForUpdate(tx).First(&site, oauthLogin.SiteID).Error; err != nil {
+				return err
+			}
+			if !oauthLogin.Matches(&site) {
+				return ErrAuthFlowInvalid
+			}
+		}
 		state, err := getUserVerificationState(tx, session.UserID, true)
 		if err != nil {
 			return err
@@ -67,22 +77,8 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 		if err := validate(tx, flow, state); err != nil {
 			return err
 		}
-		now := time.Now().Unix()
-		var activeCount, issuanceCount int64
-		if err := tx.Model(&UserSession{}).Where("user_id = ? AND status = ? AND expires_at > ?", session.UserID, UserSessionStatusActive, now).Count(&activeCount).Error; err != nil {
-			return err
-		}
-		if activeCount >= int64(common.UserSessionActiveLimit) {
-			return ErrUserSessionLimit
-		}
-		if err := tx.Model(&UserSession{}).Where("user_id = ? AND created_at > ?", session.UserID, now-common.UserSessionIssuanceWindowSeconds).Count(&issuanceCount).Error; err != nil {
-			return err
-		}
-		if issuanceCount >= int64(common.UserSessionIssuanceLimit) {
-			return ErrUserSessionIssuanceLimit
-		}
-		return createUserSessionWithTx(tx, session)
-	})
+		return issueUserSessionWithTx(tx, session)
+	}, sessionIssuanceTxOptions())
 	if err != nil {
 		return err
 	}
