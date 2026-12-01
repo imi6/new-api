@@ -42,7 +42,10 @@ import type { AffiliateWithdrawal } from '@/features/affiliate-cash/types'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { updateAffiliateWithdrawal } from '../cash-api'
-import type { AffiliateWithdrawalActionName } from '../cash-types'
+import type {
+  AffiliateWithdrawalAction,
+  AffiliateWithdrawalActionName,
+} from '../cash-types'
 
 type ActionValues = {
   reason: string
@@ -58,6 +61,8 @@ export function WithdrawalActionDialog(props: {
   action: AffiliateWithdrawalActionName
   label: string
   onClose: () => void
+  submitAction?: (body: AffiliateWithdrawalAction) => Promise<boolean>
+  verificationActive?: boolean
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -139,8 +144,8 @@ export function WithdrawalActionDialog(props: {
     },
   })
   const mutation = useMutation({
-    mutationFn: (values: ActionValues) =>
-      updateAffiliateWithdrawal(withdrawal.id, {
+    mutationFn: async (values: ActionValues) => {
+      const body: AffiliateWithdrawalAction = {
         action: props.action,
         request_id: requestId,
         expected_version: withdrawal.version,
@@ -156,7 +161,11 @@ export function WithdrawalActionDialog(props: {
               address: values.address,
             }
           : {}),
-      }),
+      }
+      if (props.submitAction) return await props.submitAction(body)
+      await updateAffiliateWithdrawal(withdrawal.id, body)
+      return true
+    },
     meta: { errorToast: false },
     onError: async (cause) => {
       setError(getServerErrorMessage(cause))
@@ -167,7 +176,8 @@ export function WithdrawalActionDialog(props: {
         ])
       }
     },
-    onSuccess: async () => {
+    onSuccess: async (saved) => {
+      if (!saved) return
       toast.success(t('Operation successful'))
       props.onClose()
       await Promise.allSettled([
@@ -199,7 +209,7 @@ export function WithdrawalActionDialog(props: {
   }
   return (
     <ConfirmDialog
-      open
+      open={!props.verificationActive}
       onOpenChange={(open) => {
         if (!open && !mutation.isPending) props.onClose()
       }}

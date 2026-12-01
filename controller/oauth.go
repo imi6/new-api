@@ -28,9 +28,11 @@ type oauthStateRequest struct {
 	Scope       string                        `json:"scope,omitempty"`
 	Context     json.RawMessage               `json:"context,omitempty"`
 	TelegramBot *model.TelegramBotPreferences `json:"telegram_bot,omitempty"`
+	Turnstile   string                        `json:"turnstile,omitempty"`
 }
 
 type oauthFlowPayload struct {
+	Host            string                         `json:"host,omitempty"`
 	AffiliateCode   string                         `json:"affiliate_code,omitempty"`
 	Verification    *service.OAuthVerificationFlow `json:"verification,omitempty"`
 	Telegram        *oauth.TelegramOAuthFlow       `json:"telegram,omitempty"`
@@ -44,6 +46,41 @@ func providerParams(name string) map[string]any {
 	return map[string]any{"provider": name}
 }
 
+// authorizeOAuthSession 将分站用户的主站 OAuth 操作限定在 Telegram 安全入口。
+func authorizeOAuthSession(c *gin.Context, identity service.AuthIdentity, provider, intent string) (int, error) {
+	session, user, err := service.ValidateLoginSession(identity)
+	if err != nil {
+		return 0, err
+	}
+	if user.HomeSiteID == 0 {
+		return 0, nil
+	}
+	if provider != "telegram" || user.Role != common.RoleCommonUser || !middleware.SubsiteBoundaryEnabled(c) ||
+		middleware.CurrentSubsite(c) != nil || session.LoginHost == "" || !service.LoginSessionMatchesRequest(c.Request.Context(), session) {
+		return 0, service.ErrVerificationForbidden
+	}
+	switch intent {
+	case model.AuthFlowIntentBind, model.AuthFlowIntentTelegramBot, model.AuthFlowIntentVerify:
+	default:
+		return 0, service.ErrVerificationForbidden
+	}
+	if err := requireSubsiteTelegramOAuth(model.DB.WithContext(c.Request.Context()), user.HomeSiteID); err != nil {
+		return 0, err
+	}
+	return user.HomeSiteID, nil
+}
+
+func requireSubsiteTelegramOAuth(tx *gorm.DB, siteID int) error {
+	allowed, err := model.SubsiteTelegramBotAvailable(tx, siteID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return model.ErrTelegramBotUnavailable
+	}
+	return nil
+}
+
 // GenerateOAuthCode generates a state code for OAuth CSRF protection
 func GenerateOAuthCode(c *gin.Context) {
 	var request oauthStateRequest
@@ -54,6 +91,14 @@ func GenerateOAuthCode(c *gin.Context) {
 	request.Provider = strings.TrimSpace(request.Provider)
 	request.Intent = strings.TrimSpace(request.Intent)
 	request.Aff = strings.TrimSpace(request.Aff)
+	if site := middleware.CurrentSubsite(c); site != nil {
+		if request.Intent != model.AuthFlowIntentLogin || request.Scope != "" || len(request.Context) != 0 || request.TelegramBot != nil || len(request.Aff) > 32 {
+			writeSecurityOperationError(c, model.ErrAuthFlowInvalid)
+			return
+		}
+		startSubsiteOAuth(c, site, request.Provider, request.Turnstile, request.Aff)
+		return
+	}
 	botOnly := request.Provider == "telegram" && request.Intent == model.AuthFlowIntentTelegramBot
 	if oauth.GetProvider(request.Provider) == nil ||
 		(request.Intent != model.AuthFlowIntentLogin && request.Intent != model.AuthFlowIntentBind && request.Intent != model.AuthFlowIntentVerify && !botOnly) ||
@@ -67,7 +112,7 @@ func GenerateOAuthCode(c *gin.Context) {
 	}
 	userID := 0
 	sessionID := ""
-	flowPayload := oauthFlowPayload{AffiliateCode: request.Aff}
+	flowPayload := oauthFlowPayload{AffiliateCode: request.Aff, Host: middleware.SubsiteRequestHost(c)}
 	bindingStarted := false
 	if request.Provider == "telegram" {
 		telegramFlow, err := oauth.NewTelegramOAuthFlow()
@@ -81,6 +126,10 @@ func GenerateOAuthCode(c *gin.Context) {
 		identity, ok := middleware.GetSessionAuthIdentity(c)
 		if !ok {
 			writeAccountStatusError(c, http.StatusUnauthorized, "Sign in to bind an account")
+			return
+		}
+		if _, err := authorizeOAuthSession(c, identity, request.Provider, request.Intent); err != nil {
+			writeSecurityOperationError(c, err)
 			return
 		}
 		userID = identity.UserID
@@ -101,10 +150,6 @@ func GenerateOAuthCode(c *gin.Context) {
 			flowPayload.SessionIdentity = &identity
 		}
 		if flowPayload.Telegram != nil {
-			if _, _, err := service.ValidateLoginSession(identity); err != nil {
-				writeSecurityOperationError(c, err)
-				return
-			}
 			flowPayload.SessionIdentity = &identity
 		}
 		if request.Intent == model.AuthFlowIntentVerify {
@@ -174,6 +219,10 @@ func GenerateOAuthCode(c *gin.Context) {
 // HandleOAuth handles OAuth callback for all standard OAuth providers
 func HandleOAuth(c *gin.Context) {
 	providerName := c.Param("provider")
+	if site := middleware.CurrentSubsite(c); site != nil {
+		finishSubsiteOAuth(c, site, providerName)
+		return
+	}
 	provider := oauth.GetProvider(providerName)
 	if provider == nil {
 		writeAccountStatusError(c, http.StatusBadRequest, "Unknown OAuth provider")
@@ -190,6 +239,13 @@ func HandleOAuth(c *gin.Context) {
 		writeAccountStatusError(c, http.StatusForbidden, "State parameter is empty or mismatched")
 		return
 	}
+	if middleware.SubsiteBoundaryEnabled(c) {
+		var scope oauthFlowPayload
+		if common.UnmarshalJsonStr(pendingFlow.Payload, &scope) != nil || scope.Host != middleware.SubsiteRequestHost(c) {
+			writeAccountStatusError(c, http.StatusForbidden, "State parameter is empty or mismatched")
+			return
+		}
+	}
 
 	consumeMatch := model.AuthFlowMatch{
 		Purpose:  model.AuthFlowPurposeOAuth,
@@ -197,17 +253,23 @@ func HandleOAuth(c *gin.Context) {
 		Intent:   pendingFlow.Intent,
 	}
 	bindSucceeded, notificationFailed := false, false
+	var oauthSiteID int
 	botOnly := providerName == "telegram" && pendingFlow.Intent == model.AuthFlowIntentTelegramBot
-	if pendingFlow.Intent == model.AuthFlowIntentBind || botOnly {
-		defer func() {
-			recordUserSecurityAudit(c, pendingFlow.UserId, "user.binding_bind", map[string]any{"provider": providerName, "success": bindSucceeded, "notification_failed": notificationFailed, "bot_connection_only": botOnly})
-		}()
-	}
 	// Bind and verification callbacks must use the dashboard session that started them.
 	if pendingFlow.Intent == model.AuthFlowIntentBind || pendingFlow.Intent == model.AuthFlowIntentVerify || botOnly {
 		identity, ok := middleware.GetSessionAuthIdentity(c)
 		if !ok || identity.UserID != pendingFlow.UserId || identity.SessionID != pendingFlow.SessionId {
 			writeAccountStatusError(c, http.StatusForbidden, "State parameter is empty or mismatched")
+			return
+		}
+		if pendingFlow.Intent == model.AuthFlowIntentBind || botOnly {
+			defer func() {
+				recordUserSecurityAudit(c, identity.UserID, "user.binding_bind", map[string]any{"provider": providerName, "success": bindSucceeded, "notification_failed": notificationFailed, "bot_connection_only": botOnly})
+			}()
+		}
+		oauthSiteID, err = authorizeOAuthSession(c, identity, providerName, pendingFlow.Intent)
+		if err != nil {
+			writeSecurityOperationError(c, err)
 			return
 		}
 		consumeMatch.UserId = identity.UserID
@@ -254,10 +316,6 @@ func HandleOAuth(c *gin.Context) {
 			identity, _ := middleware.GetSessionAuthIdentity(c)
 			if telegramPayload.SessionIdentity == nil || *telegramPayload.SessionIdentity != identity {
 				writeSecurityOperationError(c, model.ErrAuthFlowInvalid)
-				return
-			}
-			if _, _, err := service.ValidateLoginSession(identity); err != nil {
-				writeSecurityOperationError(c, err)
 				return
 			}
 		}
@@ -311,8 +369,14 @@ func HandleOAuth(c *gin.Context) {
 		// Telegram 的 scope 可能仅回显身份权限；缺少 Bot scope 不代表用户拒绝，由实际投递确认。
 		botPermissionConfirmed := providerName == "telegram" && telegramPayload.TelegramBot != nil &&
 			slices.Contains(strings.Fields(token.Scope), "telegram:bot_access")
-		bindSucceeded, notificationFailed = handleOAuthBind(c, providerName, provider, oauthUser, pendingFlow, state, consumeMatch, botPermissionConfirmed)
+		bindSucceeded, notificationFailed = handleOAuthBind(c, providerName, provider, oauthUser, pendingFlow, state, consumeMatch, botPermissionConfirmed, oauthSiteID)
 		return
+	}
+	if oauthSiteID != 0 {
+		if err := requireSubsiteTelegramOAuth(model.DB.WithContext(c.Request.Context()), oauthSiteID); err != nil {
+			writeSecurityOperationError(c, err)
+			return
+		}
 	}
 	flow, err := model.ConsumeAuthFlow(state, consumeMatch)
 	if err != nil {
@@ -383,7 +447,7 @@ func handleOAuthLogin(c *gin.Context, provider oauth.Provider, oauthUser *oauth.
 }
 
 // handleOAuthBind handles binding OAuth account to existing user
-func handleOAuthBind(c *gin.Context, providerName string, provider oauth.Provider, oauthUser *oauth.OAuthUser, flow *model.AuthFlow, state string, match model.AuthFlowMatch, botPermissionConfirmed bool) (bool, bool) {
+func handleOAuthBind(c *gin.Context, providerName string, provider oauth.Provider, oauthUser *oauth.OAuthUser, flow *model.AuthFlow, state string, match model.AuthFlowMatch, botPermissionConfirmed bool, oauthSiteID int) (bool, bool) {
 	identity, ok := middleware.GetSessionAuthIdentity(c)
 	if !ok {
 		writeSecurityOperationError(c, service.ErrAuthTokenInvalid)
@@ -412,6 +476,11 @@ func handleOAuthBind(c *gin.Context, providerName string, provider oauth.Provide
 	}
 	_, err = model.ConsumeAuthFlowWithAction(state, match, func(tx *gorm.DB, _ *model.AuthFlow) error {
 		if providerName == "telegram" {
+			if oauthSiteID != 0 {
+				if err := requireSubsiteTelegramOAuth(tx, oauthSiteID); err != nil {
+					return err
+				}
+			}
 			if botOnly {
 				if payload.TelegramBot == nil {
 					return model.ErrAuthFlowInvalid

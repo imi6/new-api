@@ -128,6 +128,31 @@ it.each(['2fa', 'passkey'] as const)(
   }
 )
 
+it('opens Telegram settings on the platform domain for a subsite account', async () => {
+  const get = vi.spyOn(api, 'get')
+  client.setQueryData(STATUS_QUERY_KEY, {
+    subsite_id: 7,
+    subsite_telegram_security_url: 'https://platform.example.com/security',
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AccountBindings
+        profile={{ id: 10, email: 'bound@example.com' } as UserProfile}
+        onUpdate={vi.fn()}
+      />
+    </QueryClientProvider>
+  )
+
+  expect(await screen.findByRole('link', { name: 'Bot settings' })).toHaveAttribute(
+    'href',
+    'https://platform.example.com/security'
+  )
+  expect(get).not.toHaveBeenCalledWith(
+    '/api/user/self/telegram-bot',
+    expect.anything()
+  )
+})
+
 it('refreshes Telegram bindings from the server result after the callback popup has closed', async () => {
   const popup = {
     closed: false,

@@ -24,7 +24,6 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 
-import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -36,6 +35,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { sendPasswordResetEmail } from '@/features/auth/api'
+import { AuthCaptcha } from '@/features/auth/components/auth-captcha'
 import {
   forgotPasswordFormSchema,
   PASSWORD_RESET_COUNTDOWN,
@@ -134,7 +134,7 @@ export function ForgotPasswordForm({
 
         {isTurnstileEnabled && (
           <div className='mt-2'>
-            <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
+            <AuthCaptcha key={turnstileWidgetKey} {...turnstileProps} />
           </div>
         )}
       </form>

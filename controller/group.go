@@ -37,7 +37,11 @@ func GetUserGroups(c *gin.Context) {
 	if userId := c.GetInt("id"); userId > 0 {
 		userGroup, _ = model.GetUserGroup(userId, false)
 	}
-	userUsableGroups := service.GetUserUsableGroups(userGroup)
+	userUsableGroups, quotes, err := service.GetRequestUsableGroups(c, userGroup)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	// GroupPlatformMap is admin-validated JSON; a parse failure only drops the
 	// optional platform hint, so the frontend falls back to name matching.
 	groupPlatforms := make(map[string]string)
@@ -52,6 +56,11 @@ func GetUserGroups(c *gin.Context) {
 				"ratio": service.GetUserGroupRatio(userGroup, groupName),
 				"desc":  desc,
 			}
+			if quote, quoted := quotes[groupName]; quoted {
+				info["ratio"] = quote.UserRatio
+				info["display_name"] = quote.DisplayName
+				info["sort_order"] = quote.SortOrder
+			}
 			if platform := groupPlatforms[groupName]; platform != "" {
 				info["platform"] = platform
 			}
@@ -60,7 +69,7 @@ func GetUserGroups(c *gin.Context) {
 			}
 			// A user with a special ratio for the group does not pay the
 			// group ratio, so its change would mislead them.
-			if change, ok := ratioChanges[groupName]; ok {
+			if change, ok := ratioChanges[groupName]; ok && quotes == nil {
 				if _, special := ratio_setting.GetGroupGroupRatio(userGroup, groupName); !special {
 					info["ratio_change"] = change
 				}

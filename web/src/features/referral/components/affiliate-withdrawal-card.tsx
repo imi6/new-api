@@ -45,12 +45,23 @@ import {
 } from '@/features/affiliate-cash/lib/amount'
 import type {
   AffiliateCashSummary,
+  AffiliateWithdrawalInput,
   AffiliateWithdrawalPreview,
+  AffiliateWithdrawalRequest,
 } from '@/features/affiliate-cash/types'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 interface AffiliateWithdrawalCardProps {
-  summary: AffiliateCashSummary
+  summary: Pick<
+    AffiliateCashSummary,
+    'config' | 'can_withdraw' | 'withdrawal_reason'
+  > &
+    Partial<Pick<AffiliateCashSummary, 'u_available' | 'u_frozen'>>
+  previewWithdrawal?: (
+    values: AffiliateWithdrawalInput
+  ) => Promise<AffiliateWithdrawalPreview>
+  submitWithdrawal?: (values: AffiliateWithdrawalRequest) => Promise<boolean>
+  verificationActive?: boolean
   onChanged: () => Promise<void>
 }
 
@@ -71,7 +82,7 @@ export function AffiliateWithdrawalCard(props: AffiliateWithdrawalCardProps) {
     (network) => network.enabled
   )
   const preview = useMutation({
-    mutationFn: previewAffiliateWithdrawal,
+    mutationFn: props.previewWithdrawal ?? previewAffiliateWithdrawal,
     meta: { errorToast: false },
     onSuccess: (result) => {
       if (!result.can_submit) {
@@ -93,9 +104,14 @@ export function AffiliateWithdrawalCard(props: AffiliateWithdrawalCardProps) {
     onError: (cause) => setError(getServerErrorMessage(cause)),
   })
   const submit = useMutation({
-    mutationFn: createAffiliateWithdrawal,
+    mutationFn: async (request: AffiliateWithdrawalRequest) => {
+      if (props.submitWithdrawal) return await props.submitWithdrawal(request)
+      await createAffiliateWithdrawal(request)
+      return true
+    },
     meta: { errorToast: false },
-    onSuccess: async () => {
+    onSuccess: async (saved) => {
+      if (!saved) return
       setConfirmation(null)
       attempt.current = null
       setError('')
@@ -114,18 +130,22 @@ export function AffiliateWithdrawalCard(props: AffiliateWithdrawalCardProps) {
       </CardHeader>
       <CardContent className='space-y-4'>
         <dl className='space-y-2 text-sm'>
-          <div className='flex justify-between gap-3'>
-            <dt>{t('Available U')}</dt>
-            <dd className='font-semibold tabular-nums'>
-              {formatUAmount(props.summary.u_available)}
-            </dd>
-          </div>
-          <div className='flex justify-between gap-3'>
-            <dt>{t('Frozen for withdrawal')}</dt>
-            <dd className='tabular-nums'>
-              {formatUAmount(props.summary.u_frozen)}
-            </dd>
-          </div>
+          {props.summary.u_available !== undefined && (
+            <div className='flex justify-between gap-3'>
+              <dt>{t('Available U')}</dt>
+              <dd className='font-semibold tabular-nums'>
+                {formatUAmount(props.summary.u_available)}
+              </dd>
+            </div>
+          )}
+          {props.summary.u_frozen !== undefined && (
+            <div className='flex justify-between gap-3'>
+              <dt>{t('Frozen for withdrawal')}</dt>
+              <dd className='tabular-nums'>
+                {formatUAmount(props.summary.u_frozen)}
+              </dd>
+            </div>
+          )}
           <div className='flex justify-between gap-3'>
             <dt>{t('Minimum withdrawal')}</dt>
             <dd>{formatUAmount(props.summary.config.minimum_withdrawal)}</dd>
@@ -230,7 +250,7 @@ export function AffiliateWithdrawalCard(props: AffiliateWithdrawalCardProps) {
           </Button>
         </form>
         <ConfirmDialog
-          open={confirmation !== null}
+          open={confirmation !== null && !props.verificationActive}
           onOpenChange={(open) => {
             if (!open && !submit.isPending) {
               setConfirmation(null)

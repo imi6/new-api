@@ -36,15 +36,27 @@ interface TicketResponse<T> {
   message?: string
 }
 
-export const ticketBase = (admin: boolean) =>
-  admin ? '/api/support/admin/tickets' : '/api/support/tickets'
+export const ticketBase = (admin: boolean, siteId?: number) => {
+  if (siteId !== undefined) return `/api/subsites/${siteId}/owner/tickets`
+  return admin ? '/api/support/admin/tickets' : '/api/support/tickets'
+}
+
+export const ticketQueryKey = (
+  userId: number,
+  admin: boolean,
+  siteId?: number
+) =>
+  siteId === undefined
+    ? (['support-tickets', userId, admin] as const)
+    : (['support-tickets', userId, admin, 'subsite', siteId] as const)
 
 export async function getTicketReminders(
   signal?: AbortSignal,
-  admin = true
+  admin = true,
+  siteId?: number
 ): Promise<TicketReminders> {
   const response = await api.get<TicketResponse<TicketReminders>>(
-    `${ticketBase(admin)}/reminders`,
+    `${ticketBase(admin, siteId)}/reminders`,
     { signal, disableDuplicate: true }
   )
   return requireServerSuccess(response.data).data
@@ -54,10 +66,11 @@ export async function markTicketRead(
   ticketId: number,
   messageId: number,
   signal?: AbortSignal,
-  admin = true
+  admin = true,
+  siteId?: number
 ): Promise<void> {
   const response = await api.post<TicketResponse<unknown>>(
-    `${ticketBase(admin)}/${ticketId}/read`,
+    `${ticketBase(admin, siteId)}/${ticketId}/read`,
     { message_id: messageId },
     { signal }
   )
@@ -89,10 +102,11 @@ export async function deleteAdminTickets(
 export async function getTickets(
   admin: boolean,
   filters: TicketFilters,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  siteId?: number
 ): Promise<TicketPage> {
   const response = await api.get<TicketResponse<TicketPage>>(
-    ticketBase(admin),
+    ticketBase(admin, siteId),
     {
       signal,
       disableDuplicate: true,
@@ -102,6 +116,10 @@ export async function getTickets(
         status: filters.status || undefined,
         category: admin ? filters.category || undefined : undefined,
         user_id: admin ? filters.userId || undefined : undefined,
+        site_id:
+          admin && siteId === undefined
+            ? filters.siteId || undefined
+            : undefined,
       },
     }
   )
@@ -111,17 +129,19 @@ export async function getTickets(
 export async function getTicket(
   admin: boolean,
   id: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  siteId?: number
 ): Promise<TicketDetail> {
   const response = await api.get<TicketResponse<TicketDetail>>(
-    `${ticketBase(admin)}/${id}`,
+    `${ticketBase(admin, siteId)}/${id}`,
     { signal, disableDuplicate: true }
   )
   return requireServerSuccess(response.data).data
 }
 
 export async function submitTicket(
-  payload: TicketSubmission
+  payload: TicketSubmission,
+  platformSiteId?: number
 ): Promise<SupportTicket> {
   const form = new FormData()
   form.append('request_id', payload.requestId)
@@ -129,7 +149,9 @@ export async function submitTicket(
   form.append('content', payload.content)
   for (const image of payload.images) form.append('images', image)
   const response = await api.post<TicketResponse<SupportTicket>>(
-    ticketBase(false),
+    platformSiteId === undefined
+      ? ticketBase(false)
+      : `/api/subsites/${platformSiteId}/owner/platform-tickets`,
     form
   )
   return requireServerSuccess(response.data).data
@@ -138,14 +160,15 @@ export async function submitTicket(
 export async function replyToTicket(
   admin: boolean,
   id: number,
-  payload: TicketSubmission
+  payload: TicketSubmission,
+  siteId?: number
 ): Promise<TicketMessage> {
   const form = new FormData()
   form.append('request_id', payload.requestId)
   form.append('content', payload.content)
   for (const image of payload.images) form.append('images', image)
   const response = await api.post<TicketResponse<TicketMessage>>(
-    `${ticketBase(admin)}/${id}/messages`,
+    `${ticketBase(admin, siteId)}/${id}/messages`,
     form
   )
   return requireServerSuccess(response.data).data
@@ -154,23 +177,36 @@ export async function replyToTicket(
 export async function setTicketStatus(
   admin: boolean,
   id: number,
-  status: TicketStatus
+  status: TicketStatus,
+  siteId?: number
 ): Promise<SupportTicket> {
   const response = await api.post<TicketResponse<SupportTicket>>(
-    `${ticketBase(admin)}/${id}/${admin ? 'status' : 'close'}`,
+    `${ticketBase(admin, siteId)}/${id}/${admin ? 'status' : 'close'}`,
     admin ? { status } : {}
   )
   return requireServerSuccess(response.data).data
+}
+
+export async function escalateSubsiteTicket(
+  siteId: number,
+  id: number
+): Promise<void> {
+  const response = await api.post<TicketResponse<unknown>>(
+    `${ticketBase(true, siteId)}/${id}/escalate`,
+    {}
+  )
+  requireServerSuccess(response.data)
 }
 
 export async function getTicketScreenshot(
   admin: boolean,
   ticketId: number,
   attachmentId: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  siteId?: number
 ): Promise<Blob> {
   const response = await api.get<Blob>(
-    `${ticketBase(admin)}/${ticketId}/attachments/${attachmentId}`,
+    `${ticketBase(admin, siteId)}/${ticketId}/attachments/${attachmentId}`,
     {
       signal,
       responseType: 'blob',

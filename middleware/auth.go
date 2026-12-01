@@ -67,6 +67,14 @@ func authHelper(c *gin.Context, minRole int) {
 		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
 		return
 	}
+	credential := dashboardCredentialInternal
+	if useAccessToken {
+		credential = dashboardCredentialPAT
+	}
+	if !subsiteDashboardAllowed(c, user, credential) {
+		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
+		return
+	}
 	var lookup *accessTokenLookup
 	if useAccessToken {
 		lookup = requestAccessTokenLookup(c)
@@ -119,6 +127,9 @@ func TryUserAuth() func(c *gin.Context) {
 			if user.Status != common.UserStatusEnabled || !enforceAccessTokenRoute(c, lookup, false) {
 				credentialKind = dashboardCredentialUnmatched
 			}
+		}
+		if credentialKind != dashboardCredentialUnmatched && !subsiteDashboardAllowed(c, user, credentialKind) {
+			credentialKind = dashboardCredentialUnmatched
 		}
 		if credentialKind != dashboardCredentialUnmatched {
 			setDashboardAuthContext(c, user, identity, credentialKind == dashboardCredentialPAT)
@@ -213,9 +224,12 @@ func classifyDashboardCredential(c *gin.Context) (*model.UserBase, service.AuthI
 		if err != nil {
 			return nil, service.AuthIdentity{}, dashboardCredentialInternal, err
 		}
-		_, user, err := service.ValidateLoginSession(identity)
+		session, user, err := service.ValidateLoginSession(identity)
 		if err != nil {
 			return nil, service.AuthIdentity{}, dashboardCredentialInternal, err
+		}
+		if !service.LoginSessionMatchesRequest(c.Request.Context(), session) {
+			return nil, service.AuthIdentity{}, dashboardCredentialInternal, service.ErrAuthTokenInvalid
 		}
 		return user, identity, dashboardCredentialInternal, nil
 	}
@@ -439,9 +453,13 @@ func TokenOrUserAuth() func(c *gin.Context) {
 				writeDashboardAuthError(c, err)
 				return
 			}
-			_, user, err := service.ValidateLoginSession(identity)
+			session, user, err := service.ValidateLoginSession(identity)
 			if err != nil {
 				writeDashboardAuthError(c, err)
+				return
+			}
+			if !service.LoginSessionMatchesRequest(c.Request.Context(), session) || !subsiteDashboardAllowed(c, user, dashboardCredentialInternal) {
+				writeDashboardAuthError(c, service.ErrAuthTokenInvalid)
 				return
 			}
 			setDashboardAuthContext(c, user, identity, false)
@@ -533,14 +551,19 @@ func tokenAuthReadOnly(checkBillingGroup bool) func(c *gin.Context) {
 			c.Abort()
 			return
 		}
+		if !subsiteTokenAllowed(c, userCache, token) {
+			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenInvalid)))
+			c.Abort()
+			return
+		}
 
+		c.Set("id", token.UserId)
 		if checkBillingGroup {
 			if !setTokenUsingGroup(c, userCache.Group, token.Group) {
 				return
 			}
 			common.SetContextKey(c, constant.ContextKeyUserGroup, userCache.Group)
 		}
-		c.Set("id", token.UserId)
 		c.Set("token_id", token.Id)
 		c.Set("token_key", token.Key)
 		c.Next()
@@ -666,6 +689,10 @@ func TokenAuth() func(c *gin.Context) {
 			abortTokenAuthMessage(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthUserBanned))
 			return
 		}
+		if !subsiteTokenAllowed(c, userCache, token) {
+			abortWithOpenAiMessage(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenInvalid))
+			return
+		}
 
 		userCache.WriteContext(c)
 
@@ -694,6 +721,12 @@ func setTokenUsingGroup(c *gin.Context, userGroup, tokenGroup string) bool {
 	if usingGroup != "auto" && !ratio_setting.ContainsGroupRatio(usingGroup) {
 		abortTokenAuthMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupDeprecated, map[string]any{"Group": usingGroup}))
 		return false
+	}
+	if CurrentSubsiteID(c) != 0 && usingGroup != "auto" {
+		if _, err := service.RequestSubsiteQuote(c, usingGroup); err != nil {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": usingGroup}))
+			return false
+		}
 	}
 	common.SetContextKey(c, constant.ContextKeyUsingGroup, usingGroup)
 	return true
@@ -729,6 +762,7 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 	}
 	c.Set("id", token.UserId)
 	c.Set("token_id", token.Id)
+	common.SetContextKey(c, constant.ContextKeyTokenTeamID, token.TeamID)
 	c.Set("token_key", token.Key)
 	c.Set("token_name", token.Name)
 	c.Set("token_unlimited_quota", token.UnlimitedQuota)

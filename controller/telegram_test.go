@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -12,11 +13,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
@@ -211,6 +214,61 @@ func telegramOAuthCallback(state, code string, identity service.AuthIdentity) *h
 		c.Params = gin.Params{{Key: "provider", Value: "telegram"}}
 		HandleOAuth(c)
 	})
+}
+
+func TestSubsiteTelegramOAuthRequiresMainSessionAndActiveSitePermission(t *testing.T) {
+	fixture := setupTelegramOAuthTest(t)
+	t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+	t.Setenv("SUBSITE_MAIN_HOSTS", "example.com,alias.example.com")
+	previousSecure := common.SessionCookieSecure
+	common.SessionCookieSecure = true
+	t.Cleanup(func() { common.SessionCookieSecure = previousSecure })
+	boundary, err := middleware.SubsiteBoundaryFromEnvironment()
+	require.NoError(t, err)
+	require.NoError(t, model.DB.AutoMigrate(&model.Subsite{}, &model.SubsiteRewardPolicy{}))
+	site := &model.Subsite{OwnerID: 20, Slug: "test-site", Name: "Test Site", Status: model.SubsiteActive}
+	require.NoError(t, model.DB.Create(site).Error)
+	require.NoError(t, model.DB.Model(fixture.user).Update("home_site_id", site.ID).Error)
+	require.NoError(t, model.PublishUserAuthCache(fixture.user.Id))
+	policy := &model.SubsiteRewardPolicy{SiteID: site.ID, TelegramNotifications: true, Version: 1}
+	require.NoError(t, model.DB.Create(policy).Error)
+
+	const mainHost = "example.com"
+	ctx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: mainHost})
+	bundle, err := service.CreateRequestLoginSession(ctx, fixture.user.Id, fixture.user.AuthVersion, "password", "127.0.0.1", "telegram-test")
+	require.NoError(t, err)
+	identity, err := service.ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAccountBind, Context: []byte(`{"provider":"telegram"}`)}, service.VerificationMethodPassword)
+	router := gin.New()
+	router.Use(boundary)
+	router.POST("/api/oauth/state", middleware.TryUserAuth(), GenerateOAuthCode)
+	router.GET("/api/oauth/:provider", middleware.TryUserAuth(), HandleOAuth)
+	request := func(method, host, path, body, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "https://"+host+path, strings.NewReader(body))
+		req.Header.Set("Origin", "https://"+host)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Security-Proof", proof)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+	const statePath = "/api/oauth/state"
+	const telegramBind = `{"provider":"telegram","intent":"bind"}`
+	assert.Contains(t, request(http.MethodPost, mainHost, statePath, `{"provider":"github","intent":"bind"}`, bundle.AccessToken).Body.String(), "SECURITY_ACTION_FORBIDDEN")
+	assert.NotContains(t, request(http.MethodPost, "alias.example.com", statePath, telegramBind, bundle.AccessToken).Body.String(), `"success":true`)
+	started := request(http.MethodPost, mainHost, statePath, telegramBind, bundle.AccessToken)
+	var body securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(started.Body.Bytes(), &body))
+	require.True(t, body.Success, started.Body.String())
+	var data struct {
+		State string `json:"flow_token"`
+	}
+	require.NoError(t, common.Unmarshal(body.Data, &data))
+	path := "/api/oauth/telegram?state=" + url.QueryEscape(data.State) + "&error=access_denied"
+	assert.Equal(t, http.StatusForbidden, request(http.MethodGet, mainHost, path, "", "").Code)
+	require.NoError(t, model.DB.Model(policy).Update("telegram_notifications", false).Error)
+	assert.Contains(t, request(http.MethodGet, mainHost, path, "", bundle.AccessToken).Body.String(), "TELEGRAM_BOT_UNAVAILABLE")
 }
 
 func TestTelegramOAuthPreservesExistingAccountAndBinding(t *testing.T) {

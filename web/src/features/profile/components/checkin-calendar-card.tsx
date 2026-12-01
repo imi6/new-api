@@ -30,7 +30,6 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
-import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
@@ -41,6 +40,7 @@ import {
   TooltipTrigger,
   TooltipProvider,
 } from '@/components/ui/tooltip'
+import { AuthCaptcha } from '@/features/auth/components/auth-captcha'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -135,7 +135,9 @@ export function CheckinCalendarCard({
     (message?: string) => {
       if (!turnstileEnabled) return false
       if (typeof message !== 'string') return true
-      return message.includes('Turnstile')
+      return (
+        message.includes('Turnstile') || message.includes('Human verification')
+      )
     },
     [turnstileEnabled]
   )
@@ -270,7 +272,7 @@ export function CheckinCalendarCard({
           {t('Please complete the security check to continue.')}
         </div>
         <div className='flex justify-center py-4'>
-          <Turnstile
+          <AuthCaptcha
             key={turnstileWidgetKey}
             siteKey={turnstileSiteKey}
             onVerify={(token) => {
