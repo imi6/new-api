@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -755,6 +756,7 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				verifyAPITokenAudit(t)
 				if !separateLog {
 					t.Run("subsite token and owner isolation", verifySubsiteTokenIsolation)
+					t.Run("team quota follows the authorized funding account", verifySubsiteTeamQuotaAPI)
 				}
 				if separateLog {
 					var count int64
@@ -764,6 +766,115 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 			})
 		}
 	}
+}
+
+func verifySubsiteTeamQuotaAPI(t *testing.T) {
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteGroup{}, &model.SubsiteUserGroup{}, &model.SubsiteTeam{}, &model.SubsiteTeamMember{},
+		&model.SubsiteWallet{}, &model.SubsiteRechargeBatch{}, &model.SubsiteWalletHold{}, &model.SubsiteUsageCorrection{}))
+	settings := operation_setting.GetGeneralSetting()
+	originalDisplay, originalQuota := settings.QuotaDisplayType, common.QuotaPerUnit
+	originalTokenStat, originalCookie := common.DisplayTokenStatEnabled, common.SessionCookieSecure
+	settings.QuotaDisplayType, common.QuotaPerUnit, common.SessionCookieSecure = operation_setting.QuotaDisplayTypeUSD, 100, true
+	t.Cleanup(func() {
+		settings.QuotaDisplayType, common.QuotaPerUnit = originalDisplay, originalQuota
+		common.DisplayTokenStatEnabled, common.SessionCookieSecure = originalTokenStat, originalCookie
+	})
+	t.Setenv("SUBSITE_MAIN_HOSTS", "platform.example.com")
+	t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+	site := model.Subsite{OwnerID: 7002, Status: model.SubsiteActive, Slug: "team-quota", Name: "Team quota", MaxMarkup: 3}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Create(&model.SubsiteDomain{SiteID: site.ID, Host: "team.example.com", Status: model.SubsiteActive}).Error)
+	require.NoError(t, db.Create(&model.SubsiteGroup{SiteID: site.ID, GroupName: "default", Authorized: true, Enabled: true, BaseRatio: 1, RetailRatio: 1}).Error)
+	owner := model.User{Username: "team-quota-user", HomeSiteID: site.ID, Group: "default", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Quota: 9900, UsedQuota: 8800, AffCode: "team-quota-user"}
+	require.NoError(t, db.Create(&owner).Error)
+	team := model.SubsiteTeam{SiteID: site.ID, OwnerID: owner.Id, Name: "Quota team", Status: model.SubsiteActive}
+	require.NoError(t, db.Create(&team).Error)
+	member := model.SubsiteTeamMember{TeamID: team.ID, UserID: owner.Id, Status: model.SubsiteActive, Role: "owner"}
+	require.NoError(t, db.Create(&member).Error)
+	require.NoError(t, db.Create(&model.SubsiteWallet{SiteID: site.ID, UserID: -team.ID, Available: 700, Held: 100}).Error)
+	require.NoError(t, db.Create(&model.SubsiteRechargeBatch{SiteID: site.ID, UserID: -team.ID, OrderNo: "team-quota-disputed", Available: 100, DisputedAt: 1}).Error)
+	hold := model.SubsiteWalletHold{SiteID: site.ID, UserID: owner.Id, TeamID: team.ID, Reference: "team-quota-settled", Quota: 250, Status: "settled"}
+	require.NoError(t, db.Create(&hold).Error)
+	require.NoError(t, db.Create(&model.SubsiteUsageCorrection{SiteID: site.ID, HoldID: hold.ID, RemainingQuota: 200}).Error)
+	require.NoError(t, db.Create(&model.SubsiteWalletHold{SiteID: site.ID, UserID: owner.Id, TeamID: team.ID, Reference: "team-quota-held", Quota: 100, Status: "held"}).Error)
+	const tokenKey = "teamquota1234"
+	token := seedToken(t, db, owner.Id, "team-quota-token", tokenKey)
+	require.NoError(t, db.Model(token).Updates(map[string]any{"site_id": site.ID, "team_id": team.ID, "used_quota": 30, "allow_user_quota_query": true}).Error)
+	boundary, err := middleware.SubsiteBoundaryFromEnvironment()
+	require.NoError(t, err)
+	router := gin.New()
+	router.Use(boundary)
+	const tokenPath = "/api/usage/token/"
+	const balancePath = "/v1/dashboard/billing/subscription"
+	const billingUsagePath = "/v1/dashboard/billing/usage"
+	router.GET(tokenPath, middleware.TokenAuthReadOnly(), GetTokenUsage)
+	router.GET(balancePath, middleware.TokenAuth(), GetSubscription)
+	router.GET(billingUsagePath, middleware.TokenAuth(), GetUsage)
+	get := func(host, path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "https://"+host+path, nil)
+		request.Header.Set("Authorization", "Bearer sk-"+tokenKey)
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		return recorder
+	}
+	const siteHost = "team.example.com"
+	t.Run("team key exposes authorized spendable quota and corrected settlement", func(t *testing.T) {
+		recorder := get(siteHost, tokenPath)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		var response struct {
+			Code bool                       `json:"code"`
+			Data map[string]json.RawMessage `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+		require.True(t, response.Code, recorder.Body.String())
+		assert.JSONEq(t, `{"total_available":600,"total_used":200}`, string(response.Data["user_quota"]))
+		for _, displayToken := range []bool{true, false} {
+			common.DisplayTokenStatEnabled = displayToken
+			recorder = get(siteHost, balancePath)
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			var balance OpenAISubscriptionResponse
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &balance))
+			assert.Equal(t, 8.0, balance.HardLimitUSD)
+			recorder = get(siteHost, billingUsagePath)
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			var usage OpenAIUsageResponse
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &usage))
+			assert.Equal(t, 200.0, usage.TotalUsage)
+		}
+	})
+	t.Run("explicit quota setting still controls team balance disclosure", func(t *testing.T) {
+		require.NoError(t, db.Model(token).Update("allow_user_quota_query", false).Error)
+		recorder := get(siteHost, tokenPath)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), "user_quota")
+		for _, displayToken := range []bool{true, false} {
+			common.DisplayTokenStatEnabled = displayToken
+			require.Equal(t, http.StatusForbidden, get(siteHost, balancePath).Code)
+			require.Equal(t, http.StatusForbidden, get(siteHost, billingUsagePath).Code)
+		}
+	})
+	t.Run("limited team key can still read its own limits and usage", func(t *testing.T) {
+		common.DisplayTokenStatEnabled = true
+		require.NoError(t, db.Model(token).Update("unlimited_quota", false).Error)
+		recorder := get(siteHost, balancePath)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		var balance OpenAISubscriptionResponse
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &balance))
+		assert.Equal(t, 1.3, balance.HardLimitUSD)
+		recorder = get(siteHost, billingUsagePath)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		var usage OpenAIUsageResponse
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &usage))
+		assert.Equal(t, 30.0, usage.TotalUsage)
+	})
+	t.Run("team credentials only work within the assigned site and active membership", func(t *testing.T) {
+		require.Equal(t, http.StatusUnauthorized, get("platform.example.com", tokenPath).Code)
+		require.NoError(t, db.Model(&member).Update("status", "removed").Error)
+		require.Equal(t, http.StatusUnauthorized, get(siteHost, tokenPath).Code)
+		require.Equal(t, http.StatusUnauthorized, get(siteHost, balancePath).Code)
+	})
 }
 
 func verifySubsiteTokenIsolation(t *testing.T) {

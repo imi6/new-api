@@ -1,0 +1,323 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
+
+import type { SubsiteApplication, SubsiteApplicationOffer } from '../api'
+import { MySubsite } from '../owner-page'
+
+const applicationPath = '/api/user/self/subsite-application'
+const offerPath = `${applicationPath}/fee`
+const thresholdLabel = 'Free application by recharge'
+const feeLabel = 'Paid application from balance'
+const userId = 29
+const submittedAt = 1_800_000_000
+const pendingApplication: SubsiteApplication = {
+  id: 5,
+  name: 'Example subsite',
+  slug: 'example',
+  contact: '',
+  status: 'pending',
+  review_note: '',
+  created_at: submittedAt,
+}
+
+const paidOffer: SubsiteApplicationOffer = {
+  application_enabled: true,
+  enabled: true,
+  minimum_paid_quota: 300_000_000,
+  verified_paid_quota: 0,
+  fee_quota: 94_000_000,
+  charge_quota: 94_000_000,
+  can_apply: true,
+  version: 1,
+}
+
+function renderApplication(
+  offer: SubsiteApplicationOffer,
+  options: {
+    application?: SubsiteApplication
+    balanceQuota?: number
+  } = {}
+) {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: userId, username: 'tester', role: 1 })
+  const get = vi.spyOn(api, 'get').mockImplementation(async (path) => {
+    let data: unknown
+    switch (path) {
+      case '/api/subsites/owner':
+        data = { site: null }
+        break
+      case applicationPath:
+        data = options.application ?? null
+        break
+      case offerPath:
+        data = offer
+        break
+      case '/api/user/self':
+        data = { id: userId, quota: options.balanceQuota ?? 100_000_000 }
+        break
+      case '/api/user/self/subsite-notices':
+        data = { items: [], total: 0 }
+        break
+      default:
+        throw new Error(`Unexpected request: ${path}`)
+    }
+    return { data: { success: true, data } }
+  })
+
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const root = createRootRoute()
+  const routeTree = root.addChildren([
+    createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      component: MySubsite,
+    }),
+    createRoute({ getParentRoute: () => root, path: '/wallet' }),
+  ])
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  return get
+}
+
+afterEach(() => {
+  useAuthStore.getState().auth.setUser(null)
+})
+
+it('groups verified recharge under the free threshold and displays the configured fee when the charge is waived', async () => {
+  renderApplication({
+    ...paidOffer,
+    verified_paid_quota: 350_000_000,
+    charge_quota: 0,
+  })
+
+  const free = await screen.findByRole('region', { name: thresholdLabel })
+  expect(within(free).getByText('Verified recharge total')).toBeVisible()
+  expect(
+    within(free).getByText('Recharge threshold for a free application')
+  ).toBeVisible()
+  expect(within(free).getByText('$700')).toBeVisible()
+  expect(within(free).getByText('$600')).toBeVisible()
+  expect(within(free).getByText('Free application available')).toBeVisible()
+
+  const paid = within(
+    screen.getByRole('region', {
+      name: 'Application eligibility and fees (either option)',
+    })
+  ).getByRole('region', { name: feeLabel })
+  expect(within(paid).getByText('Subsite application fee')).toBeVisible()
+  expect(within(paid).getByText('$188')).toBeVisible()
+  expect(
+    within(paid).queryByText('Verified recharge total')
+  ).not.toBeInTheDocument()
+})
+
+it('shows the payment pause and hides the application form when there is no free threshold', async () => {
+  renderApplication({
+    ...paidOffer,
+    minimum_paid_quota: 0,
+    can_apply: false,
+  })
+
+  const paid = await screen.findByRole('region', { name: feeLabel })
+  expect(
+    within(paid).getByText('Paid applications are temporarily unavailable')
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('region', { name: thresholdLabel })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('textbox', { name: 'Site Name' })
+  ).not.toBeInTheDocument()
+})
+
+it('asks the user to confirm the quoted deduction before submitting a paid application', async () => {
+  const user = userEvent.setup()
+  renderApplication(paidOffer)
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: pendingApplication },
+  })
+
+  await user.type(
+    await screen.findByRole('textbox', { name: 'Site Name' }),
+    'Example'
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Subdomain prefix' }),
+    'example'
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Application reason' }),
+    '  Serving our project members  '
+  )
+  await user.click(screen.getByRole('button', { name: 'Pay $188 and submit' }))
+
+  const dialog = await screen.findByRole('alertdialog', {
+    name: 'Confirm application fee',
+  })
+  expect(dialog).toHaveTextContent('deducts $188 from your platform balance')
+  expect(post).not.toHaveBeenCalled()
+  await user.click(within(dialog).getByRole('button', { name: 'Continue' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(applicationPath, {
+      name: 'Example',
+      slug: 'example',
+      contact: '',
+      reason: 'Serving our project members',
+      accept_fee: true,
+      fee_quota: 94_000_000,
+      request_id: expect.any(String),
+    })
+  )
+})
+
+it('shows the wallet balance and recharge link and prevents submission when the balance is below the fee', async () => {
+  renderApplication(paidOffer, { balanceQuota: 2_320_000 })
+
+  const eligibility = await screen.findByRole('region', {
+    name: 'Application eligibility and fees (either option)',
+  })
+  expect(await within(eligibility).findByText('$4.64')).toBeVisible()
+  const alert = within(eligibility).getByRole('alert')
+  expect(alert).toHaveTextContent(
+    'Your balance of $4.64 is too low to pay the $188 application fee.'
+  )
+  expect(within(alert).getByRole('link', { name: 'Recharge' })).toHaveAttribute(
+    'href',
+    '/wallet'
+  )
+  expect(
+    screen.getByRole('button', { name: 'Pay $188 and submit' })
+  ).toBeDisabled()
+})
+
+it('submits a free application without requesting payment confirmation when the threshold is met', async () => {
+  const user = userEvent.setup()
+  renderApplication(
+    {
+      ...paidOffer,
+      verified_paid_quota: paidOffer.minimum_paid_quota,
+      charge_quota: 0,
+    },
+    { balanceQuota: 0 }
+  )
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: pendingApplication },
+  })
+
+  await user.type(
+    await screen.findByRole('textbox', { name: 'Site Name' }),
+    'Example'
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Subdomain prefix' }),
+    'example'
+  )
+  await user.click(screen.getByRole('button', { name: 'Submit application' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      applicationPath,
+      expect.objectContaining({
+        name: 'Example',
+        slug: 'example',
+        contact: '',
+        accept_fee: false,
+        fee_quota: 0,
+        request_id: expect.any(String),
+      })
+    )
+  )
+  expect(
+    screen.queryByRole('alertdialog', { name: 'Confirm application fee' })
+  ).not.toBeInTheDocument()
+})
+
+it('shows the fee from the submitted application while it is under review', async () => {
+  const get = renderApplication(paidOffer, {
+    application: {
+      ...pendingApplication,
+      fee: { charged_quota: 12_500_000, status: 'held' },
+      reason: 'Serving our project members',
+    },
+  })
+
+  expect(
+    await screen.findByText('Subsite application under review')
+  ).toBeVisible()
+  expect(screen.getByText('Example subsite')).toBeVisible()
+  expect(screen.getByText('Pending review')).toBeVisible()
+  expect(screen.getByText('Submitted at')).toBeVisible()
+  const time = screen.getByRole('time')
+  expect(time).toBeVisible()
+  expect(time).toHaveAttribute('datetime', '2027-01-15T08:00:00.000Z')
+  expect(screen.getByText('Serving our project members')).toBeVisible()
+  expect(screen.getByText('Application fee reserved')).toBeVisible()
+  expect(screen.getByText(/\$25/)).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Withdraw application' })
+  ).toBeVisible()
+  expect(get).not.toHaveBeenCalledWith(offerPath, expect.anything())
+})
+
+it('shows a waived fee only when the submitted record explicitly has a waiver', async () => {
+  renderApplication(paidOffer, {
+    application: {
+      ...pendingApplication,
+      fee: { charged_quota: 0, status: 'waived' },
+    },
+  })
+
+  expect(await screen.findByText('Application fee waived')).toBeVisible()
+})
+
+it('omits any fee claim for legacy applications without a fee record', async () => {
+  renderApplication(paidOffer, { application: pendingApplication })
+
+  expect(
+    await screen.findByText('Subsite application under review')
+  ).toBeVisible()
+  expect(screen.queryByText('Application fee waived')).not.toBeInTheDocument()
+  expect(screen.queryByText('Application fee reserved')).not.toBeInTheDocument()
+})

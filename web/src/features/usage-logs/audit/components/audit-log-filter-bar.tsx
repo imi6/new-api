@@ -16,6 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  Alert02Icon,
+  CheckmarkCircle01Icon,
+  CircleLock01Icon,
+  FilterHorizontalIcon,
+  Key01Icon,
+  Login01Icon,
+  Settings01Icon,
+  Time01Icon,
+} from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import type { Table } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 
@@ -29,6 +40,18 @@ import {
 } from '../../components/logs-filter-toolbar'
 import type { AuditFilters, AuditLog } from '../api'
 
+const auditFilterIcons: Record<string, typeof FilterHorizontalIcon> = {
+  all: FilterHorizontalIcon,
+  true: CheckmarkCircle01Icon,
+  false: Alert02Icon,
+  current: Key01Icon,
+  historical: Time01Icon,
+  login: Login01Icon,
+  security: CircleLock01Icon,
+  operation: Settings01Icon,
+  access_token: Key01Icon,
+}
+
 function AuditFilterSelect(props: {
   label: string
   value: string
@@ -38,13 +61,17 @@ function AuditFilterSelect(props: {
   return (
     <LogsFilterField>
       <Combobox
-        options={props.options}
+        options={props.options.map((option) => ({
+          ...option,
+          icon: <HugeiconsIcon icon={auditFilterIcons[option.value]} />,
+        }))}
         value={props.value}
         onValueChange={(value) => {
           if (value !== null) props.onChange(value)
         }}
         aria-label={props.label}
         className='w-full'
+        showSelectedIcon
       />
     </LogsFilterField>
   )
