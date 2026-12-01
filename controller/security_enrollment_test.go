@@ -537,6 +537,100 @@ func TestSubsiteApplicationFeePasswordVerification(t *testing.T) {
 	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(credential, scope, "application_fee", "enrollment-password", feeBody).Code)
 }
 
+func TestSubsiteApplicationReviewPasswordVerification(t *testing.T) {
+	operator, _, applicant := setupAdminUserTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Subsite{}, &model.SubsiteApplication{}, &model.SubsiteOpeningFee{}, &model.SubsiteAudit{}, &model.SubsiteNotice{}))
+	t.Setenv("SUBSITE_PLATFORM_DOMAIN", "")
+	previousPasswordLogin := common.PasswordLoginEnabled
+	common.PasswordLoginEnabled = true
+	t.Cleanup(func() { common.PasswordLoginEnabled = previousPasswordLogin })
+	_, credential := createAccessTokenTestSession(t, operator.Id, "subsite-review")
+	_, otherCredential := createAccessTokenTestSession(t, operator.Id, "subsite-review-other")
+	_, applicantCredential := createAccessTokenTestSession(t, applicant.Id, "applicant")
+	pat, _ := createScopedAccessToken(t, operator.Id, 0, "account_security:write")
+
+	approved := model.SubsiteApplication{UserID: applicant.Id, Name: "Approved site", Slug: "approved-site", Status: model.SubsitePending}
+	rejected := model.SubsiteApplication{UserID: applicant.Id, Name: "Rejected site", Slug: "rejected-site", Status: model.SubsitePending}
+	require.NoError(t, model.DB.Create(&approved).Error)
+	require.NoError(t, model.DB.Create(&rejected).Error)
+
+	const basePath = "/api/admin/subsites/applications/"
+	const approveBody = `{"status":"approved","review_note":"approved note"}`
+	const rejectBody = `{"status":"rejected","review_note":"rejected note"}`
+	scope := service.VerificationScopeSubsiteApplicationReview
+	approveAction := fmt.Sprintf("application_review/%d", approved.ID)
+	rejectAction := fmt.Sprintf("application_review/%d", rejected.ID)
+	approvePath, rejectPath := basePath+strconv.Itoa(approved.ID), basePath+strconv.Itoa(rejected.ID)
+	router := newAccessTokenTestRouter()
+	admin := router.Group("/api/admin/subsites", middleware.RootAuth(), SubsiteBrowserSession)
+	admin.POST("/applications/:id", SubsiteProof("application_review", false), AdminReviewSubsiteApplication)
+	request := func(method, path, auth, proof, body string) securityEnrollmentResponse {
+		t.Helper()
+		return decodeSecurityEnrollmentResponse(t, accessTokenRequest(router, method, path, auth, proof, body))
+	}
+	verify := func(auth, proofScope, action, password, body string) securityEnrollmentResponse {
+		t.Helper()
+		context, err := common.Marshal(service.SubsiteActionContext{SiteID: 0, Action: action, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(body)))})
+		require.NoError(t, err)
+		input, err := common.Marshal(service.VerificationInput{
+			Scope: proofScope, Method: service.VerificationMethodPassword, Password: password,
+			Context: context,
+		})
+		require.NoError(t, err)
+		return request(http.MethodPost, "/api/verify", auth, "", string(input))
+	}
+	issueProof := func(proofScope, action, body string) string {
+		t.Helper()
+		response := verify(credential, proofScope, action, "enrollment-password", body)
+		require.True(t, response.Success, response.Message)
+		var proof service.SecurityProof
+		require.NoError(t, common.Unmarshal(response.Data, &proof))
+		return proof.ProofToken
+	}
+
+	methods := request(http.MethodGet, "/api/verify/methods?scope="+scope, credential, "", "")
+	require.True(t, methods.Success, methods.Message)
+	var requirements service.VerificationRequirements
+	require.NoError(t, common.Unmarshal(methods.Data, &requirements))
+	assert.Equal(t, []service.VerificationMethodOption{{Method: service.VerificationMethodPassword, Available: true}}, requirements.Methods)
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", request(http.MethodPost, approvePath, credential, "", approveBody).Code)
+	assert.Equal(t, "SECURITY_VERIFICATION_FAILED", verify(credential, scope, approveAction, "wrong-password", approveBody).Code)
+	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", verify(applicantCredential, scope, approveAction, "managed-password", approveBody).Code)
+	assert.False(t, verify(pat, scope, approveAction, "enrollment-password", approveBody).Success)
+	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(credential, scope, "admin_create", "enrollment-password", approveBody).Code)
+	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(credential, scope, "application_review/0", "enrollment-password", approveBody).Code)
+	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(credential, service.VerificationScopeSubsiteAction, approveAction, "enrollment-password", approveBody).Code)
+	feeProof := issueProof(service.VerificationScopeSubsiteApplicationFee, "application_fee", approveBody)
+	assert.Equal(t, "SECURITY_PROOF_SCOPE_MISMATCH", request(http.MethodPost, approvePath, credential, feeProof, approveBody).Code)
+
+	proof := issueProof(scope, approveAction, approveBody)
+	assert.Equal(t, "SECURITY_PROOF_CONTEXT_MISMATCH", request(http.MethodPost, rejectPath, credential, proof, approveBody).Code)
+	assert.Equal(t, "SECURITY_PROOF_CONTEXT_MISMATCH", request(http.MethodPost, approvePath, credential, proof, rejectBody).Code)
+	assert.Equal(t, "SECURITY_PROOF_INVALID", request(http.MethodPost, approvePath, otherCredential, proof, approveBody).Code)
+	response := request(http.MethodPost, approvePath, credential, proof, approveBody)
+	require.True(t, response.Success, response.Message)
+	require.NoError(t, common.Unmarshal(response.Data, &approved))
+	assert.Equal(t, "approved", approved.Status)
+	assert.Equal(t, "SECURITY_PROOF_CONSUMED", request(http.MethodPost, approvePath, credential, proof, approveBody).Code)
+
+	proof = issueProof(scope, rejectAction, rejectBody)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now()).Error)
+	assert.Equal(t, "SECURITY_PROOF_EXPIRED", request(http.MethodPost, rejectPath, credential, proof, rejectBody).Code)
+	proof = issueProof(scope, rejectAction, rejectBody)
+	response = request(http.MethodPost, rejectPath, credential, proof, rejectBody)
+	require.True(t, response.Success, response.Message)
+	require.NoError(t, common.Unmarshal(response.Data, &rejected))
+	assert.Equal(t, "rejected", rejected.Status)
+
+	common.PasswordLoginEnabled = false
+	assert.Equal(t, "SECURITY_METHOD_UNAVAILABLE", verify(credential, scope, rejectAction, "enrollment-password", rejectBody).Code)
+	common.PasswordLoginEnabled = true
+	proof = issueProof(scope, rejectAction, rejectBody)
+	require.NoError(t, model.DB.Create(&model.TwoFA{UserId: operator.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}).Error)
+	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", request(http.MethodPost, rejectPath, credential, proof, rejectBody).Code)
+	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(credential, scope, rejectAction, "enrollment-password", rejectBody).Code)
+}
+
 // A scoped token completes step-up on its own pat:<id> identity. The change it
 // makes logs out every browser session and leaves the token usable.
 func TestSecurityEnrollmentAccessTokenStepUpDisablesTwoFA(t *testing.T) {
