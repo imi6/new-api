@@ -27,6 +27,7 @@ export type VerificationMethod =
 export type SecurityProofScope =
   | 'channel.key.read'
   | 'subsite.action'
+  | 'subsite.application_fee'
   | 'passkey.register'
   | 'passkey.delete'
   | '2fa.setup'
@@ -54,7 +55,7 @@ export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 export type VerificationOperation =
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
-      scope: 'subsite.action'
+      scope: 'subsite.action' | 'subsite.application_fee'
       context: { site_id: number; action: string; digest: string }
     }
   | {
@@ -98,6 +99,7 @@ export type VerificationOperation =
         SecurityProofScope,
         | 'channel.key.read'
         | 'subsite.action'
+        | 'subsite.application_fee'
         | 'account.binding.bind'
         | 'account.binding.unbind'
         | 'access_token.generate'
