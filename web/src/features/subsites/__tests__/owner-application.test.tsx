@@ -124,6 +124,15 @@ afterEach(() => {
   useAuthStore.getState().auth.setUser(null)
 })
 
+it('uses the standard console content width on the My subsite page', async () => {
+  renderApplication(paidOffer, { application: pendingApplication })
+
+  const application = await screen.findByText(
+    'Subsite application under review'
+  )
+  expect(application.closest('.max-w-7xl')).toHaveClass('mx-auto', 'w-full')
+})
+
 it('groups verified recharge under the free threshold and displays the configured fee when the charge is waived', async () => {
   renderApplication({
     ...paidOffer,
