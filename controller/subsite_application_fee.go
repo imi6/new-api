@@ -1,6 +1,9 @@
 package controller
 
 import (
+	"errors"
+	"net/http"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
@@ -34,7 +37,13 @@ func AdminGetSubsiteApplicationFee(c *gin.Context) {
 		subsiteError(c, err)
 		return
 	}
-	common.ApiSuccess(c, settings)
+	common.ApiSuccess(c, struct {
+		model.SubsiteApplicationFeeSettings
+		PlatformFundingEnabled bool `json:"platform_funding_enabled"`
+	}{
+		SubsiteApplicationFeeSettings: settings,
+		PlatformFundingEnabled:        model.SubsitePlatformFundingAvailable(),
+	})
 }
 
 func AdminUpdateSubsiteApplicationFee(c *gin.Context) {
@@ -43,5 +52,10 @@ func AdminUpdateSubsiteApplicationFee(c *gin.Context) {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
-	subsiteMutationResult(c, model.SaveSubsiteApplicationFeeSettings(c.Request.Context(), c.GetInt("id"), settings))
+	err := model.SaveSubsiteApplicationFeeSettings(c.Request.Context(), c.GetInt("id"), settings)
+	if errors.Is(err, model.ErrSubsiteApplicationFeeAmountRequired) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Enter an application fee or a free application threshold greater than zero."))
+		return
+	}
+	subsiteMutationResult(c, err)
 }

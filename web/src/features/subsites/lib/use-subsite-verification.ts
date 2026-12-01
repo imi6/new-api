@@ -40,7 +40,10 @@ export function useSubsiteVerification() {
     ).join('')
     const result = await verification.requestVerification({
       ...prompt,
-      scope: 'subsite.action',
+      scope:
+        action === 'application_fee'
+          ? 'subsite.application_fee'
+          : 'subsite.action',
       context: { site_id: siteId, action, digest },
     })
     return result ? { body, token: result.proof_token } : null
