@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -520,6 +521,43 @@ func TestBillingSessionReserveWalletTopUpDecrementsBalance(t *testing.T) {
 	userQuota, err := model.GetUserQuota(userID, false)
 	require.NoError(t, err)
 	assert.Equal(t, 450_000, userQuota)
+}
+
+func TestPlatformWalletReservesBeforeUseWhenSharedWithSubsites(t *testing.T) {
+	truncate(t)
+	const userID = 703
+	seedUser(t, userID, 100_000)
+	quotaSetting := operation_setting.GetQuotaSetting()
+	oldTrustQuota := quotaSetting.TrustQuotaUSD
+	oldSQLWallet := common.SubsiteSQLWalletEnabled
+	t.Cleanup(func() {
+		quotaSetting.TrustQuotaUSD = oldTrustQuota
+		common.SubsiteSQLWalletEnabled = oldSQLWallet
+	})
+	quotaSetting.TrustQuotaUSD = 0.01
+	common.SubsiteSQLWalletEnabled = false
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{UserId: userID, IsPlayground: true, TokenUnlimited: true}
+	info.UserSetting.BillingPreference = "wallet_only"
+	withoutSubsites, apiErr := NewBillingSession(c, info, 40_000)
+	require.Nil(t, apiErr)
+	assert.Zero(t, withoutSubsites.GetPreConsumedQuota())
+
+	common.SubsiteSQLWalletEnabled = true
+	withSubsites, apiErr := NewBillingSession(c, info, 40_000)
+	require.Nil(t, apiErr)
+	assert.Equal(t, 40_000, withSubsites.GetPreConsumedQuota())
+	remaining, err := model.GetUserQuota(userID, false)
+	require.NoError(t, err)
+	assert.Equal(t, 60_000, remaining)
+	reserved, err := model.TryReserveUserQuota(userID, 80_000)
+	require.NoError(t, err)
+	assert.False(t, reserved)
+	require.NoError(t, withSubsites.Settle(25_000))
+	remaining, err = model.GetUserQuota(userID, false)
+	require.NoError(t, err)
+	assert.Equal(t, 75_000, remaining)
 }
 
 func TestTryTieredSettleUsesFinalGroupAfterRetry(t *testing.T) {

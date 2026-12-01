@@ -68,6 +68,8 @@ export async function getUserGroups(): Promise<{
       ratio: number | string
       platform?: string
       badges?: GroupLabel[]
+      display_name?: string
+      sort_order?: number
     }
   >
 }> {

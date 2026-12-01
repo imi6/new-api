@@ -57,9 +57,11 @@ type SupportTicketStorageLock struct {
 
 type SupportTicket struct {
 	ID           int    `json:"id"`
+	SiteID       int    `json:"site_id" gorm:"not null;default:0;index:idx_support_site_status,priority:1"`
+	PlatformOnly bool   `json:"platform_only" gorm:"not null;default:false"`
 	UserID       int    `json:"user_id" gorm:"index:idx_support_owner_status,priority:1;index:idx_support_owner_created,priority:1"`
 	Category     string `json:"category" gorm:"type:varchar(16);index"`
-	Status       string `json:"status" gorm:"type:varchar(16);index:idx_support_owner_status,priority:2"`
+	Status       string `json:"status" gorm:"type:varchar(16);index:idx_support_owner_status,priority:2;index:idx_support_site_status,priority:2"`
 	CreatedAt    int64  `json:"created_at" gorm:"type:bigint;index:idx_support_owner_created,priority:2"`
 	UpdatedAt    int64  `json:"updated_at" gorm:"type:bigint;index"`
 	LastReplyAt  int64  `json:"last_reply_at" gorm:"type:bigint"`
@@ -77,6 +79,7 @@ type SupportTicketMessage struct {
 	RequestID   *string                   `json:"-" gorm:"type:varchar(36);uniqueIndex:idx_support_author_request,priority:2"`
 	RequestHash string                    `json:"-" gorm:"type:varchar(64)"`
 	RequestKind string                    `json:"-" gorm:"type:varchar(8)"`
+	Transferred bool                      `json:"transferred,omitempty" gorm:"-"`
 	Attachments []SupportTicketAttachment `json:"attachments" gorm:"-"`
 }
 
@@ -100,10 +103,13 @@ type SupportTicketFilter struct {
 	Status   string
 	Category string
 	UserID   int
+	SiteID   int
 }
 
+var subsiteSupportCategories = []string{"api_error", "other"}
+
 func ValidSupportTicketCategory(category string) bool {
-	return slices.Contains([]string{"api_error", "topup", "refund", "account", "other"}, category)
+	return slices.Contains([]string{"api_error", "topup", "refund", "account", "invoice", "other"}, category)
 }
 
 func ValidSupportTicketStatus(status string) bool {
@@ -118,25 +124,30 @@ func ValidateSupportTicketContent(content string) (string, error) {
 	return content, nil
 }
 
-func supportTicketScope(db *gorm.DB, userID int, admin bool) *gorm.DB {
+func supportTicketScope(db *gorm.DB, userID int, admin bool, ownerSite ...int) *gorm.DB {
 	query := db.Model(&SupportTicket{})
+	if len(ownerSite) != 0 && ownerSite[0] > 0 {
+		sites := db.Session(&gorm.Session{NewDB: true}).Model(&Subsite{}).Select("id").
+			Where("id = ? AND owner_id = ? AND status = ?", ownerSite[0], userID, SubsiteActive)
+		return query.Where("site_id IN (?) AND platform_only = ? AND category IN ?", sites, false, subsiteSupportCategories)
+	}
 	if !admin {
 		query = query.Where("user_id = ?", userID)
 	}
 	return query
 }
 
-func GetSupportTicket(ticketID, userID int, admin bool) (*SupportTicket, error) {
+func GetSupportTicket(ticketID, userID int, admin bool, ownerSite ...int) (*SupportTicket, error) {
 	ticket := &SupportTicket{}
-	err := supportTicketScope(DB, userID, admin).Where("id = ?", ticketID).First(ticket).Error
+	err := supportTicketScope(DB, userID, admin, ownerSite...).Where("id = ?", ticketID).First(ticket).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrSupportTicketNotFound
 	}
 	return ticket, err
 }
 
-func ListSupportTickets(userID int, admin bool, filter SupportTicketFilter, page *common.PageInfo) ([]SupportTicket, int64, error) {
-	query := supportTicketScope(DB, userID, admin)
+func ListSupportTickets(userID int, admin bool, filter SupportTicketFilter, page *common.PageInfo, ownerSite ...int) ([]SupportTicket, int64, error) {
+	query := supportTicketScope(DB, userID, admin, ownerSite...)
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
 	}
@@ -145,6 +156,9 @@ func ListSupportTickets(userID int, admin bool, filter SupportTicketFilter, page
 	}
 	if admin && filter.UserID > 0 {
 		query = query.Where("user_id = ?", filter.UserID)
+	}
+	if admin && filter.SiteID > 0 {
+		query = query.Where("site_id = ?", filter.SiteID)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -155,13 +169,13 @@ func ListSupportTickets(userID int, admin bool, filter SupportTicketFilter, page
 	return tickets, total, err
 }
 
-func GetSupportTicketDetail(ticketID, userID int, admin bool) (*SupportTicketDetail, error) {
-	ticket, err := GetSupportTicket(ticketID, userID, admin)
+func GetSupportTicketDetail(ticketID, userID int, admin bool, ownerSite ...int) (*SupportTicketDetail, error) {
+	ticket, err := GetSupportTicket(ticketID, userID, admin, ownerSite...)
 	if err != nil {
 		return nil, err
 	}
 	messages := make([]SupportTicketMessage, 0, ticket.MessageCount)
-	if err := DB.Where("ticket_id = ?", ticketID).Order("id ASC").Limit(SupportTicketMaxMessages).Find(&messages).Error; err != nil {
+	if err := DB.Where("ticket_id = ?", ticketID).Order("id ASC").Limit(SupportTicketMaxMessages + 1).Find(&messages).Error; err != nil {
 		return nil, err
 	}
 	var attachments []SupportTicketAttachment
@@ -174,6 +188,7 @@ func GetSupportTicketDetail(ticketID, userID int, admin bool) (*SupportTicketDet
 		byMessage[attachment.MessageID] = append(byMessage[attachment.MessageID], attachment)
 	}
 	for i := range messages {
+		messages[i].Transferred = messages[i].RequestKind == "escalate"
 		messages[i].Attachments = byMessage[messages[i].ID]
 		if messages[i].Attachments == nil {
 			messages[i].Attachments = []SupportTicketAttachment{}
@@ -182,8 +197,8 @@ func GetSupportTicketDetail(ticketID, userID int, admin bool) (*SupportTicketDet
 	return &SupportTicketDetail{Ticket: ticket, Messages: messages}, nil
 }
 
-func GetSupportTicketAttachment(ticketID, attachmentID, userID int, admin bool) (*SupportTicketAttachment, error) {
-	if _, err := GetSupportTicket(ticketID, userID, admin); err != nil {
+func GetSupportTicketAttachment(ticketID, attachmentID, userID int, admin bool, ownerSite ...int) (*SupportTicketAttachment, error) {
+	if _, err := GetSupportTicket(ticketID, userID, admin, ownerSite...); err != nil {
 		return nil, err
 	}
 	attachment := &SupportTicketAttachment{}
@@ -206,7 +221,7 @@ func validateSupportTicketSubmission(requestID, requestHash string) error {
 }
 
 // FindSupportTicketSubmission 只重放同一作者、操作、目标和原始内容的请求，并重新检查当前读取权限。
-func FindSupportTicketSubmission(userID int, requestID, requestHash string, ticketID int, creating bool) (*SupportTicketMessage, error) {
+func FindSupportTicketSubmission(userID int, requestID, requestHash string, ticketID int, creating bool, ownerSite ...int) (*SupportTicketMessage, error) {
 	if err := validateSupportTicketSubmission(requestID, requestHash); err != nil {
 		return nil, err
 	}
@@ -219,7 +234,7 @@ func FindSupportTicketSubmission(userID int, requestID, requestHash string, tick
 		return message, err
 	}
 	var ticket SupportTicket
-	if err := supportTicketScope(DB, userID, !creating && user.Role >= common.RoleAdminUser).
+	if err := supportTicketScope(DB, userID, !creating && user.Role >= common.RoleAdminUser, ownerSite...).
 		Where("id = ?", message.TicketID).First(&ticket).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrSupportTicketNotFound
@@ -353,7 +368,7 @@ func checkSupportTicketAttachmentQuota(tx *gorm.DB, ticketID, ownerID int, attac
 }
 
 // CreateSupportTicket 先取得全站配额锁和用户锁，再检查幂等、创建次数及图片累计配额。
-func CreateSupportTicket(userID int, category, content string, attachments []SupportTicketAttachment, requestID, requestHash string) (*SupportTicket, bool, error) {
+func CreateSupportTicket(userID int, category, content string, attachments []SupportTicketAttachment, requestID, requestHash string, siteID ...int) (*SupportTicket, bool, error) {
 	if err := validateSupportTicketSubmission(requestID, requestHash); err != nil {
 		return nil, false, err
 	}
@@ -373,9 +388,26 @@ func CreateSupportTicket(userID int, category, content string, attachments []Sup
 		if err := lockSupportTicketStorage(tx); err != nil {
 			return err
 		}
+		var site Subsite
+		platformRequest := len(siteID) > 0 && siteID[0] > 0
+		if platformRequest {
+			if !slices.Contains(subsiteSupportCategories, category) {
+				return ErrSupportCategory
+			}
+			if err := lockForUpdate(tx).Select("id").Where("owner_id = ?", userID).First(&site, siteID[0]).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrSupportTicketNotFound
+				}
+				return err
+			}
+		}
 		var user User
-		if err := lockForUpdate(tx).Select("id", "quota").Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&user).Error; err != nil {
+		if err := lockForUpdate(tx).Select("id", "quota", "home_site_id").Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&user).Error; err != nil {
 			return err
+		}
+		ticketSiteID := user.HomeSiteID
+		if platformRequest {
+			ticketSiteID = site.ID
 		}
 		previous, err := findSupportTicketSubmission(tx, userID, requestID, requestHash, 0, true)
 		if err != nil {
@@ -385,12 +417,24 @@ func CreateSupportTicket(userID int, category, content string, attachments []Sup
 			if err := supportTicketScope(tx, userID, false).Where("id = ?", previous.TicketID).First(ticket).Error; err != nil {
 				return err
 			}
+			if ticket.SiteID != ticketSiteID || platformRequest && !ticket.PlatformOnly {
+				return ErrSupportSubmissionConflict
+			}
 			replayed = true
 			return nil
 		}
 		if category == "refund" {
+			quota := user.Quota
+			if user.HomeSiteID != 0 {
+				var wallet SubsiteWallet
+				err := tx.Where("site_id = ? AND user_id = ?", user.HomeSiteID, user.Id).Take(&wallet).Error
+				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+				quota = wallet.Available
+			}
 			// 按钱包展示单位比较原始余额，不使用显示舍入值，也不扣款或冻结余额。
-			balance := decimal.NewFromInt(int64(user.Quota))
+			balance := decimal.NewFromInt(int64(quota))
 			minimum := decimal.NewFromInt(SupportRefundMinBalance)
 			if operation_setting.GetQuotaDisplayType() != operation_setting.QuotaDisplayTypeTokens {
 				rate := operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate)
@@ -421,9 +465,14 @@ func CreateSupportTicket(userID int, category, content string, attachments []Sup
 		if err := checkSupportTicketAttachmentQuota(tx, 0, userID, attachments); err != nil {
 			return err
 		}
-		*ticket = SupportTicket{UserID: userID, Category: category, Status: SupportTicketOpen, CreatedAt: now, UpdatedAt: now, MessageCount: 1, Version: 1}
+		*ticket = SupportTicket{UserID: userID, SiteID: ticketSiteID, PlatformOnly: platformRequest, Category: category, Status: SupportTicketOpen, CreatedAt: now, UpdatedAt: now, MessageCount: 1, Version: 1}
 		if err := tx.Create(ticket).Error; err != nil {
 			return err
+		}
+		if platformRequest {
+			if err := tx.Create(&SubsiteAudit{SiteID: ticketSiteID, ActorID: userID, Action: "ticket_platform_request", SubjectID: ticket.ID}).Error; err != nil {
+				return err
+			}
 		}
 		message := &SupportTicketMessage{TicketID: ticket.ID, AuthorID: userID, Content: content, CreatedAt: now,
 			RequestID: &requestID, RequestHash: requestHash, RequestKind: "create"}
@@ -451,7 +500,7 @@ func createSupportTicketMessage(tx *gorm.DB, message *SupportTicketMessage, atta
 }
 
 // ReplySupportTicket 按全站、作者、工单的顺序取得锁，原样重试可重放已关闭工单中的回复。
-func ReplySupportTicket(ticketID, userID int, admin bool, content string, attachments []SupportTicketAttachment, requestID, requestHash string) (*SupportTicketMessage, bool, error) {
+func ReplySupportTicket(ticketID, userID int, admin bool, content string, attachments []SupportTicketAttachment, requestID, requestHash string, ownerSite ...int) (*SupportTicketMessage, bool, error) {
 	if err := validateSupportTicketSubmission(requestID, requestHash); err != nil {
 		return nil, false, err
 	}
@@ -472,11 +521,11 @@ func ReplySupportTicket(ticketID, userID int, admin bool, content string, attach
 		if err := lockForUpdate(tx).Select("id", "role").Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&user).Error; err != nil {
 			return err
 		}
-		if admin && user.Role < common.RoleAdminUser {
+		if admin && (len(ownerSite) == 0 || ownerSite[0] <= 0) && user.Role < common.RoleAdminUser {
 			return common.NewMessage("Unauthorized, insufficient privileges")
 		}
 		var ticket SupportTicket
-		if err := lockForUpdate(supportTicketScope(tx, userID, admin)).Where("id = ?", ticketID).First(&ticket).Error; err != nil {
+		if err := lockForUpdate(supportTicketScope(tx, userID, admin, ownerSite...)).Where("id = ?", ticketID).First(&ticket).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrSupportTicketNotFound
 			}
@@ -510,6 +559,11 @@ func ReplySupportTicket(ticketID, userID int, admin bool, content string, attach
 		if admin {
 			status = SupportTicketWaitingUser
 		}
+		if len(ownerSite) > 0 && ownerSite[0] > 0 {
+			if err := tx.Create(&SubsiteAudit{SiteID: ownerSite[0], ActorID: userID, Action: "ticket_reply", SubjectID: ticketID}).Error; err != nil {
+				return err
+			}
+		}
 		return tx.Model(&SupportTicket{}).Where("id = ?", ticketID).Updates(map[string]any{
 			"status": status, "updated_at": now, "last_reply_at": now, "message_count": gorm.Expr("message_count + 1"), "version": gorm.Expr("version + 1"),
 		}).Error
@@ -517,13 +571,13 @@ func ReplySupportTicket(ticketID, userID int, admin bool, content string, attach
 	return message, replayed, err
 }
 
-func SetSupportTicketStatus(ticketID, userID int, admin bool, status string) (*SupportTicket, error) {
+func SetSupportTicketStatus(ticketID, userID int, admin bool, status string, ownerSite ...int) (*SupportTicket, error) {
 	if !ValidSupportTicketStatus(status) || (!admin && status != SupportTicketClosed) {
 		return nil, ErrSupportStatus
 	}
 	ticket := &SupportTicket{}
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		result := supportTicketScope(tx, userID, admin).Where("id = ?", ticketID).Updates(map[string]any{
+		result := supportTicketScope(tx, userID, admin, ownerSite...).Where("id = ?", ticketID).Updates(map[string]any{
 			"status": status, "updated_at": time.Now().Unix(), "version": gorm.Expr("version + 1"),
 		})
 		if result.Error != nil {
@@ -532,9 +586,39 @@ func SetSupportTicketStatus(ticketID, userID int, admin bool, status string) (*S
 		if result.RowsAffected != 1 {
 			return ErrSupportTicketNotFound
 		}
+		if len(ownerSite) > 0 && ownerSite[0] > 0 {
+			if err := tx.Create(&SubsiteAudit{SiteID: ownerSite[0], ActorID: userID, Action: "ticket_status", SubjectID: ticketID}).Error; err != nil {
+				return err
+			}
+		}
 		return tx.First(ticket, ticketID).Error
 	})
 	return ticket, err
+}
+
+func EscalateSubsiteSupportTicket(siteID, ticketID, userID int) error {
+	if siteID <= 0 || ticketID <= 0 || userID <= 0 {
+		return ErrSupportTicketNotFound
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockSupportTicketStorage(tx); err != nil {
+			return err
+		}
+		now := common.GetTimestamp()
+		result := supportTicketScope(tx, userID, true, siteID).Where("id = ?", ticketID).
+			Where("status <> ?", SupportTicketClosed).
+			Updates(map[string]any{"platform_only": true, "status": SupportTicketOpen, "updated_at": now, "version": gorm.Expr("version + 1")})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrSupportTicketNotFound
+		}
+		if err := tx.Create(&SupportTicketMessage{TicketID: ticketID, AuthorID: userID, CreatedAt: now, RequestKind: "escalate", IsAdmin: true}).Error; err != nil {
+			return err
+		}
+		return tx.Create(&SubsiteAudit{SiteID: siteID, ActorID: userID, Action: "ticket_escalate", SubjectID: ticketID}).Error
+	})
 }
 
 // DeleteSupportTickets 与创建、回复共用全站写锁，提交后才能删除截图文件。

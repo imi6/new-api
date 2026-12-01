@@ -1,6 +1,8 @@
 package model
 
 import (
+	"errors"
+	"fmt"
 	"math/rand"
 	"time"
 
@@ -76,29 +78,39 @@ func userCheckinForDate(userId int, date string, bot *TelegramBotConnection) (*C
 		return nil, common.NewMessage("Check-in failed, please try again later")
 	}
 	settings := *operation_setting.GetCheckinSetting()
-	if !settings.Enabled {
-		return nil, common.NewMessage("Check-in feature is not enabled")
-	}
-	if userId <= 0 || settings.MinQuota < 0 || settings.MaxQuota < settings.MinQuota || settings.MaxQuota > common.MaxWalletQuota {
+	if userId <= 0 {
 		return nil, common.NewMessage("Check-in failed, please try again later")
 	}
-
-	quotaAwarded := settings.MinQuota
-	if settings.MaxQuota > settings.MinQuota {
-		quotaAwarded += rand.Intn(settings.MaxQuota - settings.MinQuota + 1)
+	var account User
+	if err := DB.Select("id", "home_site_id").First(&account, userId).Error; err != nil {
+		return nil, common.NewMessage("Check-in failed, please try again later")
 	}
 	checkin := &Checkin{
-		UserId:       userId,
-		CheckinDate:  date,
-		QuotaAwarded: quotaAwarded,
-		CreatedAt:    now.Unix(),
+		UserId:      userId,
+		CheckinDate: date,
+		CreatedAt:   now.Unix(),
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if account.HomeSiteID > 0 {
+			var site Subsite
+			if err := lockForUpdate(tx).Where("status = ?", SubsiteActive).First(&site, account.HomeSiteID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return common.NewMessage("Check-in feature is not enabled")
+				}
+				return err
+			}
+			if !common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false) {
+				return common.NewMessage("Check-in feature is not enabled")
+			}
+		}
 		var user User
 		if err := lockForUpdate(tx).Where("id = ? AND status = ?", userId, common.UserStatusEnabled).First(&user).Error; err != nil {
 			return common.NewMessage("Check-in failed, please try again later")
 		}
 		if date != CheckinBusinessDate(time.Now()) {
+			return common.NewMessage("Check-in failed, please try again later")
+		}
+		if user.HomeSiteID != account.HomeSiteID {
 			return common.NewMessage("Check-in failed, please try again later")
 		}
 		if bot != nil {
@@ -121,6 +133,32 @@ func userCheckinForDate(userId int, date string, bot *TelegramBotConnection) (*C
 		if count != 0 {
 			return common.NewMessage("Already checked in today")
 		}
+		if user.HomeSiteID > 0 {
+			policy, err := readSubsiteRewardPolicy(tx, user.HomeSiteID)
+			if err != nil {
+				return err
+			}
+			if !policy.Checkin.Enabled {
+				return common.NewMessage("Check-in feature is not enabled")
+			}
+			checkin.QuotaAwarded = policy.Checkin.Quota
+			if err := tx.Create(checkin).Error; err != nil {
+				return err
+			}
+			reference := fmt.Sprintf("checkin:%d:%d:%s", user.HomeSiteID, userId, date)
+			return grantSubsiteRewardTx(tx, user.HomeSiteID, userId, SubsiteRewardCheckin, reference, policy.Checkin)
+		}
+		if !settings.Enabled {
+			return common.NewMessage("Check-in feature is not enabled")
+		}
+		if settings.MinQuota < 0 || settings.MaxQuota < settings.MinQuota || settings.MaxQuota > common.MaxWalletQuota {
+			return common.NewMessage("Check-in failed, please try again later")
+		}
+		quotaAwarded := settings.MinQuota
+		if settings.MaxQuota > settings.MinQuota {
+			quotaAwarded += rand.Intn(settings.MaxQuota - settings.MinQuota + 1)
+		}
+		checkin.QuotaAwarded = quotaAwarded
 		if user.Quota > common.MaxWalletQuota-quotaAwarded || user.UnpaidQuotaBalance < 0 || user.UnpaidQuotaBalance > common.MaxWalletQuota-quotaAwarded {
 			return common.NewMessage("Check-in failed: quota update error")
 		}
@@ -148,7 +186,9 @@ func userCheckinForDate(userId int, date string, bot *TelegramBotConnection) (*C
 		return nil, err
 	}
 	// 缓存只在事务提交后更新，不能提前对外暴露未入账奖励。
-	syncCreditUserQuotaCache(userId, quotaAwarded, "checkin")
+	if account.HomeSiteID == 0 {
+		syncCreditUserQuotaCache(userId, checkin.QuotaAwarded, "checkin")
+	}
 	return checkin, nil
 }
 

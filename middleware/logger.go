@@ -32,9 +32,10 @@ func SetUpLogger(server *gin.Engine) {
 				tag = "web"
 			}
 			path := param.Path
-			// OAuth callbacks carry one-time codes and state in the query string.
-			// Redact the log value only; the handler still needs the original query.
-			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
+			// 认证回调和密码恢复链接的查询参数可包含一次性凭证。
+			requestPath := param.Request.URL.Path
+			if strings.HasPrefix(requestPath, "/api/oauth/") || strings.HasPrefix(requestPath, "/oauth/") ||
+				requestPath == "/user/reset" || requestPath == "/reset" || requestPath == "/api/reset_password" || requestPath == "/api/verification" {
 				path, _, _ = strings.Cut(path, "?")
 			} else if param.Request.URL.RawQuery != "" {
 				query := param.Request.URL.Query().Encode()

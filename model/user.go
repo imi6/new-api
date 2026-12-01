@@ -79,6 +79,7 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
 	Id                     int                        `json:"id"`
+	HomeSiteID             int                        `json:"-" gorm:"not null;default:0;index"`
 	Username               string                     `json:"username" gorm:"unique;index" validate:"max=20"`
 	Password               string                     `json:"password" gorm:"not null;" validate:"min=8,max=128"`
 	HasPassword            bool                       `json:"-" gorm:"-:all"`
@@ -124,6 +125,7 @@ type User struct {
 
 func (user *User) ToBaseUser() *UserBase {
 	cache := &UserBase{
+		HomeSiteID:  user.HomeSiteID,
 		Id:          user.Id,
 		Group:       user.Group,
 		Quota:       user.Quota,
@@ -606,7 +608,7 @@ func GetSelfUserById(id int) (*User, error) {
 		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
 		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
-		"stripe_customer", "auth_version",
+		"stripe_customer", "auth_version", "home_site_id",
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
 	}).First(&profile, "id = ?", id).Error
 	profile.User.HasPassword = profile.HasPassword
@@ -614,11 +616,23 @@ func GetSelfUserById(id int) (*User, error) {
 }
 
 func GetUserIdByAffCode(affCode string) (int, error) {
+	return GetUserIdByAffCodeForSite(affCode, 0)
+}
+
+func GetUserIdByAffCodeForSite(affCode string, siteID int) (int, error) {
+	return getUserIdByAffCodeForSite(DB, affCode, siteID)
+}
+
+func getUserIdByAffCodeForSite(db *gorm.DB, affCode string, siteID int) (int, error) {
 	if affCode == "" {
 		return 0, errors.New("affiliate code is empty")
 	}
 	var user User
-	err := DB.Select("id").First(&user, "aff_code = ?", affCode).Error
+	query := db.Select("id").Where("aff_code = ? AND home_site_id = ?", affCode, siteID)
+	if siteID > 0 {
+		query = query.Where("status = ? AND role = ?", common.UserStatusEnabled, common.RoleCommonUser)
+	}
+	err := query.Take(&user).Error
 	return user.Id, err
 }
 
@@ -749,11 +763,25 @@ func ensureEmailAvailableWithTx(tx *gorm.DB, email string, excludeUserID int) er
 func (user *User) Insert(inviterId int) error {
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		return withNormalizedEmailLock(tx, user.Email, func(tx *gorm.DB) error {
+			if user.HomeSiteID != 0 {
+				var site Subsite
+				if err := lockForUpdate(tx).First(&site, user.HomeSiteID).Error; err != nil {
+					return err
+				}
+				if site.Status != SubsiteActive {
+					return ErrSubsiteConflict
+				}
+			}
 			if err := user.prepareForInsert(tx); err != nil {
 				return err
 			}
-			user.Quota = common.QuotaForNewUser
-			user.UnpaidQuotaBalance = common.QuotaForNewUser
+			if user.HomeSiteID == 0 {
+				user.Quota = common.QuotaForNewUser
+				user.UnpaidQuotaBalance = common.QuotaForNewUser
+			} else {
+				user.Quota = 0
+				user.UnpaidQuotaBalance = 0
+			}
 			user.AffCode = common.GetRandomString(4)
 
 			// 初始化用户设置，包括默认的边栏配置
@@ -789,6 +817,9 @@ func (user *User) finishInsert(inviterId int) {
 		}
 	}
 
+	if user.HomeSiteID != 0 {
+		return
+	}
 	if common.QuotaForNewUser > 0 {
 		RecordLog(user.Id, LogTypeSystem, common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForNewUser)}))
 	}
@@ -818,8 +849,13 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		if err := user.prepareForInsert(tx); err != nil {
 			return err
 		}
-		user.Quota = common.QuotaForNewUser
-		user.UnpaidQuotaBalance = common.QuotaForNewUser
+		if user.HomeSiteID == 0 {
+			user.Quota = common.QuotaForNewUser
+			user.UnpaidQuotaBalance = common.QuotaForNewUser
+		} else {
+			user.Quota = 0
+			user.UnpaidQuotaBalance = 0
+		}
 		user.AffCode = common.GetRandomString(4)
 
 		// 初始化用户设置
@@ -846,6 +882,9 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 			createdUser.Update(false)
 			common.SysLog(common.LogText("initialized the sidebar config for new user %s (role: %d)", createdUser.Username, createdUser.Role))
 		}
+	}
+	if user.HomeSiteID != 0 {
+		return
 	}
 
 	if common.QuotaForNewUser > 0 {
@@ -922,6 +961,7 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 	}
 	if err = tx.Model(&current).Omit(
 		"access_token",
+		"home_site_id",
 		"quota",
 		"used_quota",
 		"request_count",
@@ -1386,7 +1426,7 @@ func ValidateAccessToken(token string) (*User, error) {
 
 // GetUserQuota gets quota from Redis first, falls back to DB if needed
 func GetUserQuota(id int, fromDB bool) (quota int, err error) {
-	if !fromDB && common.RedisEnabled {
+	if !fromDB && common.RedisEnabled && !common.SubsiteSQLWalletEnabled {
 		return getUserQuotaCache(id)
 	}
 	err = DB.Model(&User{}).Where("id = ?", id).Select("quota").Find(&quota).Error
@@ -1480,7 +1520,7 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 	if err := common.ValidateWalletQuota(quota); err != nil {
 		return err
 	}
-	if !db && common.BatchUpdateEnabled {
+	if !db && common.BatchUpdateEnabled && !common.SubsiteSQLWalletEnabled {
 		addNewRecord(BatchUpdateTypeUserQuota, id, quota)
 		gopool.Go(func() {
 			if err := cacheIncrUserQuota(id, int64(quota)); err != nil {
@@ -1539,7 +1579,7 @@ func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 			common.SysLog(common.LogText("failed to decrease user quota: %s", err.Error()))
 		}
 	})
-	if !db && common.BatchUpdateEnabled {
+	if !db && common.BatchUpdateEnabled && !common.SubsiteSQLWalletEnabled {
 		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
 		return nil
 	}

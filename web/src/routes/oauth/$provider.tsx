@@ -24,10 +24,14 @@ import {
 } from '@tanstack/react-router'
 import type { AxiosRequestConfig } from 'axios'
 import i18next from 'i18next'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { OAuthCallbackScreen } from '@/features/auth/components/oauth-callback-screen'
+import {
+  SubsiteOAuthEnrollmentForm,
+  type SubsiteOAuthEnrollment,
+} from '@/features/auth/components/subsite-oauth-enrollment-form'
 import {
   OAUTH_POPUP_CALLBACK_MESSAGE,
   OAUTH_POPUP_RESULT_MESSAGE,
@@ -55,6 +59,10 @@ type OAuthRequestConfig = AxiosRequestConfig & {
   skipAuthRefresh?: boolean
 }
 
+type OAuthLoginResponse = Omit<LoginResponse, 'data'> & {
+  data: LoginResponse['data'] | SubsiteOAuthEnrollment
+}
+
 interface OAuthPopupResult {
   intent: 'bind' | 'verify'
   type: typeof OAUTH_POPUP_RESULT_MESSAGE
@@ -69,14 +77,20 @@ function OAuthCallback() {
   const { handleLoginResult } = useAuthRedirect()
   const loginExchange = useRef<{
     key: string
-    request: Promise<{ data: LoginResponse }>
+    request: Promise<{ data: OAuthLoginResponse }>
   } | null>(null)
   const completedLogin = useRef<string | null>(null)
+  const [enrollment, setEnrollment] = useState<{
+    flow: SubsiteOAuthEnrollment
+    redirectTo?: string
+  } | null>(null)
   const { provider } = useParams({ from: '/oauth/$provider' }) as {
     provider: string
   }
   const search = useSearch({ from: '/oauth/$provider' }) as {
     code?: string
+    authCode?: string
+    subsite_handoff?: string
     state?: string
     error?: string
     error_description?: string
@@ -102,7 +116,9 @@ function OAuthCallback() {
   useEffect(() => {
     if (typeof window === 'undefined') return
 
-    const code = search.code ?? ''
+    const code =
+      search.code ?? (provider === 'dingtalk' ? search.authCode : '') ?? ''
+    const handoff = search.subsite_handoff
     const state = callbackState
     const telegramCallback =
       provider === 'telegram'
@@ -197,13 +213,13 @@ function OAuthCallback() {
       void navigate({ href, replace: true })
     }
 
-    if (!code && !search.error) {
+    if (!code && !handoff && !search.error) {
       toast.error(i18next.t('Missing code'))
       safeNavigate('/sign-in', '/sign-in')
       return
     }
 
-    const loginKey = `${provider}:${state}:${code}`
+    const loginKey = `${provider}:${state}:${code}:${handoff ?? ''}`
     if (completedLogin.current === loginKey) return
     let active = true
     void (async () => {
@@ -211,6 +227,7 @@ function OAuthCallback() {
         const config: OAuthRequestConfig = {
           params: {
             code: code || undefined,
+            subsite_handoff: handoff,
             state,
             error: search.error,
             error_description: search.error_description,
@@ -221,19 +238,24 @@ function OAuthCallback() {
         if (loginExchange.current?.key !== loginKey) {
           loginExchange.current = {
             key: loginKey,
-            request: api.get<LoginResponse>(`/api/oauth/${provider}`, config),
+            request: api.get<OAuthLoginResponse>(
+              `/api/oauth/${provider}`,
+              config
+            ),
           }
         }
         const response = await loginExchange.current.request
         if (!active) return
         if (response.data?.success) {
           completedLogin.current = loginKey
-          if (
-            await handleLoginResult(
-              response.data.data,
-              search.redirect ?? consumeOAuthLoginRedirect(state) ?? undefined
-            )
-          ) {
+          const redirectTo =
+            search.redirect ?? consumeOAuthLoginRedirect(state) ?? undefined
+          const result = response.data.data
+          if (result && 'require_verified_email' in result) {
+            setEnrollment({ flow: result, redirectTo })
+            return
+          }
+          if (await handleLoginResult(result, redirectTo)) {
             toast.success(i18next.t('Signed in successfully!'))
           }
           return
@@ -263,6 +285,8 @@ function OAuthCallback() {
     handleLoginResult,
     provider,
     search.code,
+    search.authCode,
+    search.subsite_handoff,
     search.error,
     search.error_code,
     search.error_description,
@@ -271,6 +295,18 @@ function OAuthCallback() {
     search.telegram_bind,
   ])
 
+  if (enrollment) {
+    return (
+      <SubsiteOAuthEnrollmentForm
+        enrollment={enrollment.flow}
+        onLogin={async (result) => {
+          if (await handleLoginResult(result, enrollment.redirectTo)) {
+            toast.success(i18next.t('Signed in successfully!'))
+          }
+        }}
+      />
+    )
+  }
   return <OAuthCallbackScreen provider={provider} mode={mode} />
 }
 

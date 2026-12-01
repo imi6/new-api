@@ -1,6 +1,8 @@
 package service
 
 import (
+	"errors"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
@@ -9,8 +11,73 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const subsiteQuotesKey = "subsite_quotes"
+
+// TokenModelLimitAllows 按精确名称、通配模型名称和路由归一化名称校验密钥的模型权限。
+func TokenModelLimitAllows(limit map[string]bool, modelName string) bool {
+	return limit[modelName] || limit[ratio_setting.FormatMatchingModelName(modelName)] ||
+		limit[ratio_setting.RoutingMatchModelName(modelName)]
+}
+
+func RequestSubsiteQuotes(c *gin.Context) (map[string]model.SubsiteQuote, error) {
+	if c == nil || c.Request == nil {
+		return nil, nil
+	}
+	request, _ := model.GetSubsiteRequest(c.Request.Context())
+	if request.Site == nil {
+		return nil, nil
+	}
+	if cached, ok := c.Get(subsiteQuotesKey); ok {
+		return cached.(map[string]model.SubsiteQuote), nil
+	}
+	quotes, err := model.GetSubsiteQuotes(c.Request.Context(), request.Site.ID, c.GetInt("id"))
+	if err == nil {
+		c.Set(subsiteQuotesKey, quotes)
+	}
+	return quotes, err
+}
+
+func RequestSubsiteQuote(c *gin.Context, group string) (model.SubsiteQuote, error) {
+	quotes, err := RequestSubsiteQuotes(c)
+	if err != nil {
+		return model.SubsiteQuote{}, err
+	}
+	quote, ok := quotes[common.CurrentGroupName(group)]
+	if !ok {
+		return model.SubsiteQuote{}, errors.New("subsite group is unavailable")
+	}
+	return quote, nil
+}
+
 func GetUserUsableGroups(userGroup string) map[string]string {
 	return setting.GetUserUsableGroupsForUser(userGroup)
+}
+
+func GetRequestUsableGroups(c *gin.Context, userGroup string) (map[string]string, map[string]model.SubsiteQuote, error) {
+	quotes, err := RequestSubsiteQuotes(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	usable := GetUserUsableGroups(userGroup)
+	if quotes == nil {
+		return usable, nil, nil
+	}
+	result := make(map[string]string, len(quotes))
+	for group, quote := range quotes {
+		if description, ok := common.LookupRenamedGroup(group, func(name string) (string, bool) {
+			description, exists := usable[name]
+			return description, exists
+		}); ok {
+			if quote.Description != "" {
+				description = quote.Description
+			}
+			result[group] = description
+		}
+	}
+	if description, ok := usable["auto"]; ok && len(GetRequestAutoGroups(c, userGroup)) > 0 {
+		result["auto"] = description
+	}
+	return result, quotes, nil
 }
 
 // GroupInUserUsableGroups 改名期间同一分组可能以别名出现在令牌或配置里，任一名字可用即可。
@@ -74,14 +141,30 @@ func FilterUserTokenAutoGroups(userGroup string, groups []string) []string {
 // global Auto list; a present (even empty) value is an explicit token snapshot.
 func GetRequestAutoGroups(c *gin.Context, userGroup string) []string {
 	value, ok := common.GetContextKey(c, constant.ContextKeyTokenAutoGroups)
+	var result []string
 	if !ok {
-		return GetUserAutoGroup(userGroup)
+		result = GetUserAutoGroup(userGroup)
+	} else {
+		groups, valid := value.([]string)
+		if !valid {
+			return []string{}
+		}
+		result = FilterUserTokenAutoGroups(userGroup, groups)
 	}
-	groups, ok := value.([]string)
-	if !ok {
+	quotes, err := RequestSubsiteQuotes(c)
+	if err != nil {
 		return []string{}
 	}
-	return FilterUserTokenAutoGroups(userGroup, groups)
+	if quotes == nil {
+		return result
+	}
+	authorized := make([]string, 0, len(result))
+	for _, group := range result {
+		if _, ok := quotes[common.CurrentGroupName(group)]; ok {
+			authorized = append(authorized, group)
+		}
+	}
+	return authorized
 }
 
 // GetGroupsEnabledModels 按 groups 顺序获取各分组启用的模型并去重

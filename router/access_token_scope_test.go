@@ -38,6 +38,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user-agreement",
 	"GET /api/privacy-policy",
 	"GET /api/about",
+	"GET /api/contact",
 	"GET /api/home_page_content",
 	"GET /api/ratio_config",
 	"GET /api/user/groups",
@@ -58,10 +59,15 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/oauth/wechat",
 	"GET /api/oauth/telegram/login",
 	"GET /api/oauth/telegram/bind/:flow_token",
+	"GET /api/oauth/subsite/start/:provider",
+	"GET /api/oauth/subsite/callback/:provider",
+	"POST /api/oauth/subsite/enrollment/email",
+	"POST /api/oauth/subsite/enrollment/complete",
 
 	// Browser session cookie endpoints.
 	"POST /api/user/auth/refresh",
 	"POST /api/user/auth/logout",
+	"POST /api/telegram-bot/webhook",
 
 	// Payment callbacks.
 	"POST /api/stripe/webhook",

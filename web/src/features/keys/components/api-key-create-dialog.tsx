@@ -56,6 +56,8 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ChannelTypeLogo } from '@/features/channels/components/channel-type-badge'
+import { teamKeys, teams } from '@/features/subsites/teams-api'
+import { useStatus } from '@/hooks/use-status'
 import { getUserGroups, getUserModels } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { quotaUnitsToEditableAmount } from '@/lib/format'
@@ -66,6 +68,7 @@ import {
   translateServerText,
 } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   createApiKey,
@@ -150,7 +153,10 @@ export function ApiKeyCreateDialog({
   const { t } = useTranslation()
   const { triggerRefresh } = useApiKeys()
   const isUpdate = currentRow !== undefined
+  const { status } = useStatus()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const [name, setName] = useState('')
+  const [teamId, setTeamId] = useState(0)
   const [quota, setQuota] = useState('')
   const [validDays, setValidDays] = useState('')
   const [loadedDays, setLoadedDays] = useState('')
@@ -172,6 +178,24 @@ export function ApiKeyCreateDialog({
   const [initialGroupApplied, setInitialGroupApplied] = useState(false)
   const crossGroupRetryLabelId = useId()
   const crossGroupRetryDescriptionId = useId()
+  const teamLabelId = useId()
+
+  const teamQuery = useQuery({
+    queryKey: teamKeys.keyOptions(userId),
+    queryFn: ({ signal }) => teams.keyOptions(signal),
+    enabled:
+      open &&
+      !isUpdate &&
+      !!status?.subsite_id &&
+      status.subsite_commerce_enabled === true,
+  })
+  const teamOptions = [
+    { value: '0', label: t('Personal balance') },
+    ...(teamQuery.data ?? []).map((team) => ({
+      value: String(team.id),
+      label: team.name,
+    })),
+  ]
 
   const { data: modelsData } = useQuery({
     queryKey: ['user-models'],
@@ -223,14 +247,20 @@ export function ApiKeyCreateDialog({
           ratio: number | string
           ratio_change?: GroupRatioChange
           badges?: GroupLabel[]
+          display_name?: string
+          sort_order?: number
         },
       ]
     >
     return entries
       .filter(([key]) => key !== 'auto')
+      .sort(
+        ([, left], [, right]) =>
+          (left.sort_order ?? 0) - (right.sort_order ?? 0)
+      )
       .map(([key, info]) => ({
         value: key,
-        label: key,
+        label: info.display_name || key,
         desc: info.desc ? translateServerText(t, info.desc) : '',
         ratio: info.ratio,
         ratioChange: info.ratio_change,
@@ -250,7 +280,7 @@ export function ApiKeyCreateDialog({
   const platforms = useMemo(() => {
     const counts = new Map<string, number>()
     for (const group of groups) {
-      const name = apiKeyGroupPlatform(group.label, platformMap)
+      const name = apiKeyGroupPlatform(group.value, platformMap)
       counts.set(name, (counts.get(name) ?? 0) + 1)
     }
     return [...counts.entries()].sort((left, right) => {
@@ -264,11 +294,12 @@ export function ApiKeyCreateDialog({
   const visibleGroups = useMemo(() => {
     const query = search.trim().toLowerCase()
     const filtered = groups.filter((group) => {
-      const groupPlatform = apiKeyGroupPlatform(group.label, platformMap)
+      const groupPlatform = apiKeyGroupPlatform(group.value, platformMap)
       if (platform !== ALL_PLATFORMS && groupPlatform !== platform) return false
       if (!query) return true
       return (
         group.label.toLowerCase().includes(query) ||
+        group.value.toLowerCase().includes(query) ||
         group.desc?.toLowerCase().includes(query) ||
         platformLabel(groupPlatform, t).toLowerCase().includes(query)
       )
@@ -291,6 +322,7 @@ export function ApiKeyCreateDialog({
   useEffect(() => {
     if (open) return
     setName('')
+    setTeamId(0)
     setQuota('')
     setValidDays('')
     setLoadedDays('')
@@ -323,7 +355,7 @@ export function ApiKeyCreateDialog({
       )
       return
     }
-    setPlatform(apiKeyGroupPlatform(group.label, platformMap))
+    setPlatform(apiKeyGroupPlatform(group.value, platformMap))
     setChannelMode('primary')
     setPreview(group.value)
   }, [
@@ -518,9 +550,19 @@ export function ApiKeyCreateDialog({
         // for a single group.
         cross_group_retry: crossGroupRetry,
       })
+      if (
+        !currentRow &&
+        teamId > 0 &&
+        !teamQuery.data?.some((team) => team.id === teamId)
+      ) {
+        toast.error(t('This team is no longer available'))
+        return
+      }
       const result = currentRow
         ? await updateApiKey({ ...payload, id: currentRow.id })
-        : await createApiKey(payload)
+        : await createApiKey(
+            teamId > 0 ? { ...payload, team_id: teamId } : payload
+          )
       if (!result.success) {
         handleServerError(
           result,
@@ -555,6 +597,37 @@ export function ApiKeyCreateDialog({
       contentHeight='auto'
     >
       <div className='flex flex-col gap-4'>
+        {!isUpdate && teamOptions.length > 1 && (
+          <div className='flex flex-col gap-1.5 text-sm sm:max-w-xs'>
+            <span className='font-medium' id={teamLabelId}>
+              {t('Billing account')}
+            </span>
+            <Select
+              items={teamOptions}
+              value={String(teamId)}
+              onValueChange={(value) => setTeamId(Number(value ?? 0))}
+            >
+              <SelectTrigger aria-labelledby={teamLabelId}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {teamOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {isUpdate &&
+          (apiKeyData?.data?.team_id ?? currentRow.team_id ?? 0) > 0 && (
+            <p className='text-muted-foreground text-sm'>
+              {t('Team #{{id}}', {
+                id: apiKeyData?.data?.team_id ?? currentRow.team_id,
+              })}
+            </p>
+          )}
         <div
           className={cn(
             'grid gap-3',
@@ -754,7 +827,7 @@ export function ApiKeyCreateDialog({
                           <span className='flex min-w-0 flex-nowrap items-center gap-1.5'>
                             <PlatformIcon
                               name={apiKeyGroupPlatform(
-                                group.label,
+                                group.value,
                                 platformMap
                               )}
                             />
@@ -803,7 +876,7 @@ export function ApiKeyCreateDialog({
                 <div>
                   <p className='text-muted-foreground text-xs'>
                     {platformLabel(
-                      apiKeyGroupPlatform(previewGroup.label, platformMap),
+                      apiKeyGroupPlatform(previewGroup.value, platformMap),
                       t
                     )}
                   </p>

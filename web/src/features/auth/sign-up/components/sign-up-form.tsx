@@ -30,7 +30,6 @@ import {
   PasswordConfirmationStatus,
   PasswordStrength,
 } from '@/components/password-strength'
-import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -43,6 +42,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { register, wechatLoginByCode } from '@/features/auth/api'
+import { AuthCaptcha } from '@/features/auth/components/auth-captcha'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { registerFormSchema } from '@/features/auth/constants'
@@ -90,6 +90,7 @@ export function SignUpForm({
   } = useEmailVerification({
     turnstileToken,
     validateTurnstile,
+    onTurnstileSubmitted: resetTurnstile,
   })
 
   const form = useForm<z.infer<typeof registerFormSchema>>({
@@ -118,6 +119,7 @@ export function SignUpForm({
     true
   const hasWeChatLogin = Boolean(status?.wechat_login)
   const turnstileReady = !isTurnstileEnabled || Boolean(turnstileToken)
+  const turnstileRequiredForRegistration = !status?.subsite_id
 
   const wechatQrCodeUrl = useMemo(() => {
     return (
@@ -166,8 +168,12 @@ export function SignUpForm({
       }
     }
 
-    if (!validateTurnstile()) return
-
+    let submittedTurnstileToken: string | undefined
+    if (turnstileRequiredForRegistration) {
+      if (!validateTurnstile()) return
+      submittedTurnstileToken = turnstileToken
+      resetTurnstile()
+    }
     setIsLoading(true)
     try {
       const res = await register({
@@ -176,7 +182,7 @@ export function SignUpForm({
         email: data.email || undefined,
         verification_code: verificationCode || undefined,
         aff_code: getAffiliateCode(),
-        turnstile: turnstileToken,
+        turnstile: submittedTurnstileToken,
       })
 
       if (res?.success) {
@@ -194,11 +200,10 @@ export function SignUpForm({
     }
   }
 
-  async function handleSendVerificationCode() {
-    if (await sendCode(emailValue || '')) {
-      setTurnstileToken('')
-      setTurnstileWidgetKey((current) => current + 1)
-    }
+  function resetTurnstile() {
+    if (!isTurnstileEnabled) return
+    setTurnstileToken('')
+    setTurnstileWidgetKey((current) => current + 1)
   }
 
   const handleOpenWeChatDialog = () => {
@@ -366,7 +371,7 @@ export function SignUpForm({
                   !emailValue ||
                   !turnstileReady
                 }
-                onClick={handleSendVerificationCode}
+                onClick={() => void sendCode(emailValue || '')}
               >
                 {verificationCodeAction}
               </Button>
@@ -377,10 +382,11 @@ export function SignUpForm({
         {/* Turnstile */}
         {isTurnstileEnabled && (
           <div className='mt-2'>
-            <Turnstile
+            <AuthCaptcha
               key={turnstileWidgetKey}
               siteKey={turnstileSiteKey}
               onVerify={setTurnstileToken}
+              onExpire={() => setTurnstileToken('')}
             />
           </div>
         )}
@@ -398,8 +404,9 @@ export function SignUpForm({
           className='mt-2 w-full justify-center gap-2'
           disabled={
             isLoading ||
+            isSendingCode ||
             (requiresLegalConsent && !agreedToLegal) ||
-            !turnstileReady
+            (turnstileRequiredForRegistration && !turnstileReady)
           }
         >
           {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}
@@ -409,7 +416,13 @@ export function SignUpForm({
         {oauthRegisterEnabled && (
           <OAuthProviders
             status={status}
-            disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
+            turnstile={status?.subsite_id ? turnstileToken : undefined}
+            onTurnstileSubmitted={resetTurnstile}
+            disabled={
+              isLoading ||
+              isSendingCode ||
+              (requiresLegalConsent && !agreedToLegal)
+            }
             onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
             isWeChatLoading={isWeChatSubmitting}
             className='pt-2'

@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -81,10 +82,20 @@ func newResponsesWSRequestRunner(c *gin.Context) relay.ResponsesWSRequestRunner 
 		headers.Del(name)
 	}
 	remoteAddr := net.JoinHostPort(c.ClientIP(), "0")
+	subsite, _ := model.GetSubsiteRequest(c.Request.Context())
 	return func(request *http.Request, requestID string, handle func(*gin.Context) *types.NewAPIError) *types.NewAPIError {
 		state := &responsesWSRequestState{requestID: requestID, handle: handle}
 		ctx := context.WithValue(request.Context(), responsesWSRequestContextKey{}, state)
 		ctx = context.WithValue(ctx, common.RequestIdKey, requestID)
+		if subsite.Site != nil {
+			site, domain, err := model.ResolveSubsiteHost(ctx, subsite.Host)
+			if err != nil || site == nil || site.ID != subsite.Site.ID || site.Status != model.SubsiteActive || domain == nil || subsite.Domain == nil || domain.ID != subsite.Domain.ID {
+				return types.NewErrorWithStatusCode(errors.New("Subsite API is unavailable"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+			}
+			current := subsite
+			current.Site, current.Domain = site, domain
+			ctx = model.WithSubsiteRequest(ctx, current)
+		}
 		request = request.Clone(ctx)
 		request.Method = http.MethodPost
 		request.URL.Path = "/v1/responses"

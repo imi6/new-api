@@ -11,10 +11,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const userCacheSchemaVersion = 2
+const userCacheSchemaVersion = 3
 
 type UserBase struct {
 	Id             int    `json:"id"`
+	HomeSiteID     int    `json:"home_site_id"`
 	Group          string `json:"group"`
 	Email          string `json:"email"`
 	Quota          int    `json:"quota"`
