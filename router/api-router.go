@@ -20,7 +20,9 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter := router.Group("/api")
 	apiRouter.Use(middleware.RouteTag("api"))
 	apiRouter.Use(func(c *gin.Context) {
-		if c.Request.Method != http.MethodPost || !strings.HasPrefix(c.FullPath(), "/api/support/") {
+		path := c.FullPath()
+		if c.Request.Method != http.MethodPost || !(strings.HasPrefix(path, "/api/support/") ||
+			path == "/api/subsites/:id/owner/platform-tickets" || path == "/api/subsites/:id/owner/tickets/:ticketId/messages") {
 			return
 		}
 		// 在响应包装和鉴权之前限制读取时间，提前拒绝的请求也不能无限拖住请求体排空。
@@ -47,6 +49,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/setup", controller.GetSetup)
 		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)
 		apiRouter.GET("/status", controller.GetStatus)
+		registerSubsiteRoutes(apiRouter)
 		apiRouter.GET("/uptime/status", controller.GetUptimeKumaStatus)
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
 		apiRouter.GET("/status/test", middleware.AdminAuth(), controller.TestStatus)
@@ -104,6 +107,10 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.POST("/user/reset", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.ResetPassword)
 		// OAuth routes - specific routes must come before :provider wildcard
 		apiRouter.POST("/oauth/state", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TryUserAuth(), anonymousRequestBodyLimit, controller.GenerateOAuthCode)
+		apiRouter.POST("/oauth/subsite/enrollment/email", middleware.CriticalRateLimit(), middleware.EmailVerificationRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.SendSubsiteOAuthEnrollmentEmail)
+		apiRouter.POST("/oauth/subsite/enrollment/complete", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.CompleteSubsiteOAuthEnrollment)
+		apiRouter.GET("/oauth/subsite/start/:provider", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.StartInheritedSubsiteOAuth)
+		apiRouter.GET("/oauth/subsite/callback/:provider", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.FinishInheritedSubsiteOAuth)
 		apiRouter.POST("/oauth/email/bind/start", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-security"), middleware.EmailVerificationRateLimit(), middleware.DisableCache(), controller.EmailBindStart)
 		apiRouter.POST("/oauth/email/bind/resend", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-security"), middleware.EmailVerificationRateLimit(), middleware.DisableCache(), controller.EmailBindResend)
 		apiRouter.POST("/oauth/email/bind", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-security"), middleware.DisableCache(), controller.EmailBind)

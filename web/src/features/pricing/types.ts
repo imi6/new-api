@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { GroupPresentation } from '@/components/group-labels-context'
 import type { GroupRatioChange } from '@/components/ratio-change-badge'
 import type { GroupLabel } from '@/lib/group-labels'
 
@@ -140,6 +141,7 @@ export type PricingData = {
   /** Platforms an administrator assigned to shown groups, as channel type ids. */
   group_platforms?: Record<string, string>
   group_badges?: Record<string, GroupLabel[]>
+  group_presentation?: GroupPresentation
   usable_group: Record<string, { desc: string; ratio: number }>
   supported_endpoint: Record<string, string>
   auto_groups: string[]

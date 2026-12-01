@@ -362,6 +362,27 @@ func EnabledListModels(c *gin.Context) {
 
 func RetrieveModel(c *gin.Context, modelType int) {
 	modelId := c.Param("model")
+	request, _ := model.GetSubsiteRequest(c.Request.Context())
+	if request.Site != nil {
+		groups, err := getModelListGroups(c)
+		allowed := err == nil && slices.Contains(service.GetGroupsEnabledModels(groups.ownerGroups), modelId)
+		if allowed && common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
+			value, _ := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
+			limits, _ := value.(map[string]bool)
+			allowed = limits[modelId] || limits[ratio_setting.RoutingMatchModelName(modelId)]
+		}
+		if !allowed || !helper.HasModelBillingConfig(modelId) {
+			c.JSON(http.StatusNotFound, gin.H{"error": types.OpenAIError{Message: "Model not found", Type: "invalid_request_error", Code: "model_not_found"}})
+			return
+		}
+		aiModel := buildOpenAIModel(modelId, getPreferredModelOwners([]string{modelId}, groups.ownerGroups))
+		if modelType == constant.ChannelTypeAnthropic {
+			c.JSON(http.StatusOK, dto.AnthropicModel{ID: aiModel.Id, CreatedAt: time.Unix(int64(aiModel.Created), 0).UTC().Format(time.RFC3339), DisplayName: aiModel.Id, Type: "model"})
+			return
+		}
+		c.JSON(http.StatusOK, aiModel)
+		return
+	}
 	if aiModel, ok := openAIModelsMap[modelId]; ok {
 		switch modelType {
 		case constant.ChannelTypeAnthropic:

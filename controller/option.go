@@ -228,6 +228,10 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorT(c, "Use the U withdrawal settings page to update these rules")
 		return
 	}
+	if strings.EqualFold(option.Key, model.SubsiteApplicationFeeOptionKey) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid request"))
+		return
+	}
 	switch option.Value.(type) {
 	case bool:
 		option.Value = common.Interface2String(option.Value.(bool))

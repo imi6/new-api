@@ -24,10 +24,111 @@ import { api, type RefreshOutcome } from '@/lib/api'
 import type { AuthBundle } from '@/stores/auth-store'
 
 import { executeLogout } from './api'
+import { useEmailVerification } from './hooks/use-email-verification'
 import { useOAuthLogin } from './hooks/use-oauth-login'
 import { consumeOAuthLoginRedirect } from './lib/oauth-callback-mode'
 
 afterEach(() => vi.restoreAllMocks())
+
+test('分站 GitHub 登录使用服务端签发的授权地址并传递人机验证', async () => {
+  vi.spyOn(window, 'localStorage', 'get').mockReturnValue(window.sessionStorage)
+  const authorizationUrl =
+    'https://github.com/login/oauth/authorize?code_challenge=server-pkce'
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/user/auth/logout') return { data: { success: true } }
+    if (url === '/api/oauth/state') {
+      return {
+        data: {
+          success: true,
+          data: {
+            flow_token: 'subsite-github-state',
+            authorization_url: authorizationUrl,
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected POST ${url}`)
+  })
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const { result } = renderHook(() =>
+    useOAuthLogin(
+      { subsite_id: 7, github_client_id: 'configured-client' },
+      '/dashboard',
+      'verified-human'
+    )
+  )
+  await act(() => result.current.handleGitHubLogin())
+  expect(post).toHaveBeenCalledWith(
+    '/api/oauth/state',
+    expect.objectContaining({
+      provider: 'github',
+      intent: 'login',
+      turnstile: 'verified-human',
+    }),
+    expect.anything()
+  )
+  expect(open).toHaveBeenCalledWith(authorizationUrl, '_self')
+  expect(consumeOAuthLoginRedirect('subsite-github-state')).toBe('/dashboard')
+})
+
+test.each(['github', 'google'] as const)(
+  '分站 %s 授权请求失败后刷新已提交的人机验证',
+  async (provider) => {
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue(
+      window.sessionStorage
+    )
+    vi.spyOn(toast, 'error').mockImplementation(() => '')
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/user/auth/logout') return { data: { success: true } }
+      throw new Error('Authorization response was lost')
+    })
+    const refreshCaptcha = vi.fn()
+    const { result } = renderHook(() =>
+      useOAuthLogin({ subsite_id: 7 }, undefined, 'captcha', refreshCaptcha)
+    )
+
+    await act(() =>
+      provider === 'github'
+        ? result.current.handleGitHubLogin()
+        : result.current.handleGoogleLogin()
+    )
+
+    expect(post).toHaveBeenCalledWith(
+      '/api/oauth/state',
+      expect.objectContaining({ provider, turnstile: 'captcha' }),
+      expect.anything()
+    )
+    expect(refreshCaptcha).toHaveBeenCalledOnce()
+  }
+)
+
+test('注册验证码发送失败后刷新已提交的人机验证', async () => {
+  vi.spyOn(toast, 'error').mockImplementation(() => '')
+  const get = vi
+    .spyOn(api, 'get')
+    .mockRejectedValue(new Error('Email response was lost'))
+  const refreshCaptcha = vi.fn()
+  const { result } = renderHook(() =>
+    useEmailVerification({
+      turnstileToken: 'captcha',
+      validateTurnstile: () => true,
+      onTurnstileSubmitted: refreshCaptcha,
+    })
+  )
+
+  await act(async () => {
+    await result.current.sendCode('new-user@example.com')
+  })
+
+  expect(get).toHaveBeenCalledWith(
+    '/api/verification',
+    expect.objectContaining({
+      params: { email: 'new-user@example.com', turnstile: 'captcha' },
+    })
+  )
+  expect(refreshCaptcha).toHaveBeenCalledOnce()
+  expect(result.current.isActive).toBe(false)
+})
 
 test.each([true, false])(
   'starts Telegram OAuth only when configuration is ready: %s',

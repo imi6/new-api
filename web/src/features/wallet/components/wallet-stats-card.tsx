@@ -32,6 +32,7 @@ interface WalletStatsCardProps {
 
 export function WalletStatsCard(props: WalletStatsCardProps) {
   const { t } = useTranslation()
+  const disputedQuota = props.user?.disputed_quota ?? 0
   if (props.loading) {
     return (
       <div className='grid grid-cols-3 divide-x rounded-lg border'>
@@ -54,7 +55,10 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
     tone: IconBadgeTone
   }[] = [
     {
-      label: t('Current Balance'),
+      label:
+        props.user?.disputed_quota === undefined
+          ? t('Current Balance')
+          : t('Available balance'),
       value: formatQuota(props.user?.quota ?? 0),
       description: t('Remaining quota'),
       icon: WalletCards,
@@ -95,6 +99,11 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
           <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
             {item.description}
           </div>
+          {item.icon === WalletCards && disputedQuota > 0 && (
+            <p className='text-muted-foreground mt-1 text-xs'>
+              {t('Frozen by payment disputes')} {formatQuota(disputedQuota)}
+            </p>
+          )}
         </div>
       ))}
     </div>

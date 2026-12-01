@@ -95,14 +95,14 @@ type PerfMetricGroupBucket struct {
 }
 
 // GetPerfMetricGroupBuckets sums stored relay metrics by group and bucket.
-func GetPerfMetricGroupBuckets(groups []string, startTs int64, endTs int64) ([]PerfMetricGroupBucket, error) {
+func GetPerfMetricGroupBuckets(siteID int, groups []string, startTs int64, endTs int64) ([]PerfMetricGroupBucket, error) {
 	var rows []PerfMetricGroupBucket
 	if len(groups) == 0 {
 		return rows, nil
 	}
 	err := DB.Model(&PerfMetric{}).
 		Select(commonGroupCol+" AS group_name, bucket_ts, SUM(request_count) AS request_count, SUM(success_count) AS success_count, SUM(ttft_sum_ms) AS ttft_sum_ms, SUM(ttft_count) AS ttft_count, SUM(input_tokens) AS input_tokens, SUM(cache_read_tokens) AS cache_read_tokens").
-		Where(commonGroupCol+" IN ? AND bucket_ts >= ? AND bucket_ts <= ?", groups, startTs, endTs).
+		Where("site_id = ? AND "+commonGroupCol+" IN ? AND bucket_ts >= ? AND bucket_ts <= ?", siteID, groups, startTs, endTs).
 		Group(commonGroupCol + ", bucket_ts").
 		Find(&rows).Error
 	return rows, err
@@ -116,14 +116,14 @@ type PerfMetricGroupModel struct {
 }
 
 // GetPerfMetricGroupModels sums stored relay requests by group and model.
-func GetPerfMetricGroupModels(groups []string, startTs int64, endTs int64) ([]PerfMetricGroupModel, error) {
+func GetPerfMetricGroupModels(siteID int, groups []string, startTs int64, endTs int64) ([]PerfMetricGroupModel, error) {
 	var rows []PerfMetricGroupModel
 	if len(groups) == 0 {
 		return rows, nil
 	}
 	err := DB.Model(&PerfMetric{}).
 		Select(commonGroupCol+" AS group_name, model_name, SUM(request_count) AS request_count").
-		Where(commonGroupCol+" IN ? AND bucket_ts >= ? AND bucket_ts <= ?", groups, startTs, endTs).
+		Where("site_id = ? AND "+commonGroupCol+" IN ? AND bucket_ts >= ? AND bucket_ts <= ?", siteID, groups, startTs, endTs).
 		Group(commonGroupCol + ", model_name").
 		Find(&rows).Error
 	return rows, err

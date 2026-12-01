@@ -1,10 +1,12 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 )
 
 // ---------------------------------------------------------------------------
@@ -31,6 +33,75 @@ type FundingSource interface {
 // BillingSession 据此映射为 ErrorCodeInsufficientUserQuota，
 // 使 wallet_first 等计费偏好可以回退到订阅。
 var ErrInsufficientWalletQuota = errors.New("wallet quota insufficient")
+
+type subsiteFunding struct {
+	info     *relaycommon.RelayInfo
+	ctx      context.Context
+	consumed int
+}
+
+func (f *subsiteFunding) Source() string { return BillingSourceSubsiteWallet }
+
+func (f *subsiteFunding) PreConsume(amount int) error {
+	tokenID := f.info.TokenId
+	if f.info.IsPlayground {
+		tokenID = 0
+	}
+	err := model.ReserveSubsiteQuota(f.info.SubsiteID, f.info.UserId, f.info.RequestId, amount, f.info.SubsiteTeamID, tokenID, f.info.SubsiteQuote)
+	if errors.Is(err, model.ErrSubsiteInsufficientQuota) {
+		return ErrInsufficientWalletQuota
+	}
+	if err == nil {
+		f.consumed = amount
+		siteID, userID, reference := f.info.SubsiteID, f.info.UserId, f.info.RequestId
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-f.ctx.Done():
+					return
+				case <-ticker.C:
+					renewed, err := model.RenewSubsiteHoldLease(f.ctx, siteID, userID, reference)
+					if err == nil && !renewed {
+						return
+					}
+				}
+			}
+		}()
+	}
+	return err
+}
+
+func (f *subsiteFunding) resize(target int) error {
+	err := model.ResizeSubsiteQuota(f.info.SubsiteID, f.info.UserId, f.info.RequestId, target, f.info.SubsiteQuote)
+	if errors.Is(err, model.ErrSubsiteInsufficientQuota) {
+		return ErrInsufficientWalletQuota
+	}
+	if err == nil {
+		f.consumed = target
+	}
+	return err
+}
+
+func (f *subsiteFunding) Settle(delta int) error {
+	tokenID := f.info.TokenId
+	if f.info.IsPlayground {
+		tokenID = 0
+	}
+	input, err := model.SubsiteUsageForQuote(f.info.SubsiteID, f.info.UserId, tokenID, f.info.RequestId, f.consumed+delta, f.info.SubsiteQuote)
+	if err != nil {
+		return err
+	}
+	if err := model.SettleSubsiteQuota(input); err != nil {
+		return errors.Join(err, model.StageSubsiteSettlement(input))
+	}
+	return nil
+}
+
+func (f *subsiteFunding) Refund() error {
+	return model.ReleaseSubsiteQuota(f.info.SubsiteID, f.info.UserId, f.info.RequestId)
+}
 
 type WalletFunding struct {
 	userId   int
@@ -81,7 +152,7 @@ func (w *WalletFunding) Refund() error {
 type SubscriptionFunding struct {
 	requestId      string
 	userId         int
-	modelName      string
+	siteID         int
 	amount         int64 // 预扣的订阅额度（subConsume）
 	subscriptionId int
 	preConsumed    int64
@@ -97,7 +168,7 @@ func (s *SubscriptionFunding) Source() string { return BillingSourceSubscription
 
 func (s *SubscriptionFunding) PreConsume(_ int) error {
 	// amount 参数被忽略，使用内部 s.amount（已在构造时根据 preConsumedQuota 计算）
-	res, err := model.PreConsumeUserSubscription(s.requestId, s.userId, s.modelName, 0, s.amount)
+	res, err := model.PreConsumeUserSubscriptionForSite(s.requestId, s.userId, s.siteID, s.amount)
 	if err != nil {
 		return err
 	}
@@ -114,11 +185,13 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 }
 
 func (s *SubscriptionFunding) Settle(delta int) error {
-	if delta == 0 {
-		s.settledDelta = 0
-		return nil
+	var applied int64
+	var err error
+	if s.siteID > 0 {
+		applied, err = model.SettleSubsiteSubscriptionPreConsumeWithDelta(s.requestId, s.subscriptionId, s.siteID, s.userId, s.preConsumed+int64(delta))
+	} else if delta != 0 {
+		applied, err = model.SettleUserSubscriptionDelta(s.subscriptionId, int64(delta))
 	}
-	applied, err := model.SettleUserSubscriptionDelta(s.subscriptionId, int64(delta))
 	if err != nil {
 		return err
 	}

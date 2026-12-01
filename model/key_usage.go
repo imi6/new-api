@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -24,11 +25,36 @@ func GetPublicKeyUsageToken(ctx context.Context, key string) (*Token, error) {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var user User
-	if err = DB.WithContext(ctx).Select("status").First(&user, token.UserId).Error; err != nil {
+	if err = DB.WithContext(ctx).Select("status", "home_site_id").First(&user, token.UserId).Error; err != nil {
 		return nil, err
 	}
-	if user.Status != common.UserStatusEnabled {
+	request, _ := GetSubsiteRequest(ctx)
+	siteID := 0
+	if request.Site != nil {
+		siteID = request.Site.ID
+	}
+	if user.Status != common.UserStatusEnabled || token.SiteID != siteID {
 		return nil, gorm.ErrRecordNotFound
+	}
+	if token.TeamID > 0 {
+		if err := ActiveSubsiteTeamMember(ctx, siteID, token.UserId, token.TeamID); err != nil {
+			if errors.Is(err, ErrSubsiteConflict) || errors.Is(err, ErrSubsiteInvalid) {
+				return nil, gorm.ErrRecordNotFound
+			}
+			return nil, err
+		}
+	}
+	if user.HomeSiteID != siteID {
+		if siteID > 0 {
+			return nil, gorm.ErrRecordNotFound
+		}
+		accepted, err := HasAcceptedSubsiteTakeover(ctx, user.HomeSiteID, token.UserId)
+		if err != nil {
+			return nil, err
+		}
+		if !accepted {
+			return nil, gorm.ErrRecordNotFound
+		}
 	}
 	return &token, nil
 }
@@ -49,6 +75,7 @@ const KeyUsageLogSearchLimit = 10_000
 func ListKeyUsageLogs(ctx context.Context, token *Token, filter LogFilter, offset, limit int, count bool) ([]KeyUsageLog, int, bool, error) {
 	query := LOG_DB.WithContext(ctx).Model(&Log{}).
 		Where("logs.user_id = ? AND logs.token_id = ?", token.UserId, token.Id).
+		Where("logs.site_id = ?", token.SiteID).
 		Where("logs.type IN ?", []int{LogTypeConsume, LogTypeRefund}).
 		Where("logs.created_at >= ? AND logs.created_at <= ?", filter.StartTimestamp, filter.EndTimestamp)
 	if filter.ModelName != "" {

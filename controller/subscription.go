@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -35,7 +36,13 @@ func GetSubscriptionPlans(c *gin.Context) {
 	}
 
 	var plans []model.SubscriptionPlan
-	if err := model.DB.Where("enabled = ?", true).Order("sort_order desc, id desc").Find(&plans).Error; err != nil {
+	var err error
+	if siteID := middleware.CurrentSubsiteID(c); siteID != 0 {
+		plans, err = model.ListSubsiteSubscriptionPlans(c.Request.Context(), siteID)
+	} else {
+		err = model.DB.Where("enabled = ?", true).Order("sort_order desc, id desc").Find(&plans).Error
+	}
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -51,6 +58,27 @@ func GetSubscriptionPlans(c *gin.Context) {
 
 func GetSubscriptionSelf(c *gin.Context) {
 	userId := c.GetInt("id")
+	if siteID := middleware.CurrentSubsiteID(c); siteID != 0 || middleware.SubsiteBoundaryEnabled(c) {
+		allSubscriptions, err := model.GetUserSubscriptionSummariesForSite(c.Request.Context(), userId, siteID)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		settings, _ := model.GetUserSetting(userId, false)
+		pref := common.NormalizeBillingPreference(settings.BillingPreference)
+		if siteID != 0 {
+			pref = "subscription_first"
+		}
+		active := make([]model.SubscriptionSummary, 0, len(allSubscriptions))
+		now := common.GetTimestamp()
+		for _, subscription := range allSubscriptions {
+			if subscription.Subscription.Status == "active" && subscription.Subscription.EndTime > now {
+				active = append(active, subscription)
+			}
+		}
+		common.ApiSuccess(c, gin.H{"billing_preference": pref, "subscriptions": active, "all_subscriptions": allSubscriptions})
+		return
+	}
 	settingMap, _ := model.GetUserSetting(userId, false)
 	pref := common.NormalizeBillingPreference(settingMap.BillingPreference)
 
