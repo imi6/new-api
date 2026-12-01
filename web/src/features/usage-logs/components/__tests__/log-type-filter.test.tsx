@@ -91,7 +91,10 @@ afterEach(() => {
 
 it('marks only retired log types as deprecated while keeping historical filters selectable', async () => {
   const router = await renderFilter()
-  await userEvent.click(screen.getByRole('combobox', { name: 'Type' }))
+  const trigger = screen.getByRole('combobox', { name: 'Type' })
+  const initialIcon = trigger.querySelector('[data-slot="select-option-icon"]')
+  expect(initialIcon).toHaveAttribute('aria-hidden', 'true')
+  await userEvent.click(trigger)
   for (const label of ['Manage', 'Login']) {
     expect(
       within(
@@ -113,10 +116,18 @@ it('marks only retired log types as deprecated while keeping historical filters 
       )
     ).not.toBeInTheDocument()
   }
-  await userEvent.click(screen.getByRole('option', { name: /^Manage/ }))
-  expect(screen.getByRole('combobox', { name: 'Type' })).toHaveTextContent(
-    'Deprecated'
+  const manageOption = screen.getByRole('option', { name: /^Manage/ })
+  const manageIcon = manageOption.querySelector(
+    '[data-slot="select-option-icon"]'
   )
+  expect(manageIcon).toHaveAttribute('aria-hidden', 'true')
+  const managePath = manageIcon?.querySelector('path')?.getAttribute('d')
+  expect(managePath).toBeTruthy()
+  await userEvent.click(manageOption)
+  expect(trigger).toHaveTextContent('Deprecated')
+  expect(
+    trigger.querySelector('[data-slot="select-option-icon"] path')
+  ).toHaveAttribute('d', managePath)
   await userEvent.click(screen.getByRole('button', { name: 'Search' }))
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({ type: ['3'], page: 1 })

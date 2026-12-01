@@ -227,11 +227,13 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
                         {formatDateTimeStr(new Date(message.created_at * 1000))}
                       </time>
                     </div>
-                    <p className='text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap'>
-                      {message.transferred
-                        ? t('Ticket transferred to platform support')
-                        : message.content}
-                    </p>
+                    {(message.transferred || message.content) && (
+                      <p className='text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap'>
+                        {message.transferred
+                          ? t('Ticket transferred to platform support')
+                          : message.content}
+                      </p>
+                    )}
                     {message.attachments.length > 0 && (
                       <div className='flex flex-wrap gap-2'>
                         {message.attachments.map((attachment, index) => (
@@ -266,6 +268,7 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
               </p>
             )}
             <TicketComposer
+              allowImageOnly={props.siteId !== undefined}
               disabled={
                 detail.ticket.status === 'closed' ||
                 statusMutation.isPending ||

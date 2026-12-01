@@ -74,6 +74,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}
+		if info.StreamStatus.ResponseFailed() {
+			data = string(service.MaskResponsesUpstreamError(common.StringToByteSlice(data), common.UpstreamAddresses(c), info.ApiKey))
+		}
 		if err := helper.ResponseChunkData(c, *streamResponse, data); err != nil {
 			sr.Stop(err)
 			return

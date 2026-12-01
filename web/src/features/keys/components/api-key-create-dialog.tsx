@@ -23,6 +23,8 @@ import {
   ChevronDown,
   Search,
   Settings2,
+  UserRound,
+  UsersRound,
   X,
 } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
@@ -190,12 +192,14 @@ export function ApiKeyCreateDialog({
       status.subsite_commerce_enabled === true,
   })
   const teamOptions = [
-    { value: '0', label: t('Personal balance') },
+    { value: '0', label: t('Personal balance'), icon: UserRound },
     ...(teamQuery.data ?? []).map((team) => ({
       value: String(team.id),
       label: team.name,
+      icon: UsersRound,
     })),
   ]
+  const BillingAccountIcon = teamId === 0 ? UserRound : UsersRound
 
   const { data: modelsData } = useQuery({
     queryKey: ['user-models'],
@@ -608,11 +612,15 @@ export function ApiKeyCreateDialog({
               onValueChange={(value) => setTeamId(Number(value ?? 0))}
             >
               <SelectTrigger aria-labelledby={teamLabelId}>
-                <SelectValue />
+                <SelectValue icon={<BillingAccountIcon aria-hidden='true' />} />
               </SelectTrigger>
               <SelectContent>
                 {teamOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
+                  <SelectItem
+                    key={option.value}
+                    value={option.value}
+                    icon={<option.icon aria-hidden='true' />}
+                  >
                     {option.label}
                   </SelectItem>
                 ))}
