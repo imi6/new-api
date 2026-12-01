@@ -424,6 +424,118 @@ func decodeSecurityEnrollmentResponse(t *testing.T, response *httptest.ResponseR
 	return body
 }
 
+func TestSubsiteApplicationFeePasswordVerification(t *testing.T) {
+	operator, identity, other := setupAdminUserTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SubsiteAudit{}))
+	previousPasswordLogin := common.PasswordLoginEnabled
+	common.PasswordLoginEnabled = true
+	t.Cleanup(func() { common.PasswordLoginEnabled = previousPasswordLogin })
+	previousBatchUpdate, previousSQLWallet := common.BatchUpdateEnabled, common.SubsiteSQLWalletEnabled
+	common.BatchUpdateEnabled, common.SubsiteSQLWalletEnabled = true, false
+	t.Cleanup(func() {
+		common.BatchUpdateEnabled, common.SubsiteSQLWalletEnabled = previousBatchUpdate, previousSQLWallet
+	})
+
+	rootSession, err := service.CreateLoginSession(operator.Id, "password", "127.0.0.1", "subsite-fee")
+	require.NoError(t, err)
+	otherSession, err := service.CreateLoginSession(other.Id, "password", "127.0.0.1", "subsite-fee")
+	require.NoError(t, err)
+	pat, _ := createScopedAccessToken(t, operator.Id, 0, "account_security:write")
+
+	const feePath = "/api/admin/subsites/application-fee"
+	router := newAccessTokenTestRouter()
+	admin := router.Group("/api/admin/subsites", middleware.RootAuth(), SubsiteBrowserSession)
+	admin.GET("/application-fee", AdminGetSubsiteApplicationFee)
+	admin.PUT("/application-fee", SubsiteProof("application_fee", false), AdminUpdateSubsiteApplicationFee)
+	admin.POST("", SubsiteProof("admin_create", false), func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+	request := func(method, path, credential, proof, body string) securityEnrollmentResponse {
+		t.Helper()
+		return decodeSecurityEnrollmentResponse(t, accessTokenRequest(router, method, path, credential, proof, body))
+	}
+
+	scope := service.VerificationScopeSubsiteApplicationFee
+	methodsPath := "/api/verify/methods?scope=" + scope
+	credential := rootSession.AccessToken
+	methodsResult := request(http.MethodGet, methodsPath, credential, "", "")
+	require.True(t, methodsResult.Success, methodsResult.Message)
+	var methods service.VerificationRequirements
+	require.NoError(t, common.Unmarshal(methodsResult.Data, &methods))
+	assert.Equal(t, []service.VerificationMethodOption{{Method: service.VerificationMethodPassword, Available: true}}, methods.Methods)
+	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", request(http.MethodGet, methodsPath, otherSession.AccessToken, "", "").Code)
+	assert.False(t, request(http.MethodGet, methodsPath, pat, "", "").Success)
+
+	const feeBody = `{"application_enabled":true,"enabled":true,"fee_quota":30,"version":0}`
+	verify := func(credential, proofScope, action, password, body string) securityEnrollmentResponse {
+		t.Helper()
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+		input, err := common.Marshal(gin.H{
+			"scope": proofScope, "method": "password", "password": password,
+			"context": service.SubsiteActionContext{SiteID: 0, Action: action, Digest: digest},
+		})
+		require.NoError(t, err)
+		return request(http.MethodPost, "/api/verify", credential, "", string(input))
+	}
+
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", request(http.MethodPut, feePath, credential, "", feeBody).Code)
+	assert.Equal(t, "SECURITY_VERIFICATION_FAILED", verify(credential, scope, "application_fee", "wrong-password", feeBody).Code)
+	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", verify(otherSession.AccessToken, scope, "application_fee", "managed-password", feeBody).Code)
+	assert.False(t, verify(pat, scope, "application_fee", "enrollment-password", feeBody).Success)
+	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(credential, service.VerificationScopeSubsiteAction, "admin_create", "enrollment-password", feeBody).Code)
+	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(credential, scope, "admin_create", "enrollment-password", feeBody).Code)
+
+	response := verify(credential, scope, "application_fee", "enrollment-password", feeBody)
+	require.True(t, response.Success, response.Message)
+	var proof service.SecurityProof
+	require.NoError(t, common.Unmarshal(response.Data, &proof))
+	assert.Equal(t, "SECURITY_PROOF_SCOPE_MISMATCH", request(http.MethodPost, "/api/admin/subsites", credential, proof.ProofToken, feeBody).Code)
+	assert.Equal(t, "SECURITY_PROOF_CONTEXT_MISMATCH", request(http.MethodPut, feePath, credential, proof.ProofToken, strings.Replace(feeBody, "30", "31", 1)).Code)
+	saved := request(http.MethodPut, feePath, credential, proof.ProofToken, feeBody)
+	require.True(t, saved.Success, saved.Message)
+	readback := request(http.MethodGet, feePath, credential, "", "")
+	require.True(t, readback.Success, readback.Message)
+	var stored struct {
+		model.SubsiteApplicationFeeSettings
+		PlatformFundingEnabled *bool `json:"platform_funding_enabled"`
+	}
+	require.NoError(t, common.Unmarshal(readback.Data, &stored))
+	assert.True(t, stored.Enabled)
+	assert.Equal(t, 30, stored.FeeQuota)
+	require.NotNil(t, stored.Version)
+	assert.EqualValues(t, 1, *stored.Version)
+	require.NotNil(t, stored.PlatformFundingEnabled)
+	assert.False(t, *stored.PlatformFundingEnabled)
+	assert.Equal(t, "SECURITY_PROOF_CONSUMED", request(http.MethodPut, feePath, credential, proof.ProofToken, feeBody).Code)
+
+	const zeroFeeBody = `{"application_enabled":true,"enabled":true,"minimum_paid_quota":0,"fee_quota":0,"version":1}`
+	response = verify(credential, scope, "application_fee", "enrollment-password", zeroFeeBody)
+	require.True(t, response.Success, response.Message)
+	require.NoError(t, common.Unmarshal(response.Data, &proof))
+	rejected := accessTokenRequest(router, http.MethodPut, feePath, credential, proof.ProofToken, zeroFeeBody)
+	assert.Equal(t, http.StatusBadRequest, rejected.Code)
+	assert.Equal(t, "Enter an application fee or a free application threshold greater than zero.", decodeSecurityEnrollmentResponse(t, rejected).MessageKey)
+
+	response = verify(credential, scope, "application_fee", "enrollment-password", feeBody)
+	require.True(t, response.Success, response.Message)
+	require.NoError(t, common.Unmarshal(response.Data, &proof))
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now()).Error)
+	assert.Equal(t, "SECURITY_PROOF_EXPIRED", request(http.MethodPut, feePath, credential, proof.ProofToken, feeBody).Code)
+
+	common.PasswordLoginEnabled = false
+	assert.Equal(t, "SECURITY_METHOD_UNAVAILABLE", verify(credential, scope, "application_fee", "enrollment-password", feeBody).Code)
+	common.PasswordLoginEnabled = true
+	require.NoError(t, model.DB.Create(&model.TwoFA{UserId: operator.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}).Error)
+	require.NoError(t, model.DB.Create(&model.PasskeyCredential{UserID: operator.Id, CredentialID: "enrolled-passkey", PublicKey: "public-key"}).Error)
+	requirements, err := service.GetVerificationRequirements(identity, scope)
+	require.NoError(t, err)
+	assert.Equal(t, []service.VerificationMethodOption{
+		{Method: service.VerificationMethodTwoFA, Available: true},
+		{Method: service.VerificationMethodPasskey, Available: true},
+	}, requirements.Methods)
+	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(credential, scope, "application_fee", "enrollment-password", feeBody).Code)
+}
+
 // A scoped token completes step-up on its own pat:<id> identity. The change it
 // makes logs out every browser session and leaves the token usable.
 func TestSecurityEnrollmentAccessTokenStepUpDisablesTwoFA(t *testing.T) {
