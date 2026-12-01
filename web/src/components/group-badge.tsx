@@ -23,7 +23,11 @@ import type { GroupLabel } from '@/lib/group-labels'
 import { cn } from '@/lib/utils'
 
 import { GroupLabels } from './group-labels'
-import { useGroupLabels } from './group-labels-context'
+import {
+  getGroupDisplayName,
+  useGroupLabels,
+  useGroupPresentation,
+} from './group-labels-context'
 import { StatusBadge, type StatusBadgeProps } from './status-badge'
 import { Badge } from './ui/badge'
 
@@ -85,6 +89,7 @@ function getGroupLabel(params: {
 export function GroupBadge(props: GroupBadgeProps) {
   const { t } = useTranslation()
   const pageLabels = useGroupLabels(props.group)
+  const presentation = useGroupPresentation()
   const {
     group,
     label: labelOverride,
@@ -103,7 +108,9 @@ export function GroupBadge(props: GroupBadgeProps) {
   const isSpecialGroup = isAutoGroup || isEmptyGroup
   const label = getGroupLabel({
     labelOverride,
-    groupName,
+    groupName: groupName
+      ? getGroupDisplayName(presentation, groupName)
+      : groupName,
     isAutoGroup,
     isEmptyGroup,
     t,

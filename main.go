@@ -225,11 +225,23 @@ func main() {
 	server.Use(middleware.RequestId())
 	server.Use(middleware.Version())
 	server.Use(middleware.I18n())
+	server.Use(middleware.AuthReferrerPolicy)
+	subsiteBoundary, err := middleware.SubsiteBoundaryFromEnvironment()
+	if err != nil {
+		common.FatalLog(err.Error())
+		return
+	}
+	if subsiteBoundary != nil {
+		server.Use(subsiteBoundary)
+	}
 	middleware.SetUpLogger(server)
 	InjectUmamiAnalytics()
 	InjectGoogleAnalytics()
 
 	// 设置路由
+	server.Any(service.SubsiteTLSAskPath, func(c *gin.Context) {
+		c.AbortWithStatus(http.StatusNotFound)
+	})
 	router.SetRouter(server, router.WebAssets{
 		BuildFS:   buildFS,
 		IndexPage: indexPage,
@@ -242,6 +254,33 @@ func main() {
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(host, port),
 		Handler: server,
+	}
+	var tlsAskServer *http.Server
+	if askPort := strings.TrimSpace(os.Getenv("SUBSITE_TLS_ASK_PORT")); askPort != "" {
+		target, validTarget := model.NormalizeSubsiteHost(os.Getenv("SUBSITE_CNAME_TARGET"))
+		portNumber, portErr := strconv.Atoi(askPort)
+		if subsiteBoundary == nil || !validTarget || portErr != nil || portNumber < 1 || portNumber > 65535 {
+			common.FatalLog("SUBSITE_TLS_ASK_PORT requires a numeric port, SUBSITE_MAIN_HOSTS and SUBSITE_CNAME_TARGET")
+			return
+		}
+		listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(portNumber)))
+		if err != nil {
+			common.FatalLog(common.LogText("failed to start HTTP server: %s", err.Error()))
+			return
+		}
+		tlsAskServer = &http.Server{
+			Handler:           service.SubsiteTLSAskHandler(target),
+			ReadHeaderTimeout: 2 * time.Second,
+			ReadTimeout:       3 * time.Second,
+			WriteTimeout:      5 * time.Second,
+			IdleTimeout:       10 * time.Second,
+			MaxHeaderBytes:    4096,
+		}
+		go func() {
+			if err := tlsAskServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				common.FatalLog(common.LogText("failed to start HTTP server: %s", err.Error()))
+			}
+		}()
 	}
 
 	go func() {
@@ -263,6 +302,11 @@ func main() {
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	if tlsAskServer != nil {
+		if err := tlsAskServer.Shutdown(ctx); err != nil {
+			common.SysError(common.LogText("server forced to shutdown: %v", err))
+		}
+	}
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}

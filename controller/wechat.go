@@ -57,6 +57,11 @@ func getWeChatIdByCode(code string) (string, error) {
 }
 
 func WeChatAuth(c *gin.Context) {
+	if site := middleware.CurrentSubsite(c); site != nil {
+		setAuthNoStore(c)
+		finishSubsiteOAuth(c, site, "wechat")
+		return
+	}
 	if !common.WeChatAuthEnabled {
 		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams("WeChat"))
 		return

@@ -27,7 +27,6 @@ import type { z } from 'zod'
 
 import { Dialog } from '@/components/dialog'
 import { PasswordInput } from '@/components/password-input'
-import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -40,6 +39,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { login, wechatLoginByCode } from '@/features/auth/api'
+import { AuthCaptcha } from '@/features/auth/components/auth-captcha'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { loginFormSchema } from '@/features/auth/constants'
@@ -114,6 +114,9 @@ export function UserAuthForm({
   const hasWeChatLogin = Boolean(status?.wechat_login)
   const hasOAuthLogin = Boolean(
     status?.github_oauth ||
+    status?.google_oauth ||
+    status?.wechat_oauth ||
+    status?.dingtalk_oauth ||
     status?.discord_oauth ||
     status?.oidc_enabled ||
     status?.linuxdo_oauth ||
@@ -168,10 +171,7 @@ export function UserAuthForm({
     if (!validateTurnstile()) return
 
     const submittedTurnstileToken = turnstileToken
-    if (isTurnstileEnabled) {
-      setTurnstileToken('')
-      setTurnstileWidgetKey((current) => current + 1)
-    }
+    resetTurnstile()
 
     setIsLoading(true)
     try {
@@ -195,6 +195,12 @@ export function UserAuthForm({
     } finally {
       setIsLoading(false)
     }
+  }
+
+  function resetTurnstile() {
+    if (!isTurnstileEnabled) return
+    setTurnstileToken('')
+    setTurnstileWidgetKey((current) => current + 1)
   }
 
   const handleOpenWeChatDialog = () => {
@@ -335,6 +341,8 @@ export function UserAuthForm({
       <OAuthProviders
         status={status}
         redirectTo={redirectTo}
+        turnstile={status?.subsite_id ? turnstileToken : undefined}
+        onTurnstileSubmitted={resetTurnstile}
         disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
         onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
         isWeChatLoading={isWeChatSubmitting}
@@ -404,20 +412,18 @@ export function UserAuthForm({
               {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
               {t('Sign in')}
             </Button>
-
-            {/* Turnstile */}
-            {isTurnstileEnabled && (
-              <div className='mt-2'>
-                <Turnstile
-                  key={turnstileWidgetKey}
-                  siteKey={turnstileSiteKey}
-                  onVerify={setTurnstileToken}
-                  onExpire={() => setTurnstileToken('')}
-                />
-              </div>
-            )}
           </>
         )}
+
+        {isTurnstileEnabled &&
+          (passwordLoginEnabled || (status?.subsite_id && hasOAuthLogin)) && (
+            <AuthCaptcha
+              key={turnstileWidgetKey}
+              siteKey={turnstileSiteKey}
+              onVerify={setTurnstileToken}
+              onExpire={() => setTurnstileToken('')}
+            />
+          )}
 
         <LegalConsent
           status={status}

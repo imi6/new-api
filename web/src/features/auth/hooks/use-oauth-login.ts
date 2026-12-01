@@ -40,7 +40,9 @@ import type { SystemStatus, CustomOAuthProviderInfo } from '../types'
  */
 export function useOAuthLogin(
   status: SystemStatus | null,
-  redirectTo?: string
+  redirectTo?: string,
+  turnstile?: string,
+  onTurnstileSubmitted?: () => void
 ) {
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
@@ -67,7 +69,7 @@ export function useOAuthLogin(
   }
 
   const handleGitHubLogin = async () => {
-    if (!status?.github_client_id) return
+    if (!status || (!status.subsite_id && !status.github_client_id)) return
     if (githubButtonDisabled) return
 
     setIsLoading(true)
@@ -88,10 +90,23 @@ export function useOAuthLogin(
 
     try {
       await resetSession()
-      const state = await createOAuthFlow('github', 'login')
+      if (turnstile) onTurnstileSubmitted?.()
+      const { state, authorizationUrl } = await createOAuthAuthorization(
+        'github',
+        'login',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        turnstile
+      )
+      if (status.subsite_id && !authorizationUrl) {
+        throw new AuthOperationError('Failed to initialize OAuth')
+      }
       rememberOAuthLoginRedirect(state, redirectTo)
-
-      const url = buildGitHubOAuthUrl(status.github_client_id, state)
+      const url =
+        authorizationUrl ??
+        buildGitHubOAuthUrl(status.github_client_id ?? '', state)
       window.open(url, '_self')
     } catch (error) {
       handleServerError(
@@ -126,7 +141,43 @@ export function useOAuthLogin(
     }
   }
 
+  const handleSubsiteOAuthLogin = async (
+    provider: 'google' | 'oidc' | 'linuxdo' | 'wechat' | 'dingtalk'
+  ) => {
+    if (!status?.subsite_id) return
+    setIsLoading(true)
+    try {
+      await resetSession()
+      if (turnstile) onTurnstileSubmitted?.()
+      const { state, authorizationUrl } = await createOAuthAuthorization(
+        provider,
+        'login',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        turnstile
+      )
+      if (!authorizationUrl) {
+        throw new AuthOperationError('Failed to initialize OAuth')
+      }
+      rememberOAuthLoginRedirect(state, redirectTo)
+      window.open(authorizationUrl, '_self')
+    } catch (error) {
+      handleServerError(AuthOperationError.from(error))
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const handleGoogleLogin = () => handleSubsiteOAuthLogin('google')
+  const handleWeChatLogin = () => handleSubsiteOAuthLogin('wechat')
+  const handleDingTalkLogin = () => handleSubsiteOAuthLogin('dingtalk')
+
   const handleOIDCLogin = async () => {
+    if (status?.subsite_id) {
+      return handleSubsiteOAuthLogin('oidc')
+    }
     if (!status?.oidc_authorization_endpoint || !status?.oidc_client_id) return
 
     setIsLoading(true)
@@ -151,6 +202,9 @@ export function useOAuthLogin(
   }
 
   const handleLinuxDOLogin = async () => {
+    if (status?.subsite_id) {
+      return handleSubsiteOAuthLogin('linuxdo')
+    }
     if (!status?.linuxdo_client_id) return
 
     setIsLoading(true)
@@ -232,6 +286,9 @@ export function useOAuthLogin(
     githubButtonText,
     githubButtonDisabled,
     handleGitHubLogin,
+    handleGoogleLogin,
+    handleWeChatLogin,
+    handleDingTalkLogin,
     handleDiscordLogin,
     handleOIDCLogin,
     handleLinuxDOLogin,

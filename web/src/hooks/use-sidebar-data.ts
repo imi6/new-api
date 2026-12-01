@@ -25,6 +25,7 @@ import {
   FileText,
   FlaskConical,
   Gift,
+  Globe2,
   HandCoins,
   HeartPulse,
   Key,
@@ -63,6 +64,9 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
   const { status } = useStatus()
   const invoiceEnabled = status?.invoice_enabled === true
+  const mainSite =
+    !!status &&
+    !(typeof status.subsite_id === 'number' && status.subsite_id > 0)
   // Follows the "channel status" switch in the top navigation settings.
   const headerNavModules = parseHeaderNavModulesFromStatus(
     status as Record<string, unknown> | null
@@ -108,6 +112,9 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/keys',
             icon: Key,
           },
+          ...(status?.subsite_id && status.subsite_commerce_enabled
+            ? [{ title: t('Teams'), url: '/teams', icon: Users }]
+            : []),
           {
             title: t('Usage Logs'),
             url: '/usage-logs/common',
@@ -130,8 +137,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           {
             title: t('Task Logs'),
             url: '/usage-logs/task',
-            activeUrls: ['/usage-logs/drawing'],
-            configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
+            ...(status?.subsite_id
+              ? {}
+              : {
+                  activeUrls: ['/usage-logs/drawing'],
+                  configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
+                }),
             icon: ListTodo,
           },
           {
@@ -172,6 +183,9 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                   icon: Store,
                 },
               ]
+            : []),
+          ...(mainSite
+            ? [{ title: t('My subsite'), url: '/my-subsite', icon: Globe2 }]
             : []),
           {
             title: t('My support tickets'),
@@ -239,6 +253,16 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/partner-offers',
             icon: Store,
           },
+          ...(mainSite
+            ? [
+                {
+                  title: t('Subsite management'),
+                  url: '/subsite-management',
+                  icon: Globe2,
+                  requiredRole: ROLE.SUPER_ADMIN,
+                },
+              ]
+            : []),
           {
             title: t('Announcement management'),
             url: '/announcement-management',

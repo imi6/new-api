@@ -1,11 +1,14 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -43,6 +46,19 @@ func GetStatus(c *gin.Context) {
 
 	cs := console_setting.GetConsoleSetting()
 	passkeySetting := system_setting.PasskeySettingsSnapshot()
+	site := middleware.CurrentSubsite(c)
+	canRegister := site != nil && middleware.SubsiteRegistrationAvailable(c)
+	var subsiteRewards *model.SubsiteRewardPolicy
+	subsiteBotAvailable := false
+	if site != nil && middleware.SubsiteCommerceAvailable(c) {
+		if policy, err := model.GetSubsiteRewardPolicy(site.ID); err == nil {
+			subsiteRewards = policy
+			if policy.TelegramNotifications || policy.TelegramTrial.Enabled {
+				bot, err := model.GetTelegramBotConfig()
+				subsiteBotAvailable = err == nil && bot.Enabled && bot.BotID > 0
+			}
+		}
+	}
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 
@@ -174,6 +190,59 @@ func GetStatus(c *gin.Context) {
 		data["custom_oauth_providers"] = providersInfo
 	}
 
+	if site != nil {
+		request, _ := model.GetSubsiteRequest(c.Request.Context())
+		c.Header("Cache-Control", "no-store")
+		data["subsite_id"] = site.ID
+		data["subsite_status"] = site.Status
+		data["subsite_commerce_enabled"] = middleware.SubsiteCommerceAvailable(c)
+		data["system_name"] = site.Name
+		data["subsite_tagline"] = site.Tagline
+		data["logo"] = site.LogoURL
+		data["footer_html"] = html.EscapeString(site.Footer)
+		data["server_address"] = "https://" + request.Host
+		if site.PrimaryDomainID > 0 {
+			if domain, err := model.PreferredSubsiteDomain(model.DB.WithContext(c.Request.Context()), site); err == nil {
+				data["server_address"] = "https://" + domain.Host
+			}
+		}
+		data["turnstile_check"], data["turnstile_site_key"] = service.SubsiteTurnstileSettings(site)
+		data["captcha_provider"] = service.SubsiteCaptchaProvider(site)
+		data["captcha_prefix"] = site.CaptchaPrefix
+		for _, key := range []string{"github_oauth", "discord_oauth", "linuxdo_oauth", "telegram_oauth", "wechat_login", "oidc_enabled", "passkey_login", "register_enabled", "password_register_enabled", "checkin_enabled", "invoice_enabled"} {
+			data[key] = false
+		}
+		data["github_oauth"] = subsiteOAuthAvailable(site, "github")
+		data["google_oauth"] = subsiteOAuthAvailable(site, "google")
+		data["oidc_enabled"] = subsiteOAuthAvailable(site, "oidc")
+		data["linuxdo_oauth"] = subsiteOAuthAvailable(site, "linuxdo")
+		data["wechat_oauth"] = subsiteOAuthAvailable(site, "wechat")
+		data["dingtalk_oauth"] = subsiteOAuthAvailable(site, "dingtalk")
+		data["oauth_register_enabled"] = common.RegisterEnabled && (data["github_oauth"] == true || data["google_oauth"] == true ||
+			data["oidc_enabled"] == true || data["linuxdo_oauth"] == true || data["wechat_oauth"] == true || data["dingtalk_oauth"] == true)
+		if subsiteRewards != nil {
+			data["checkin_enabled"] = subsiteRewards.Checkin.Enabled
+			if subsiteBotAvailable {
+				if server, err := url.Parse(system_setting.ServerAddress); err == nil && server.Scheme == "https" &&
+					server.User == nil && (server.Path == "" || server.Path == "/") && server.RawQuery == "" && server.Fragment == "" &&
+					(server.Port() == "" || server.Port() == "443") && middleware.IsSubsiteMainHost(server.Hostname()) {
+					data["subsite_telegram_security_url"] = "https://" + server.Host + "/security"
+					data["subsite_telegram_trial_enabled"] = subsiteRewards.TelegramTrial.Enabled
+				}
+			}
+		}
+		data["public_key_usage_enabled"] = middleware.SubsiteCommerceAvailable(c) && operation_setting.GetLogSetting().PublicKeyUsageEnabled
+		data["github_client_id"] = site.GitHubClientID
+		for _, key := range []string{"discord_client_id", "linuxdo_client_id", "telegram_oauth_configured", "telegram_bot_name", "wechat_qrcode", "oidc_client_id", "oidc_authorization_endpoint", "oidc_display_name", "passkey_rp_id", "passkey_rp_ids", "chats", "faq"} {
+			delete(data, key)
+		}
+		delete(data, "custom_oauth_providers")
+		delete(data, "api_info")
+		delete(data, "announcements")
+		data["register_enabled"] = canRegister
+		data["password_register_enabled"] = data["register_enabled"]
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -197,6 +266,11 @@ func GetAbout(c *gin.Context) {
 }
 
 func GetContact(c *gin.Context) {
+	if site := middleware.CurrentSubsite(c); site != nil {
+		c.Header("Cache-Control", "no-store")
+		common.ApiSuccess(c, html.EscapeString(site.Contact))
+		return
+	}
 	common.OptionMapRWMutex.RLock()
 	contact := common.OptionMap["Contact"]
 	common.OptionMapRWMutex.RUnlock()
@@ -230,6 +304,12 @@ func GetHomePageContent(c *gin.Context) {
 }
 
 func SendEmailVerification(c *gin.Context) {
+	setAuthNoStore(c)
+	c.Header("Referrer-Policy", "no-referrer")
+	if middleware.CurrentSubsite(c) != nil && !middleware.SubsiteRegistrationAvailable(c) {
+		common.ApiErrorT(c, "New user registration has been disabled by administrator")
+		return
+	}
 	email, err := service.ValidateAccountEmail(c.Query("email"))
 	if err != nil {
 		writeSecurityOperationError(c, err)
@@ -237,14 +317,36 @@ func SendEmailVerification(c *gin.Context) {
 	}
 
 	if model.IsEmailAlreadyTaken(email) {
+		if middleware.CurrentSubsite(c) != nil {
+			common.ApiSuccess(c, nil)
+			return
+		}
 		common.ApiErrorT(c, "Email address is already in use")
 		return
 	}
+	mailKey := model.SubsiteVerificationKey(c.Request.Context(), email)
 	code := common.GenerateVerificationCode(6)
-	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
+	common.RegisterVerificationCodeWithKey(mailKey, code, common.EmailVerificationPurpose)
+	if err := deliverAccountEmailVerification(c, email, code); err != nil {
+		if middleware.CurrentSubsite(c) != nil {
+			common.ConsumeCodeWithKey(mailKey, code, common.EmailVerificationPurpose)
+			common.ApiSuccess(c, nil)
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+func deliverAccountEmailVerification(c *gin.Context, email, code string) error {
 	// The address may not belong to an account yet, so the mail follows the
 	// request language.
-	systemName := map[string]any{"SystemName": common.SystemName}
+	name := common.SystemName
+	if site := middleware.CurrentSubsite(c); site != nil {
+		name = html.EscapeString(site.Name)
+	}
+	systemName := map[string]any{"SystemName": name}
 	subject := i18n.T(c, i18n.MsgEmailVerificationSubject, systemName)
 	content := fmt.Sprintf("<p>%s</p>"+
 		"<p>%s</p>"+
@@ -252,19 +354,15 @@ func SendEmailVerification(c *gin.Context) {
 		i18n.T(c, i18n.MsgEmailVerificationGreeting, systemName),
 		i18n.T(c, i18n.MsgEmailVerificationCode, map[string]any{"Code": code}),
 		i18n.T(c, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
-	err = common.SendEmail(subject, email, content)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-	})
-	return
+	return common.SendEmail(subject, email, content)
 }
 
 func SendPasswordResetEmail(c *gin.Context) {
+	setAuthNoStore(c)
+	if site := middleware.CurrentSubsite(c); site != nil && !service.SubsiteAuthMailAvailable(site) {
+		common.ApiSuccess(c, nil)
+		return
+	}
 	email := model.NormalizeEmail(c.Query("email"))
 	if err := common.Validate.Var(email, "required,email"); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -272,30 +370,33 @@ func SendPasswordResetEmail(c *gin.Context) {
 	}
 	if user, err := model.GetUniqueUserByEmail(email); err == nil {
 		storedEmail := model.NormalizeEmail(user.Email)
-		if storedEmail != "" && storedEmail == email {
-			code := common.GenerateVerificationCode(0)
-			common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
-			link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", system_setting.ServerAddress, url.QueryEscape(storedEmail), url.QueryEscape(code))
-			lang := user.GetSetting().Language
-			if lang == "" {
-				lang = i18n.StatedLang(c)
+		if storedEmail != "" && storedEmail == email &&
+			(middleware.CurrentSubsiteID(c) == 0 || user.HomeSiteID == middleware.CurrentSubsiteID(c)) {
+			var code string
+			serverAddress := system_setting.ServerAddress
+			if host := middleware.SubsiteRequestHost(c); host != "" {
+				serverAddress = "https://" + host
+				code, err = model.CreateSubsitePasswordReset(c.Request.Context(), user)
+				if err != nil {
+					common.ApiSuccess(c, nil)
+					return
+				}
+			} else {
+				code = common.GenerateVerificationCode(0)
+				common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 			}
-			systemName := map[string]any{"SystemName": common.SystemName}
-			linkParams := map[string]any{"Link": link}
-			subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, systemName)
-			content := fmt.Sprintf("<p>%s</p>"+
-				"<p>%s</p>"+
-				"<p>%s </p>"+
-				"<p>%s</p>",
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
-				i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
-			// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
-			err := common.SendEmail(subject, strings.TrimSpace(user.Email), content)
+			name := common.SystemName
+			if site := middleware.CurrentSubsite(c); site != nil {
+				name = site.Name
+			}
+			err := deliverPasswordResetEmail(c, user, serverAddress, name, code)
 			if err != nil {
 				// A newer delivery may already have replaced this code.
-				common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+				if middleware.SubsiteBoundaryEnabled(c) {
+					model.CancelSubsitePasswordReset(c.Request.Context(), code)
+				} else {
+					common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+				}
 				logger.LogError(c.Request.Context(), common.LogText("failed to send password reset email to %s: %s", storedEmail, err.Error()))
 			}
 		}
@@ -308,12 +409,38 @@ func SendPasswordResetEmail(c *gin.Context) {
 	})
 }
 
+func deliverPasswordResetEmail(c *gin.Context, user *model.User, serverAddress, siteName, token string) error {
+	link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", serverAddress, url.QueryEscape(model.NormalizeEmail(user.Email)), url.QueryEscape(token))
+	return deliverAccountRecoveryEmail(c, user, siteName, link, common.VerificationValidMinutes)
+}
+
+func deliverAccountRecoveryEmail(c *gin.Context, user *model.User, siteName, link string, minutes int) error {
+	lang := user.GetSetting().Language
+	if lang == "" {
+		lang = i18n.StatedLang(c)
+	}
+	subject := i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, map[string]any{"SystemName": siteName})
+	systemName := map[string]any{"SystemName": html.EscapeString(siteName)}
+	linkParams := map[string]any{"Link": html.EscapeString(link)}
+	content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s</p><p>%s</p>",
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetGreeting, systemName),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
+		i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": minutes}))
+	// 保留历史邮箱原有大小写，平台受信邮件通道负责投递恢复凭证。
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+	defer cancel()
+	return common.SendEmailContext(ctx, subject, strings.TrimSpace(user.Email), content)
+}
+
 type PasswordResetRequest struct {
-	Email string `json:"email"`
-	Token string `json:"token"`
+	Email        string `json:"email"`
+	Token        string `json:"token"`
+	RecoveryCode string `json:"recovery_code"`
 }
 
 func ResetPassword(c *gin.Context) {
+	setAuthNoStore(c)
 	var req PasswordResetRequest
 	err := common.DecodeJson(c.Request.Body, &req)
 	if err != nil {
@@ -321,11 +448,33 @@ func ResetPassword(c *gin.Context) {
 		return
 	}
 	req.Email = model.NormalizeEmail(req.Email)
+	if req.RecoveryCode != "" {
+		if req.Email != "" || req.Token != "" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		password := common.GenerateVerificationCode(24)
+		if err := model.ResetSubsitePasswordByRecovery(c.Request.Context(), req.RecoveryCode, password); err != nil {
+			common.ApiErrorT(c, "Password reset link is invalid or has expired")
+			return
+		}
+		common.ApiSuccess(c, password)
+		return
+	}
 	if req.Email == "" || req.Token == "" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
+	if middleware.SubsiteBoundaryEnabled(c) {
+		password := common.GenerateVerificationCode(24)
+		if err := model.ResetSubsitePassword(c.Request.Context(), req.Email, req.Token, password); err != nil {
+			common.ApiErrorT(c, "Password reset link is invalid or has expired")
+			return
+		}
+		common.ApiSuccess(c, password)
+		return
+	}
+	if !common.ConsumeCodeWithKey(model.SubsiteVerificationKey(c.Request.Context(), req.Email), req.Token, common.PasswordResetPurpose) {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}

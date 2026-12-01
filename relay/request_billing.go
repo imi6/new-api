@@ -1,11 +1,13 @@
 package relay
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -46,11 +48,42 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
 	}
-	if priceData.FreeModel {
+	if priceData.FreeModel && info.SubsiteID == 0 {
 		logger.LogInfo(c, common.LogText("model %s is free, skipping pre-consume", info.OriginModelName))
 		return nil
 	}
 	return service.PreConsumeBilling(c, priceData.QuotaToPreConsume, info)
+}
+
+// RefreshRequestGroupBilling 对实际选中的分组更新报价和预扣额度。
+func RefreshRequestGroupBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	previousQuote := info.SubsiteQuote
+	groupRatio := helper.HandleGroupRatio(c, info)
+	if err := helper.ApplySubsiteQuote(c, info, &groupRatio); err != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
+	info.PriceData.GroupRatioInfo = groupRatio
+	if info.SubsiteID != 0 && info.TaskRelayInfo == nil && previousQuote.GroupID != info.SubsiteQuote.GroupID {
+		var target int
+		var err error
+		if snapshot := info.TieredBillingSnapshot; snapshot != nil {
+			target, err = billingexpr.QuotaRoundStrict(snapshot.EstimatedQuotaBeforeGroup * groupRatio.GroupRatio)
+		} else {
+			target, err = common.QuotaFromFloatStrict(info.SubsiteEstimateBeforeGroup * groupRatio.GroupRatio)
+		}
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithSkipRetry())
+		}
+		if err := service.RepriceSubsiteReservation(info, target); err != nil {
+			var apiErr *types.NewAPIError
+			if errors.As(err, &apiErr) {
+				return apiErr
+			}
+			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+		}
+		info.PriceData.QuotaToPreConsume = target
+	}
+	return nil
 }
 
 // RefundFailedRequestBilling applies the common final-failure policy after all

@@ -27,6 +27,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
+import { escalateSubsiteTicket, getTicketReminders, submitTicket } from '../api'
 import { useTicketReminderStore } from '../reminder-store'
 import { TicketReminders } from '../ticket-reminders'
 import type { TicketDetail, TicketReminders as ReminderData } from '../types'
@@ -76,6 +77,50 @@ const detail: TicketDetail = {
     },
   ],
 }
+
+test('keeps subsite reminders and ticket transfer within the owner endpoint', async () => {
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: { success: true, data: reminders },
+  } as Awaited<ReturnType<typeof api.get>>)
+  await expect(getTicketReminders(undefined, true, 91)).resolves.toEqual(
+    reminders
+  )
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/subsites/91/owner/tickets/reminders',
+    expect.any(Object)
+  )
+  expect(ticketReminderKey(10, true, 91)).not.toEqual(
+    ticketReminderKey(10, true)
+  )
+
+  await escalateSubsiteTicket(91, 123)
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/subsites/91/owner/tickets/123/escalate',
+    {}
+  )
+})
+
+test('routes an owner report to platform support for the selected site', async () => {
+  const ticket = { ...detail.ticket, site_id: 91 }
+  vi.mocked(api.post).mockResolvedValueOnce({
+    data: { success: true, data: ticket },
+  } as Awaited<ReturnType<typeof api.post>>)
+  await expect(
+    submitTicket(
+      {
+        requestId: 'owner-report',
+        category: 'api_error',
+        content: 'Site unavailable',
+        images: [],
+      },
+      91
+    )
+  ).resolves.toEqual(ticket)
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/subsites/91/owner/platform-tickets',
+    expect.any(FormData)
+  )
+})
 
 beforeEach(() => {
   localStorage.clear()

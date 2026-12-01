@@ -18,8 +18,8 @@ var affiliateTransactionPattern = regexp.MustCompile(`^(0x)?[0-9a-fA-F]{64}$`)
 
 type AffiliateWithdrawal struct {
 	ID              int64  `json:"id" gorm:"primaryKey"`
-	UserID          int    `json:"user_id" gorm:"not null;index;uniqueIndex:idx_aff_withdraw_request,priority:1"`
-	RequestID       string `json:"request_id" gorm:"size:64;not null;uniqueIndex:idx_aff_withdraw_request,priority:2"`
+	UserID          int    `json:"user_id" gorm:"not null;index;uniqueIndex:,composite:aff_withdraw_request,priority:1"`
+	RequestID       string `json:"request_id" gorm:"size:64;not null;uniqueIndex:,composite:aff_withdraw_request,priority:2"`
 	RequestHash     string `json:"-" gorm:"size:64;not null"`
 	AmountUnits     int64  `json:"-" gorm:"type:bigint;not null"`
 	FeeUnits        int64  `json:"-" gorm:"type:bigint;not null"`
@@ -71,8 +71,8 @@ func (order *AffiliateWithdrawal) amountsForDisplay() {
 // 记录每次状态操作和纠错，完成单不回退；业务号与输入摘要共同防重。
 type AffiliateWithdrawalEvent struct {
 	ID            int64  `json:"id" gorm:"primaryKey"`
-	WithdrawalID  int64  `json:"withdrawal_id" gorm:"not null;uniqueIndex:idx_aff_withdraw_event,priority:1"`
-	RequestID     string `json:"-" gorm:"size:64;not null;uniqueIndex:idx_aff_withdraw_event,priority:2"`
+	WithdrawalID  int64  `json:"withdrawal_id" gorm:"not null;uniqueIndex:,composite:aff_withdraw_event,priority:1"`
+	RequestID     string `json:"-" gorm:"size:64;not null;uniqueIndex:,composite:aff_withdraw_event,priority:2"`
 	RequestHash   string `json:"-" gorm:"size:64;not null"`
 	OperatorID    int    `json:"operator_id" gorm:"not null"`
 	Action        string `json:"action" gorm:"size:24;not null"`
@@ -87,8 +87,9 @@ type AffiliateWithdrawalEvent struct {
 }
 
 type AffiliateWithdrawalProof struct {
-	TransactionID string `gorm:"size:64;primaryKey"`
-	WithdrawalID  int64  `gorm:"not null;uniqueIndex"`
+	TransactionID       string `gorm:"size:64;primaryKey"`
+	WithdrawalID        *int64 `gorm:"uniqueIndex"`
+	SubsiteWithdrawalID *int64 `gorm:"uniqueIndex"`
 }
 
 type AffiliateWithdrawalRequest struct {
@@ -360,7 +361,7 @@ func ActOnAffiliateWithdrawal(orderID int64, actorID int, admin bool, req Affili
 			if used > 0 {
 				return common.NewMessage("This payment transaction was already recorded")
 			}
-			if err = tx.Create(&AffiliateWithdrawalProof{TransactionID: txID, WithdrawalID: order.ID}).Error; err != nil {
+			if err = tx.Create(&AffiliateWithdrawalProof{TransactionID: txID, WithdrawalID: &order.ID}).Error; err != nil {
 				return err
 			}
 			newStatus, frozenDelta = "completed", -order.AmountUnits

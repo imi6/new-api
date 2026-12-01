@@ -21,6 +21,7 @@ export const TICKET_CATEGORIES = [
   'topup',
   'refund',
   'account',
+  'invoice',
   'other',
 ] as const
 export type TicketCategory = (typeof TICKET_CATEGORIES)[number]
@@ -28,6 +29,7 @@ export type TicketStatus = 'open' | 'waiting_user' | 'closed'
 
 export interface SupportTicket {
   id: number
+  site_id?: number
   user_id: number
   category: TicketCategory
   status: TicketStatus
@@ -50,6 +52,7 @@ export interface TicketMessage {
   ticket_id: number
   author_id: number
   is_admin: boolean
+  transferred?: boolean
   content: string
   created_at: number
   attachments: TicketAttachment[]
@@ -90,6 +93,7 @@ export interface TicketFilters {
   status: TicketStatus | ''
   category: TicketCategory | ''
   userId: string
+  siteId?: string
 }
 
 export interface TicketSubmission {
