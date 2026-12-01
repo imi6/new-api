@@ -115,6 +115,34 @@ func TestSecurityLoginCodeCompletesOnce(t *testing.T) {
 	}
 }
 
+func TestSubsiteOAuthLoginVerificationRejectsChangedConfiguration(t *testing.T) {
+	user, _ := setupSecurityEnrollmentTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Subsite{}))
+	site := &model.Subsite{
+		OwnerID: 12, Slug: "test-site", Name: "Test Site", Status: model.SubsiteActive,
+		GitHubMode: "custom", GitHubClientID: "test-client", GitHubClientSecret: "test-secret",
+	}
+	require.NoError(t, model.DB.Create(site).Error)
+	require.NoError(t, model.DB.Model(user).Update("home_site_id", site.ID).Error)
+	require.NoError(t, model.DB.Create(&model.TwoFA{UserId: user.Id, IsEnabled: true}).Error)
+	requestContext := func() context.Context {
+		return model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Site: site, Host: "site.example.com"})
+	}
+
+	challenge, err := service.StartLoginVerification(user, "oauth:github", nil, requestContext())
+	require.NoError(t, err)
+	require.NotNil(t, challenge)
+	verification, err := service.RequireLoginVerification(challenge.FlowToken, service.VerificationMethodTwoFA, requestContext())
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(site).Update("oauth_revision", 1).Error)
+	require.NoError(t, model.DB.First(site, site.ID).Error)
+
+	_, err = service.RequireLoginVerification(challenge.FlowToken, service.VerificationMethodTwoFA, requestContext())
+	assert.ErrorIs(t, err, model.ErrAuthFlowInvalid)
+	_, _, err = service.CompleteLoginVerification(challenge.FlowToken, verification, service.VerificationMethodTwoFA, "127.0.0.1", "test-client")
+	assert.ErrorIs(t, err, model.ErrAuthFlowInvalid)
+}
+
 func TestSecurityLoginRejectsChangedOrExpiredAuthorization(t *testing.T) {
 	for _, change := range []string{"expired", "disabled user", "auth version", "factor removed", "factor locked", "legacy flow", "wrong method", "other purpose"} {
 		t.Run(change, func(t *testing.T) {

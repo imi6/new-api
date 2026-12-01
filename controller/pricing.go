@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"cmp"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,7 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string]string) []model.Pricing {
+func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string]string, quotes map[string]model.SubsiteQuote) []model.Pricing {
 	if len(pricing) == 0 {
 		return pricing
 	}
@@ -30,6 +32,11 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 		item.EnableGroup = usablePricingGroups(item.EnableGroup, usableGroup)
 		if len(item.EnableGroup) == 0 {
 			continue
+		}
+		if quotes != nil {
+			slices.SortStableFunc(item.EnableGroup, func(left, right string) int {
+				return cmp.Compare(quotes[left].SortOrder, quotes[right].SortOrder)
+			})
 		}
 		if !item.OrdinaryPricing {
 			item.OrdinaryPricingGroups = nil
@@ -84,12 +91,20 @@ func usablePricingGroups(groups []string, usable map[string]string) []string {
 
 func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	usableGroup := service.GetUserUsableGroups(userGroup)
-	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
+	usableGroup, quotes, err := service.GetRequestUsableGroups(c, userGroup)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup, quotes)
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	for group := range groupRatio {
 		if _, ok := usableGroup[group]; !ok {
 			delete(groupRatio, group)
+			continue
+		}
+		if quote, quoted := quotes[group]; quoted {
+			groupRatio[group] = quote.UserRatio
 			continue
 		}
 		if userGroup != "" {
@@ -101,6 +116,9 @@ func GetPricing(c *gin.Context) {
 	// 只展示可用分组的近期变化；用户专属倍率会隐藏被替代的基础倍率变化。
 	groupRatioChanges := map[string]model.GroupRatioChangeInfo{}
 	for name, change := range model.RecentGroupRatioChanges() {
+		if quotes != nil {
+			break
+		}
 		if _, ok := groupRatio[name]; !ok {
 			continue
 		}
@@ -132,7 +150,11 @@ func GetPricing(c *gin.Context) {
 		}
 	}
 
-	c.JSON(200, gin.H{
+	autoGroups := service.GetUserAutoGroup(userGroup)
+	if quotes != nil {
+		autoGroups = service.GetRequestAutoGroups(c, userGroup)
+	}
+	data := gin.H{
 		"success":             true,
 		"data":                pricing,
 		"vendors":             model.GetVendors(),
@@ -142,10 +164,24 @@ func GetPricing(c *gin.Context) {
 		"group_badges":        groupBadges,
 		"usable_group":        usableGroup,
 		"supported_endpoint":  model.GetSupportedEndpointMap(),
-		"auto_groups":         service.GetUserAutoGroup(userGroup),
+		"auto_groups":         autoGroups,
 		"model_order":         service.BuildModelSquareOrder(pricing),
 		"pricing_version":     "a42d372ccf0b5dd13ecf71203521f9d2",
-	})
+	}
+	if quotes != nil {
+		type groupPresentation struct {
+			DisplayName string `json:"display_name,omitempty"`
+			SortOrder   int    `json:"sort_order"`
+		}
+		presentation := make(map[string]groupPresentation, len(groupRatio))
+		for group := range groupRatio {
+			if quote, quoted := quotes[group]; quoted {
+				presentation[group] = groupPresentation{DisplayName: quote.DisplayName, SortOrder: quote.SortOrder}
+			}
+		}
+		data["group_presentation"] = presentation
+	}
+	c.JSON(http.StatusOK, data)
 }
 
 type modelSquareUsage struct {

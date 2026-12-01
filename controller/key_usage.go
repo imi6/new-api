@@ -62,7 +62,7 @@ func OwnKeyUsage(export bool) gin.HandlerFunc {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), keyUsageQueryTimeout)
 		defer cancel()
 		token, err := model.GetTokenByIdsContext(ctx, id, userID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && token.SiteID != middleware.CurrentSubsiteID(c)) {
 			common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("API key is invalid or unavailable"))
 			return
 		}

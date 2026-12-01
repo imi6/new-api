@@ -1,0 +1,803 @@
+package controller
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+type subsiteApplicationRequest struct {
+	Name      string  `json:"name" binding:"required,max=128"`
+	Slug      string  `json:"slug" binding:"required,max=63"`
+	Contact   string  `json:"contact" binding:"max=256"`
+	OwnerID   int     `json:"owner_id"`
+	AcceptFee bool    `json:"accept_fee"`
+	FeeQuota  int     `json:"fee_quota"`
+	RequestID *string `json:"request_id" binding:"omitempty,uuid4"`
+}
+
+func subsiteError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, model.ErrSubsiteApplicationsClosed):
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Subsite applications are closed"))
+	case errors.Is(err, model.ErrSubsiteInvalid), errors.Is(err, model.ErrSubsiteInvalidFinance), errors.Is(err, model.ErrSubsiteInsufficientQuota):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid request"))
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Not found"))
+	case errors.Is(err, model.ErrSubsiteConflict), errors.Is(err, model.ErrSubsiteFinanceConflict), errors.Is(err, gorm.ErrDuplicatedKey):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("The data has changed. Please refresh and try again."))
+	default:
+		_ = c.Error(err)
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Please try again later."))
+	}
+}
+
+func SubsiteBrowserSession(c *gin.Context) {
+	if _, ok := middleware.GetSessionAuthIdentity(c); !ok || middleware.CurrentSubsiteID(c) != 0 {
+		c.Abort()
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("You do not have permission to perform this action."))
+		return
+	}
+	c.Next()
+}
+
+func SubsiteProof(action string, siteParam bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		siteID := 0
+		if siteParam {
+			siteID = subsiteParam(c, "id")
+			if siteID == 0 {
+				c.Abort()
+				return
+			}
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10))
+		if err != nil {
+			subsiteError(c, model.ErrSubsiteInvalid)
+			c.Abort()
+			return
+		}
+		_ = c.Request.Body.Close()
+		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+		digest := sha256.Sum256(body)
+		actionForRequest := action
+		params := []string{"domainId", "orderId", "userId", "tokenId"}
+		if !siteParam {
+			params = append(params, "id")
+		}
+		for _, param := range params {
+			if target := c.Param(param); target != "" {
+				n, err := strconv.ParseInt(target, 10, 64)
+				if err != nil || n <= 0 {
+					subsiteError(c, model.ErrSubsiteInvalid)
+					c.Abort()
+					return
+				}
+				actionForRequest += "/" + strconv.FormatInt(n, 10)
+			}
+		}
+		operation, err := common.Marshal(service.SubsiteActionContext{SiteID: siteID, Action: actionForRequest, Digest: hex.EncodeToString(digest[:])})
+		if err != nil {
+			subsiteError(c, err)
+			c.Abort()
+			return
+		}
+		if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeSubsiteAction, Context: operation}) != nil {
+			c.Next()
+		}
+	}
+}
+
+func readSubsiteApplication(c *gin.Context) (subsiteApplicationRequest, bool) {
+	var req subsiteApplicationRequest
+	if err := c.ShouldBindJSON(&req); err == nil {
+		req.Name = strings.TrimSpace(req.Name)
+		req.Slug = strings.ToLower(strings.TrimSpace(req.Slug))
+		req.Contact = strings.TrimSpace(req.Contact)
+		if _, valid := model.NormalizeSubsiteHost(req.Slug + ".example"); valid && !strings.Contains(req.Slug, ".") && req.Name != "" {
+			return req, true
+		}
+	}
+	subsiteError(c, model.ErrSubsiteInvalid)
+	return req, false
+}
+
+func GetMySubsiteApplication(c *gin.Context) {
+	application, err := model.FindSubsiteApplication(c.Request.Context(), c.GetInt("id"))
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, application)
+}
+
+func ListMySubsiteNotices(c *gin.Context) {
+	listSubsiteRows[model.SubsiteNotice](c, model.DB.Where("recipient_id = ?", c.GetInt("id")))
+}
+
+func ApplyForSubsite(c *gin.Context) {
+	req, ok := readSubsiteApplication(c)
+	if !ok {
+		return
+	}
+	application := &model.SubsiteApplication{UserID: c.GetInt("id"), Name: req.Name, Slug: req.Slug, Contact: req.Contact}
+	if req.RequestID != nil {
+		application.RequestID = new(strings.ToLower(*req.RequestID))
+	}
+	if err := model.SubmitSubsiteApplication(c.Request.Context(), application, req.AcceptFee, req.FeeQuota); err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, application)
+}
+
+func AdminCreateSubsite(c *gin.Context) {
+	req, ok := readSubsiteApplication(c)
+	if !ok {
+		return
+	}
+	if req.OwnerID <= 0 {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	site := &model.Subsite{OwnerID: req.OwnerID, Name: req.Name, Slug: req.Slug, Contact: req.Contact}
+	if err := model.CreateSubsite(c.Request.Context(), site, c.GetInt("id"), common.GetEnvOrDefaultString("SUBSITE_PLATFORM_DOMAIN", "")); err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, site)
+}
+
+func AdminListSubsites(c *gin.Context) {
+	listSubsiteRows[model.Subsite](c, model.DB)
+}
+
+func AdminListSubsiteApplications(c *gin.Context) {
+	listSubsiteRows[model.SubsiteApplication](c, model.DB)
+}
+
+func listSubsiteRows[T any](c *gin.Context, db *gorm.DB) {
+	page := common.GetPageQuery(c)
+	page.Page = min(max(page.Page, 1), 1000000)
+	page.PageSize = min(max(page.PageSize, 1), 100)
+	rows := []T{}
+	query := db.WithContext(c.Request.Context()).Model(new(T))
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		subsiteError(c, err)
+		return
+	}
+	if err := query.Order("id DESC").Offset(page.GetStartIdx()).Limit(page.GetPageSize()).Find(&rows).Error; err != nil {
+		subsiteError(c, err)
+		return
+	}
+	page.SetTotal(int(total))
+	page.SetItems(rows)
+	common.ApiSuccess(c, page)
+}
+
+func subsiteParam(c *gin.Context, name string) int {
+	id, err := strconv.Atoi(c.Param(name))
+	if err != nil || id <= 0 {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return 0
+	}
+	return id
+}
+
+func AdminReviewSubsiteApplication(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	var req struct {
+		Status     string `json:"status" binding:"required,oneof=approved rejected closed"`
+		ReviewNote string `json:"review_note" binding:"max=512"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	application, err := model.ReviewSubsiteApplication(c.Request.Context(), id, c.GetInt("id"), req.Status, strings.TrimSpace(req.ReviewNote), common.GetEnvOrDefaultString("SUBSITE_PLATFORM_DOMAIN", ""))
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, application)
+}
+
+func GetOwnedSubsite(c *gin.Context) {
+	subsiteDetail(c, 0, c.GetInt("id"))
+}
+
+func AdminGetSubsite(c *gin.Context) {
+	if id := subsiteParam(c, "id"); id > 0 {
+		subsiteDetail(c, id, 0)
+	}
+}
+
+func GetOwnedSubsiteOverview(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	overview, err := model.GetOwnedSubsiteOverview(c.Request.Context(), id, c.GetInt("id"))
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, overview)
+}
+
+func OwnerSubsiteAudit(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	if _, err := model.GetSubsiteDetail(c.Request.Context(), id, c.GetInt("id")); err != nil {
+		subsiteError(c, err)
+		return
+	}
+	listSubsiteRows[model.SubsiteAudit](c, model.DB.Where("site_id = ? AND action NOT IN ?", id, []string{model.SubsiteRecoveryIssueAudit, model.SubsiteRecoveryCompleteAudit}))
+}
+
+func AdminSubsiteAudit(c *gin.Context) {
+	if id := subsiteParam(c, "id"); id > 0 {
+		listSubsiteRows[model.SubsiteAudit](c, model.DB.Where("site_id = ?", id))
+	}
+}
+
+func GetOwnedSubsiteCommission(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	summary, err := model.GetSubsiteCommissionSummary(id, c.GetInt("id"))
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, summary)
+}
+
+func TransferOwnedSubsiteCommission(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	var req struct {
+		Reference   string `json:"reference" binding:"required,max=100"`
+		AmountUnits int64  `json:"amount_units" binding:"required,gt=0"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	err := model.TransferSubsiteCommissionToPlatform(id, c.GetInt("id"), req.Reference, req.AmountUnits)
+	subsiteMutationResult(c, err)
+}
+
+func subsiteDetail(c *gin.Context, siteID, ownerID int) {
+	detail, err := model.GetSubsiteDetail(c.Request.Context(), siteID, ownerID)
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, detail)
+}
+
+type subsiteBrandRequest struct {
+	Name                  string `json:"name" binding:"required,max=128"`
+	Tagline               string `json:"tagline" binding:"max=256"`
+	Contact               string `json:"contact" binding:"max=256"`
+	LogoURL               string `json:"logo_url" binding:"max=512"`
+	Footer                string `json:"footer" binding:"max=512"`
+	ShowMainAnnouncements bool   `json:"show_main_announcements"`
+}
+
+func UpdateSubsiteBrand(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	var req subsiteBrandRequest
+	if c.ShouldBindJSON(&req) != nil || strings.TrimSpace(req.Name) == "" {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	req.LogoURL = strings.TrimSpace(req.LogoURL)
+	if req.LogoURL != "" && (!strings.HasPrefix(req.LogoURL, "https://") || common.ValidateRedirectURL(req.LogoURL) != nil) {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), true, "brand_update", id, func(tx *gorm.DB, site *model.Subsite) error {
+		return tx.Model(site).Updates(map[string]any{
+			"name": strings.TrimSpace(req.Name), "tagline": strings.TrimSpace(req.Tagline), "contact": strings.TrimSpace(req.Contact),
+			"logo_url": req.LogoURL, "footer": strings.TrimSpace(req.Footer), "show_main_announcements": req.ShowMainAnnouncements,
+		}).Error
+	})
+	subsiteMutationResult(c, err)
+}
+
+func AdminUpdateSubsite(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	var req struct {
+		Status                   *string  `json:"status" binding:"omitempty,oneof=pending active suspended closed"`
+		SettlementDays           *int     `json:"settlement_days" binding:"omitempty,min=0,max=365"`
+		CommissionBPS            *int     `json:"commission_bps" binding:"omitempty,min=0,max=10000"`
+		MaxMarkup                *float64 `json:"max_markup" binding:"omitempty,min=1,max=100"`
+		WithdrawalsEnabled       *bool    `json:"withdrawals_enabled"`
+		MixedRebates             *bool    `json:"mixed_rebates"`
+		TakeoverEnabled          *bool    `json:"takeover_enabled"`
+		DailyOperatingLimitUnits *int64   `json:"daily_operating_limit_units" binding:"omitempty,min=0,max=9007199254740991"`
+		MaxRedeemQuota           *int     `json:"max_redeem_quota" binding:"omitempty,min=0,max=9007199254740991"`
+	}
+	if c.ShouldBindJSON(&req) != nil || req.MaxMarkup != nil && math.IsNaN(*req.MaxMarkup) {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	action := "policy_update"
+	if req.TakeoverEnabled != nil && req.Status == nil && req.SettlementDays == nil && req.CommissionBPS == nil && req.MaxMarkup == nil &&
+		req.WithdrawalsEnabled == nil && req.MixedRebates == nil && req.DailyOperatingLimitUnits == nil && req.MaxRedeemQuota == nil {
+		action = "takeover_policy"
+	}
+	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), false, action, id, func(tx *gorm.DB, site *model.Subsite) error {
+		if req.Status != nil && *req.Status != site.Status {
+			switch *req.Status {
+			case model.SubsiteActive:
+				var domains, groups int64
+				if err := tx.Model(&model.SubsiteDomain{}).Where("site_id = ? AND status = ?", id, model.SubsiteActive).Count(&domains).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(&model.SubsiteGroup{}).Where("site_id = ? AND authorized = ? AND enabled = ?", id, true, true).Count(&groups).Error; err != nil {
+					return err
+				}
+				if domains == 0 || groups == 0 {
+					return model.ErrSubsiteConflict
+				}
+			case model.SubsiteSuspended:
+				if site.Status != model.SubsiteActive {
+					return model.ErrSubsiteConflict
+				}
+			case model.SubsiteClosed:
+				if err := model.CloseSubsiteSubscriptionSalesTx(tx, id); err != nil {
+					return err
+				}
+				users := tx.Model(&model.User{}).Select("id").Where("home_site_id = ?", id)
+				if err := tx.Model(&model.Token{}).Where("user_id IN (?)", users).Update("status", common.TokenStatusDisabled).Error; err != nil {
+					return err
+				}
+				if err := model.RecordSubsiteNoticeTx(tx, id, site.OwnerID, id, "site_closed", 0); err != nil {
+					return err
+				}
+			default:
+				return model.ErrSubsiteConflict
+			}
+			site.Status = *req.Status
+		}
+		if req.SettlementDays != nil {
+			site.SettlementDays = *req.SettlementDays
+		}
+		if req.CommissionBPS != nil {
+			site.CommissionBPS = *req.CommissionBPS
+		}
+		if req.MaxMarkup != nil {
+			site.MaxMarkup = *req.MaxMarkup
+			var affected []model.SubsiteGroup
+			if err := tx.Select("id", "revision").Where("site_id = ? AND enabled = ? AND (retail_ratio < base_ratio OR retail_ratio > base_ratio * ?)", id, true, site.MaxMarkup).Find(&affected).Error; err != nil {
+				return err
+			}
+			for _, group := range affected {
+				revision := group.Revision + 1
+				if err := tx.Model(&group).Updates(map[string]any{"enabled": false, "revision": revision}).Error; err != nil {
+					return err
+				}
+				if err := model.RecordSubsiteNoticeTx(tx, id, site.OwnerID, group.ID, "quote_disabled", revision); err != nil {
+					return err
+				}
+			}
+		}
+		if req.WithdrawalsEnabled != nil {
+			site.WithdrawalsEnabled = *req.WithdrawalsEnabled
+		}
+		if req.MixedRebates != nil {
+			site.MixedRebates = *req.MixedRebates
+		}
+		if req.TakeoverEnabled != nil {
+			site.TakeoverEnabled = *req.TakeoverEnabled
+		}
+		if req.DailyOperatingLimitUnits != nil {
+			site.DailyOperatingLimitUnits = *req.DailyOperatingLimitUnits
+		}
+		if req.MaxRedeemQuota != nil {
+			site.MaxRedeemQuota = *req.MaxRedeemQuota
+		}
+		return tx.Save(site).Error
+	})
+	subsiteMutationResult(c, err)
+}
+
+func OwnerUpdateSubsiteGroups(c *gin.Context) { updateSubsiteGroups(c, false) }
+
+func AdminGetSubsiteClosure(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	finance, err := model.GetSubsiteClosureFinance(id)
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, finance)
+}
+
+func AdminGetSubsiteOwnerTransfer(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	result, err := model.GetSubsiteOwnerTransferStatus(c.Request.Context(), id)
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func AdminTransferSubsiteOwner(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	var req struct {
+		ExpectedOwnerID int    `json:"expected_owner_id"`
+		NewOwnerID      int    `json:"new_owner_id"`
+		Reason          string `json:"reason"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	err := model.TransferSubsiteOwnership(c.Request.Context(), id, c.GetInt("id"), req.ExpectedOwnerID, req.NewOwnerID, req.Reason)
+	subsiteMutationResult(c, err)
+}
+
+func AdminReconcileSubsiteClosure(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	err := model.DB.Create(&model.SubsiteAudit{SiteID: id, ActorID: c.GetInt("id"), Action: "closure_reconcile", SubjectID: id}).Error
+	if err == nil {
+		err = model.ReconcileClosedSubsite(id)
+	}
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	AdminGetSubsiteClosure(c)
+}
+
+func GetMySubsiteTakeover(c *gin.Context) {
+	result, err := model.GetSubsiteTakeoverStatus(c.Request.Context(), c.GetInt("id"))
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func AcceptMySubsiteTakeover(c *gin.Context) {
+	if err := model.AcceptSubsiteTakeover(c.Request.Context(), c.GetInt("id")); err != nil {
+		subsiteError(c, err)
+		return
+	}
+	GetMySubsiteTakeover(c)
+}
+
+func AdminUpdateSubsiteGroups(c *gin.Context) { updateSubsiteGroups(c, true) }
+
+func AdminPreviewSubsiteGroups(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	var req struct {
+		Groups    []model.SubsiteGroup `json:"groups" binding:"max=300"`
+		MaxMarkup *float64             `json:"max_markup"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	for _, group := range req.Groups {
+		if _, ok := boundedText(group.GroupName, 64, true); !ok || len(group.DisplayName) > 128 || len(group.Description) > 512 {
+			subsiteError(c, model.ErrSubsiteInvalid)
+			return
+		}
+	}
+	result, err := model.PreviewSubsiteQuoteImpact(c.Request.Context(), id, req.Groups, req.MaxMarkup)
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func updateSubsiteGroups(c *gin.Context, platform bool) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	var req struct {
+		Groups []model.SubsiteGroup `json:"groups" binding:"required,min=1,max=300"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	for _, group := range req.Groups {
+		if _, ok := boundedText(group.GroupName, 64, true); !ok || len(group.DisplayName) > 128 || len(group.Description) > 512 {
+			subsiteError(c, model.ErrSubsiteInvalid)
+			return
+		}
+	}
+	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), !platform, "groups_update", id, func(tx *gorm.DB, site *model.Subsite) error {
+		return model.UpdateSubsiteGroups(tx, site, req.Groups, platform)
+	})
+	subsiteMutationResult(c, err)
+}
+
+func AddSubsiteDomain(c *gin.Context) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return
+	}
+	var req struct {
+		Host string `json:"host" binding:"required,max=254"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	host, ok := model.NormalizeSubsiteHost(req.Host)
+	if !ok || strings.HasSuffix(host, ".invalid") {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	for name := range strings.SplitSeq(common.GetEnvOrDefaultString("SUBSITE_MAIN_HOSTS", ""), ",") {
+		if name, ok := model.NormalizeSubsiteHost(name); ok && name == host {
+			subsiteError(c, model.ErrSubsiteInvalid)
+			return
+		}
+	}
+	platform, _ := model.NormalizeSubsiteHost(common.GetEnvOrDefaultString("SUBSITE_PLATFORM_DOMAIN", ""))
+	if platform != "" && (host == platform || strings.HasSuffix(host, "."+platform)) {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	var challenge [24]byte
+	if _, err := rand.Read(challenge[:]); err != nil {
+		subsiteError(c, err)
+		return
+	}
+	domain := &model.SubsiteDomain{SiteID: id, Host: host, Status: model.SubsitePending, TXTName: "_newapi-subsite." + host, TXTValue: "newapi-" + hex.EncodeToString(challenge[:])}
+	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), true, "domain_add", id, func(tx *gorm.DB, _ *model.Subsite) error {
+		return model.AddSubsiteDomainTx(tx, domain, time.Now())
+	})
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, domain)
+}
+
+func VerifySubsiteDomain(c *gin.Context) {
+	id, domainID := subsiteDomainParams(c)
+	if id == 0 {
+		return
+	}
+	detail, err := model.GetSubsiteDetail(c.Request.Context(), id, c.GetInt("id"))
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	var domain model.SubsiteDomain
+	for _, item := range detail.Domains {
+		if item.ID == domainID {
+			domain = item
+			break
+		}
+	}
+	if domain.ID == 0 || domain.Platform || domain.TXTValue == "" {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	readiness := service.CheckSubsiteDomainForActivation(c.Request.Context(), domain)
+	err = model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), true, "domain_verify", domain.ID, func(tx *gorm.DB, _ *model.Subsite) error {
+		current, err := model.LockSubsiteDomain(tx, id, domain.ID)
+		if err != nil {
+			return err
+		}
+		if current.TXTValue != domain.TXTValue || current.AuthRevision != domain.AuthRevision {
+			return model.ErrSubsiteConflict
+		}
+		return tx.Model(current).Updates(subsiteDomainCheckFields(readiness)).Error
+	})
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, readiness)
+}
+
+func subsiteDomainCheckFields(readiness service.SubsiteDomainReadiness) map[string]any {
+	now := time.Now().Unix()
+	updates := map[string]any{"verified_at": int64(0), "cname_ready_at": int64(0), "https_ready_at": int64(0)}
+	if readiness.TXTVerified {
+		updates["verified_at"] = now
+	}
+	if readiness.CNAMEReady {
+		updates["cname_ready_at"] = now
+	}
+	if readiness.HTTPSReady {
+		updates["https_ready_at"] = now
+	}
+	return updates
+}
+
+func DeleteSubsiteDomain(platform bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, domainID := subsiteDomainParams(c)
+		if id == 0 {
+			return
+		}
+		err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), !platform, "domain_delete", domainID, func(tx *gorm.DB, site *model.Subsite) error {
+			domain, err := model.LockSubsiteDomain(tx, id, domainID)
+			if err != nil {
+				return err
+			}
+			return model.RetireSubsiteDomainTx(tx, site, domain, platform, time.Now())
+		})
+		subsiteMutationResult(c, err)
+	}
+}
+
+func SetPrimarySubsiteDomain(platform bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, domainID := subsiteDomainParams(c)
+		if id == 0 {
+			return
+		}
+		err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), !platform, "domain_primary", domainID, func(tx *gorm.DB, site *model.Subsite) error {
+			domain, err := model.LockSubsiteDomain(tx, id, domainID)
+			if err != nil {
+				return err
+			}
+			if domain.Status != model.SubsiteActive {
+				return model.ErrSubsiteConflict
+			}
+			if err := tx.Model(site).Update("primary_domain_id", domainID).Error; err != nil {
+				return err
+			}
+			return model.RecordSubsiteNoticeTx(tx, site.ID, site.OwnerID, domainID, "domain_primary", time.Now().Unix())
+		})
+		subsiteMutationResult(c, err)
+	}
+}
+
+func AdminUpdateSubsiteDomain(c *gin.Context) {
+	id, domainID := subsiteDomainParams(c)
+	if id == 0 {
+		return
+	}
+	var req struct {
+		Status string `json:"status" binding:"required,oneof=active disabled"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	updates := map[string]any{"status": req.Status}
+	var verified model.SubsiteDomain
+	if req.Status == model.SubsiteActive {
+		if err := model.DB.WithContext(c.Request.Context()).Where("id = ? AND site_id = ?", domainID, id).Take(&verified).Error; err != nil {
+			subsiteError(c, err)
+			return
+		}
+		if !verified.Platform {
+			if verified.Status == model.SubsiteDomainDisabled && strings.TrimSpace(common.GetEnvOrDefaultString("SUBSITE_TLS_ASK_PORT", "")) != "" {
+				err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), false, "domain_prepare_tls", domainID, func(tx *gorm.DB, _ *model.Subsite) error {
+					current, err := model.LockSubsiteDomain(tx, id, domainID)
+					if err != nil {
+						return err
+					}
+					if current.Status != model.SubsiteDomainDisabled || current.AuthRevision != verified.AuthRevision {
+						return model.ErrSubsiteConflict
+					}
+					return tx.Model(current).Updates(map[string]any{"status": model.SubsitePending, "auth_revision": gorm.Expr("auth_revision + ?", 1)}).Error
+				})
+				if err != nil {
+					subsiteError(c, err)
+					return
+				}
+				verified.AuthRevision++
+				verified.Status = model.SubsitePending
+			}
+			readiness := service.CheckSubsiteDomainForActivation(c.Request.Context(), verified)
+			if !readiness.RoutingReady {
+				subsiteError(c, model.ErrSubsiteConflict)
+				return
+			}
+			updates = subsiteDomainCheckFields(readiness)
+			updates["status"] = req.Status
+			updates["recheck_at"] = time.Now().Add(model.SubsiteDomainRecheckInterval).Unix()
+			updates["failed_since"] = 0
+		}
+	}
+	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), false, "domain_"+req.Status, domainID, func(tx *gorm.DB, site *model.Subsite) error {
+		domain, err := model.LockSubsiteDomain(tx, id, domainID)
+		if err != nil {
+			return err
+		}
+		if domain.Status == model.SubsiteDomainRetired || req.Status == model.SubsiteDomainDisabled && site.PrimaryDomainID == domain.ID {
+			return model.ErrSubsiteConflict
+		}
+		if req.Status == model.SubsiteActive && (domain.Host != verified.Host || domain.TXTValue != verified.TXTValue || domain.Platform != verified.Platform || domain.AuthRevision != verified.AuthRevision || domain.Status != verified.Status) {
+			return model.ErrSubsiteConflict
+		}
+		if req.Status == model.SubsiteDomainDisabled && domain.Status == model.SubsiteActive && site.Status != model.SubsitePending {
+			var others int64
+			if err := tx.Model(&model.SubsiteDomain{}).Where("site_id = ? AND status = ? AND id <> ?", id, model.SubsiteActive, domainID).Count(&others).Error; err != nil {
+				return err
+			}
+			if others == 0 {
+				return model.ErrSubsiteConflict
+			}
+		}
+		if req.Status == model.SubsiteDomainDisabled {
+			updates["auth_revision"] = gorm.Expr("auth_revision + ?", 1)
+		}
+		return tx.Model(domain).Updates(updates).Error
+	})
+	subsiteMutationResult(c, err)
+}
+
+func subsiteDomainParams(c *gin.Context) (int, int) {
+	id := subsiteParam(c, "id")
+	if id == 0 {
+		return 0, 0
+	}
+	domainID := subsiteParam(c, "domainId")
+	if domainID == 0 {
+		return 0, 0
+	}
+	return id, domainID
+}
+
+func subsiteMutationResult(c *gin.Context, err error) {
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}

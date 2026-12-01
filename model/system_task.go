@@ -28,6 +28,7 @@ const (
 	SystemTaskTypeCleanup           = "system_task_cleanup"
 	SystemTaskTypeIntelligenceCheck = "intelligence_check"
 	SystemTaskTypeGroupRename       = "group_rename"
+	SystemTaskTypeSubsiteCodeExpiry = "subsite_code_expiry"
 
 	systemTaskCleanupBatchSize = 500
 )

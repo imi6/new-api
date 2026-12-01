@@ -96,6 +96,15 @@ func ValidateTaskArtifactBaseURL(raw string) error {
 // TaskPublicAddress wins when configured; ServerAddress is the only fallback.
 // Request Host headers are intentionally not involved.
 func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
+	return buildTaskArtifactContentURL(taskID, artifactKey, "")
+}
+
+// SubsiteTaskArtifactContentURL 使用经网关确认的分站域名生成结果地址。
+func SubsiteTaskArtifactContentURL(taskID, artifactKey, host string) (string, error) {
+	return buildTaskArtifactContentURL(taskID, artifactKey, "https://"+host)
+}
+
+func buildTaskArtifactContentURL(taskID, artifactKey, baseAddress string) (string, error) {
 	taskID = strings.TrimSpace(taskID)
 	artifactKey = strings.TrimSpace(artifactKey)
 	if taskID == "" || len(taskID) > maxTaskArtifactTaskIDLength ||
@@ -103,7 +112,9 @@ func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
 		return "", ErrTaskArtifactAccessInvalid
 	}
 
-	baseAddress := strings.TrimSpace(system_setting.TaskPublicAddress)
+	if baseAddress == "" {
+		baseAddress = strings.TrimSpace(system_setting.TaskPublicAddress)
+	}
 	if baseAddress == "" {
 		baseAddress = strings.TrimSpace(system_setting.ServerAddress)
 	}

@@ -21,14 +21,17 @@ import { useEffect, useRef } from 'react'
 
 import { getServerErrorStatus } from '@/lib/server-error-message'
 
-import { getTicketReminders } from './api'
+import { getTicketReminders, ticketQueryKey } from './api'
 import {
   TICKET_REMINDER_STORAGE_KEY,
   useTicketReminderStore,
 } from './reminder-store'
 
-export const ticketReminderKey = (userId: number, admin = true) =>
-  ['support-tickets', userId, admin, 'reminders'] as const
+export const ticketReminderKey = (
+  userId: number,
+  admin = true,
+  siteId?: number
+) => [...ticketQueryKey(userId, admin, siteId), 'reminders'] as const
 
 export function ticketRemindersDenied(error: unknown): boolean {
   return [401, 403].includes(getServerErrorStatus(error) ?? 0)
@@ -37,15 +40,19 @@ export function ticketRemindersDenied(error: unknown): boolean {
 export function useTicketReminders(
   userId: number,
   admin = true,
-  enabled = true
+  enabled = true,
+  siteId?: number
 ) {
   const client = useQueryClient()
   const failures = useRef(0)
   const query = useQuery({
-    queryKey: ticketReminderKey(userId, admin),
+    queryKey: ticketReminderKey(userId, admin, siteId),
     queryFn: async ({ signal }) => {
       try {
-        const reminders = await getTicketReminders(signal, admin)
+        const reminders =
+          siteId === undefined
+            ? await getTicketReminders(signal, admin)
+            : await getTicketReminders(signal, admin, siteId)
         failures.current = 0
         return reminders
       } catch (error) {
@@ -82,10 +89,11 @@ export function useTicketReminders(
     window.addEventListener('storage', syncDismissed)
     return () => {
       window.removeEventListener('storage', syncDismissed)
-      void client.cancelQueries({ queryKey: ticketReminderKey(userId, admin) })
-      client.removeQueries({ queryKey: ticketReminderKey(userId, admin) })
+      const queryKey = ticketReminderKey(userId, admin, siteId)
+      void client.cancelQueries({ queryKey })
+      client.removeQueries({ queryKey })
     }
-  }, [client, userId, admin])
+  }, [client, userId, admin, siteId])
 
   return query
 }
