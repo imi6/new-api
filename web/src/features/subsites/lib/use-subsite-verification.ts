@@ -17,7 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useSecureVerification } from '@/features/auth/secure-verification'
-import type { RequestVerificationOptions } from '@/features/auth/secure-verification/types'
+import type {
+  RequestVerificationOptions,
+  SubsiteProofScope,
+} from '@/features/auth/secure-verification/types'
 
 import type { SubsiteProof } from '../api'
 
@@ -38,12 +41,15 @@ export function useSubsiteVerification() {
     const digest = Array.from(new Uint8Array(bytes), (byte) =>
       byte.toString(16).padStart(2, '0')
     ).join('')
+    let scope: SubsiteProofScope = 'subsite.action'
+    if (action === 'application_fee') {
+      scope = 'subsite.application_fee'
+    } else if (action.startsWith('application_review/')) {
+      scope = 'subsite.application_review'
+    }
     const result = await verification.requestVerification({
       ...prompt,
-      scope:
-        action === 'application_fee'
-          ? 'subsite.application_fee'
-          : 'subsite.action',
+      scope,
       context: { site_id: siteId, action, digest },
     })
     return result ? { body, token: result.proof_token } : null
