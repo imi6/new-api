@@ -18,13 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -37,18 +38,33 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 
-import { subsiteKeys, subsites, type SubsiteApplicationFee } from '../api'
+import {
+  subsiteKeys,
+  subsites,
+  type SubsiteApplicationFee,
+  type SubsiteApplicationFeePolicy,
+} from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
 import { TextField } from './text-field'
 
 const quota = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
-const schema = z.object({
-  application_enabled: z.boolean(),
-  version: z.number().int().nonnegative(),
-  enabled: z.boolean(),
-  minimum_paid_quota: quota,
-  fee_quota: quota,
-})
+const schema = z
+  .object({
+    application_enabled: z.boolean(),
+    version: z.number().int().nonnegative(),
+    enabled: z.boolean(),
+    minimum_paid_quota: quota,
+    fee_quota: quota,
+  })
+  .refine(
+    (value) =>
+      !value.enabled || value.minimum_paid_quota > 0 || value.fee_quota > 0,
+    {
+      path: ['fee_quota'],
+      message:
+        'Enter an application fee or a free application threshold greater than zero.',
+    }
+  )
 
 export function ApplicationFeePolicy() {
   const settings = useQuery({
@@ -62,11 +78,29 @@ export function ApplicationFeePolicy() {
   return <ApplicationFeeForm settings={settings.data} />
 }
 
-function ApplicationFeeForm({ settings }: { settings: SubsiteApplicationFee }) {
+function ApplicationFeeForm(props: { settings: SubsiteApplicationFeePolicy }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const verification = useSubsiteVerification()
-  const form = useForm({ resolver: zodResolver(schema), values: settings })
+  const form = useForm({
+    resolver: zodResolver(schema),
+    values: props.settings,
+  })
+  const [applicationsEnabled, feeEnabled, feeQuota, minimumPaidQuota] =
+    useWatch({
+      control: form.control,
+      name: [
+        'application_enabled',
+        'enabled',
+        'fee_quota',
+        'minimum_paid_quota',
+      ],
+    })
+  const paidApplicationsPaused =
+    props.settings.platform_funding_enabled === false &&
+    applicationsEnabled &&
+    feeEnabled &&
+    feeQuota > 0
   const save = useMutation({
     mutationFn: async (input: SubsiteApplicationFee) => {
       const proof = await verification.authorize(0, 'application_fee', input)
@@ -137,6 +171,24 @@ function ApplicationFeeForm({ settings }: { settings: SubsiteApplicationFee }) {
                   required
                 />
               </div>
+              {paidApplicationsPaused && (
+                <Alert>
+                  <AlertDescription>
+                    <p>
+                      {t(
+                        'You can save these settings. Paid applications will resume when the main site wallet can process payments.'
+                      )}
+                    </p>
+                    {minimumPaidQuota > 0 && (
+                      <p>
+                        {t(
+                          'Users who meet the free application threshold can still apply.'
+                        )}
+                      </p>
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
               <div>
                 <Button type='submit' disabled={!form.formState.isDirty}>
                   {t('Save changes')}
