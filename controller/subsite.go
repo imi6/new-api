@@ -25,6 +25,7 @@ type subsiteApplicationRequest struct {
 	Name      string  `json:"name" binding:"required,max=128"`
 	Slug      string  `json:"slug" binding:"required,max=63"`
 	Contact   string  `json:"contact" binding:"max=256"`
+	Reason    string  `json:"reason"`
 	OwnerID   int     `json:"owner_id"`
 	AcceptFee bool    `json:"accept_fee"`
 	FeeQuota  int     `json:"fee_quota"`
@@ -139,7 +140,13 @@ func ApplyForSubsite(c *gin.Context) {
 	if !ok {
 		return
 	}
-	application := &model.SubsiteApplication{UserID: c.GetInt("id"), Name: req.Name, Slug: req.Slug, Contact: req.Contact}
+	application := &model.SubsiteApplication{
+		UserID:  c.GetInt("id"),
+		Name:    req.Name,
+		Slug:    req.Slug,
+		Contact: req.Contact,
+		Reason:  req.Reason,
+	}
 	if req.RequestID != nil {
 		application.RequestID = new(strings.ToLower(*req.RequestID))
 	}
@@ -371,7 +378,7 @@ func AdminUpdateSubsite(c *gin.Context) {
 				if err := tx.Model(&model.SubsiteDomain{}).Where("site_id = ? AND status = ?", id, model.SubsiteActive).Count(&domains).Error; err != nil {
 					return err
 				}
-				if err := tx.Model(&model.SubsiteGroup{}).Where("site_id = ? AND authorized = ? AND enabled = ?", id, true, true).Count(&groups).Error; err != nil {
+				if err := model.ListedSubsiteGroups(tx, id).Count(&groups).Error; err != nil {
 					return err
 				}
 				if domains == 0 || groups == 0 {

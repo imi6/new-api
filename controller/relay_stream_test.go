@@ -16,12 +16,16 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -299,6 +303,77 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRelayPreservesUpstreamErrorWhenRetryHasNoAvailableChannel(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := modelManagementDB(t, "sqlite", "")
+	previousRetries, previousErrorLog := common.RetryTimes, constant.ErrorLogEnabled
+	previousRetryRanges := operation_setting.AutomaticRetryStatusCodeRanges
+	previousFreePreConsume := operation_setting.GetQuotaSetting().EnableFreeModelPreConsume
+	common.RetryTimes, constant.ErrorLogEnabled = 1, false
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("429"))
+	operation_setting.GetQuotaSetting().EnableFreeModelPreConsume = false
+	t.Cleanup(func() {
+		common.RetryTimes, constant.ErrorLogEnabled = previousRetries, previousErrorLog
+		operation_setting.AutomaticRetryStatusCodeRanges = previousRetryRanges
+		operation_setting.GetQuotaSetting().EnableFreeModelPreConsume = previousFreePreConsume
+	})
+	service.InitHttpClient()
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"relay-retry-test":0}`))
+
+	const modelName = "relay-retry-test"
+	const channelID = 101
+	var attempts atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		if !assert.NoError(t, model.UpdateAbilityStatus(channelID, false)) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"provider is busy at http://`+r.Host+`"}}`)
+	}))
+	defer upstream.Close()
+	selected := model.Channel{
+		Id: channelID, Name: "relay-retry", Type: constant.ChannelTypeOpenAI, Group: "default", Models: modelName,
+		Key: "test-key", Status: common.ChannelStatusEnabled, AutoBan: common.GetPointer(0), BaseURL: &upstream.URL,
+	}
+	require.NoError(t, db.Create(&selected).Error)
+	require.NoError(t, selected.AddAbilities(db))
+	engine := gin.New()
+	engine.POST("/v1/chat/completions", func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		c.Next()
+	}, middleware.Distribute(), func(c *gin.Context) {
+		Relay(c, types.RelayFormatOpenAI)
+	})
+
+	for _, want := range []struct {
+		status int
+		code   string
+	}{
+		{status: http.StatusTooManyRequests, code: "rate_limit_exceeded"},
+		{status: http.StatusServiceUnavailable, code: "model_not_found"},
+	} {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"`+modelName+`","messages":[{"role":"user","content":"test"}]}`))
+		request.Header.Set("Content-Type", "application/json")
+		engine.ServeHTTP(recorder, request)
+		assert.Equal(t, want.status, recorder.Code, recorder.Body.String())
+		var response struct {
+			Error types.OpenAIError `json:"error"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+		assert.Equal(t, want.code, response.Error.Code)
+		if want.status == http.StatusTooManyRequests {
+			assert.Contains(t, response.Error.Message, "provider is busy")
+			assert.NotContains(t, response.Error.Message, upstream.URL)
+		}
+	}
+	assert.Equal(t, int32(1), attempts.Load())
 }
 
 func TestStreamKeepAliveCancellation(t *testing.T) {

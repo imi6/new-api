@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
@@ -48,9 +48,9 @@ const site: Subsite = {
 }
 
 const groups: SubsiteGroup[] = [
-  { group_name: 'alpha', base_ratio: 1, retail_ratio: 1 },
-  { group_name: 'beta', base_ratio: 1.5, retail_ratio: 1.5 },
-  { group_name: 'gamma', base_ratio: 4, retail_ratio: 4 },
+  { group_name: 'alpha', base_ratio: 1, retail_ratio: 1, revision: 10 },
+  { group_name: 'beta', base_ratio: 1.5, retail_ratio: 1.5, revision: 20 },
+  { group_name: 'gamma', base_ratio: 4, retail_ratio: 4, revision: 30 },
 ].map((group) => ({
   ...group,
   display_name: '',
@@ -59,10 +59,10 @@ const groups: SubsiteGroup[] = [
   enabled: true,
 }))
 
-function renderGroups(readOnly = false) {
+function renderGroups(readOnly = false, entries = groups) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <OwnerGroups site={site} groups={groups} readOnly={readOnly} />
+      <OwnerGroups site={site} groups={entries} readOnly={readOnly} />
     </QueryClientProvider>
   )
 }
@@ -117,6 +117,7 @@ it('applies a common multiplier and enablement only to selected rows before savi
         description: '',
         enabled: false,
         retail_ratio: 2.25,
+        revision: 10,
       },
       {
         group_name: 'beta',
@@ -124,13 +125,7 @@ it('applies a common multiplier and enablement only to selected rows before savi
         description: '',
         enabled: false,
         retail_ratio: 2.25,
-      },
-      {
-        group_name: 'gamma',
-        display_name: '',
-        description: '',
-        enabled: true,
-        retail_ratio: 4,
+        revision: 20,
       },
     ],
   })
@@ -142,4 +137,73 @@ it('keeps group pricing read-only when editing is unavailable', () => {
 
   expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+})
+
+it('limits bulk selection to the filtered groups and saves just the edited quotes', async () => {
+  const user = userEvent.setup()
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: null },
+  })
+  renderGroups(false, [
+    { ...groups[0], enabled: false, configured: false },
+    { ...groups[1], enabled: false, configured: true },
+    groups[2],
+  ])
+
+  const filter = screen.getByRole('combobox', { name: 'Group visibility' })
+  await user.click(filter)
+  await user.click(
+    await screen.findByRole('option', { name: 'Not configured (1)' })
+  )
+  expect(screen.getByRole('checkbox', { name: 'Select alpha' })).toBeVisible()
+  expect(screen.queryByRole('checkbox', { name: 'Select beta' })).toBeNull()
+  expect(screen.queryByRole('checkbox', { name: 'Select gamma' })).toBeNull()
+
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Select filtered groups' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Enable' }))
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  const review = await screen.findByRole('alertdialog', {
+    name: 'Review prices',
+  })
+  expect(within(review).getByText('alpha')).toBeVisible()
+  expect(within(review).queryByText('beta')).toBeNull()
+  expect(put).not.toHaveBeenCalled()
+  await user.click(within(review).getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/subsites/7/owner/groups', {
+      groups: [
+        {
+          group_name: 'alpha',
+          display_name: '',
+          description: '',
+          enabled: true,
+          retail_ratio: 1,
+          revision: 10,
+        },
+      ],
+    })
+  )
+})
+
+it('clears a previous selection when changing the search scope', async () => {
+  const user = userEvent.setup()
+  renderGroups()
+
+  await user.click(screen.getByRole('checkbox', { name: 'Select alpha' }))
+  await user.type(
+    screen.getByRole('textbox', {
+      name: 'Search groups by name or description',
+    }),
+    'beta'
+  )
+  expect(
+    screen.getByRole('checkbox', { name: 'Select beta' })
+  ).not.toBeChecked()
+  expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  expect(
+    screen.getByRole('checkbox', { name: 'Select alpha' })
+  ).not.toBeChecked()
 })

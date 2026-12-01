@@ -72,6 +72,7 @@ interface TicketComposerProps {
   creating?: boolean
   invoiceAvailable?: boolean
   platformReport?: boolean
+  allowImageOnly?: boolean
   initialCategory?: TicketCategory
   disabled?: boolean
   submit: (payload: TicketSubmission) => Promise<unknown>
@@ -90,12 +91,18 @@ export function TicketComposer(props: TicketComposerProps) {
   const submitting = useRef(false)
   const submission = useRef<TicketSubmission | null>(null)
   const submissionOwner = useRef<number | undefined>(undefined)
+  const canSendOnlyImages =
+    (props.platformReport === true || props.allowImageOnly === true) &&
+    images.length > 0
   const schema = z.object({
     category: z.enum(TICKET_CATEGORIES),
     content: z
       .string()
       .trim()
-      .min(1, t('Enter a problem description.'))
+      .refine(
+        (value) => value.length > 0 || canSendOnlyImages,
+        t('Enter a problem description.')
+      )
       .refine(
         (value) => [...value].length <= 5000,
         t('The description must not exceed 5000 characters.')
@@ -347,7 +354,10 @@ export function TicketComposer(props: TicketComposerProps) {
           <Button
             type='submit'
             disabled={
-              disabled || refundBlocked || count > 5000 || !content.trim()
+              disabled ||
+              refundBlocked ||
+              count > 5000 ||
+              (!content.trim() && !canSendOnlyImages)
             }
           >
             <Send className='size-4' aria-hidden='true' />
