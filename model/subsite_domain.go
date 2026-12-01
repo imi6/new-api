@@ -15,6 +15,7 @@ const (
 	SystemTaskTypeSubsiteDomainRecheck = "subsite_domain_recheck"
 	SubsiteDomainDisabled              = "disabled"
 	SubsiteDomainRetired               = "retired"
+	SubsiteDomainInitialAuthRevision   = 1
 	SubsiteDomainRecheckInterval       = 5 * time.Minute
 	subsiteDomainFailureGrace          = 30 * time.Minute
 	subsiteDomainReuseDelay            = 30 * 24 * time.Hour
