@@ -44,6 +44,47 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('requests application fee verification and saves the exact authorized settings', async () => {
+  const settings = {
+    enabled: true,
+    minimum_paid_quota: 1000,
+    fee_quota: 500,
+    application_enabled: true,
+    version: 3,
+  }
+  const body = JSON.stringify(settings)
+  requestVerification.mockResolvedValue({
+    proof_token: 'application-fee-proof',
+  })
+  const send = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const { result } = renderHook(useSubsiteVerification)
+
+  const proof = await result.current.authorize(0, 'application_fee', settings)
+
+  expect(requestVerification).toHaveBeenCalledWith({
+    scope: 'subsite.application_fee',
+    context: {
+      site_id: 0,
+      action: 'application_fee',
+      digest: createHash('sha256').update(body).digest('hex'),
+    },
+  })
+  if (!proof) throw new Error('Expected a proof')
+  await subsites.saveApplicationFee(proof)
+  expect(send).toHaveBeenCalledWith(
+    '/api/admin/subsites/application-fee',
+    body,
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Security-Proof': 'application-fee-proof',
+      },
+    }
+  )
+})
+
 it('binds the approval proof to the application and sends exactly the authorized bytes', async () => {
   const body = '{"status":"approved","review_note":"审核通过"}'
   const digest = createHash('sha256').update(body).digest('hex')
