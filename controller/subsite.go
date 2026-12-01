@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -59,7 +60,9 @@ func SubsiteBrowserSession(c *gin.Context) {
 
 func SubsiteProof(action string, siteParam bool) gin.HandlerFunc {
 	scope := service.VerificationScopeSubsiteAction
-	if !siteParam {
+	if action == "domain_delete" {
+		scope = service.VerificationScopeSubsiteDomainDelete
+	} else if !siteParam {
 		switch action {
 		case "application_fee":
 			scope = service.VerificationScopeSubsiteApplicationFee
@@ -314,7 +317,10 @@ func subsiteDetail(c *gin.Context, siteID, ownerID int) {
 		subsiteError(c, err)
 		return
 	}
-	common.ApiSuccess(c, detail)
+	common.ApiSuccess(c, struct {
+		*model.SubsiteDetail
+		CNAMETarget string `json:"cname_target"`
+	}{detail, service.SubsiteCNAMETarget()})
 }
 
 type subsiteBrandRequest struct {
@@ -628,6 +634,10 @@ func AddSubsiteDomain(c *gin.Context) {
 }
 
 func VerifySubsiteDomain(c *gin.Context) {
+	verifySubsiteDomain(c, service.CheckSubsiteDomainForActivation)
+}
+
+func verifySubsiteDomain(c *gin.Context, checkDomain func(context.Context, model.SubsiteDomain) service.SubsiteDomainReadiness) {
 	id, domainID := subsiteDomainParams(c)
 	if id == 0 {
 		return
@@ -648,16 +658,27 @@ func VerifySubsiteDomain(c *gin.Context) {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
-	readiness := service.CheckSubsiteDomainForActivation(c.Request.Context(), domain)
-	err = model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), true, "domain_verify", domain.ID, func(tx *gorm.DB, _ *model.Subsite) error {
+	readiness := checkDomain(c.Request.Context(), domain)
+	actor := c.GetInt("id")
+	err = model.MutateSubsite(c.Request.Context(), id, actor, true, "domain_verify", domain.ID, func(tx *gorm.DB, site *model.Subsite) error {
 		current, err := model.LockSubsiteDomain(tx, id, domain.ID)
 		if err != nil {
 			return err
 		}
-		if current.TXTValue != domain.TXTValue || current.AuthRevision != domain.AuthRevision {
+		if current.Host != domain.Host || current.TXTName != domain.TXTName || current.TXTValue != domain.TXTValue ||
+			current.Platform != domain.Platform || current.AuthRevision != domain.AuthRevision || current.Status != domain.Status {
 			return model.ErrSubsiteConflict
 		}
-		return tx.Model(current).Updates(subsiteDomainCheckFields(readiness)).Error
+		// 管理员恢复停用域名时也会暂时置为待启用，仅首次登记的域名允许自助启用。
+		activate := readiness.RoutingReady && site.Status == model.SubsiteActive && current.Status == model.SubsitePending &&
+			current.AuthRevision == model.SubsiteDomainInitialAuthRevision
+		if err := tx.Model(current).Updates(subsiteDomainCheckFields(readiness, activate)).Error; err != nil {
+			return err
+		}
+		if activate {
+			return tx.Create(&model.SubsiteAudit{SiteID: id, ActorID: actor, Action: "domain_active", SubjectID: current.ID}).Error
+		}
+		return nil
 	})
 	if err != nil {
 		subsiteError(c, err)
@@ -666,8 +687,9 @@ func VerifySubsiteDomain(c *gin.Context) {
 	common.ApiSuccess(c, readiness)
 }
 
-func subsiteDomainCheckFields(readiness service.SubsiteDomainReadiness) map[string]any {
-	now := time.Now().Unix()
+func subsiteDomainCheckFields(readiness service.SubsiteDomainReadiness, activate bool) map[string]any {
+	checkedAt := time.Now()
+	now := checkedAt.Unix()
 	updates := map[string]any{"verified_at": int64(0), "cname_ready_at": int64(0), "https_ready_at": int64(0)}
 	if readiness.TXTVerified {
 		updates["verified_at"] = now
@@ -677,6 +699,11 @@ func subsiteDomainCheckFields(readiness service.SubsiteDomainReadiness) map[stri
 	}
 	if readiness.HTTPSReady {
 		updates["https_ready_at"] = now
+	}
+	if activate {
+		updates["status"] = model.SubsiteActive
+		updates["recheck_at"] = checkedAt.Add(model.SubsiteDomainRecheckInterval).Unix()
+		updates["failed_since"] = 0
 	}
 	return updates
 }
@@ -764,10 +791,7 @@ func AdminUpdateSubsiteDomain(c *gin.Context) {
 				subsiteError(c, model.ErrSubsiteConflict)
 				return
 			}
-			updates = subsiteDomainCheckFields(readiness)
-			updates["status"] = req.Status
-			updates["recheck_at"] = time.Now().Add(model.SubsiteDomainRecheckInterval).Unix()
-			updates["failed_since"] = 0
+			updates = subsiteDomainCheckFields(readiness, true)
 		}
 	}
 	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), false, "domain_"+req.Status, domainID, func(tx *gorm.DB, site *model.Subsite) error {

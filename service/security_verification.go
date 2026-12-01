@@ -43,6 +43,7 @@ const (
 
 	VerificationScopeSubsiteApplicationFee    = "subsite.application_fee"
 	VerificationScopeSubsiteApplicationReview = "subsite.application_review"
+	VerificationScopeSubsiteDomainDelete      = "subsite.domain_delete"
 
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
@@ -185,7 +186,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	}
 	var normalized any
 	switch operation.Scope {
-	case VerificationScopeSubsiteAction, VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview:
+	case VerificationScopeSubsiteAction, VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview, VerificationScopeSubsiteDomainDelete:
 		var context SubsiteActionContext
 		if len(fields) != 3 || common.Unmarshal(operation.Context, &context) != nil || context.SiteID < 0 ||
 			context.Action == "" || len(context.Action) > 64 || !validSubsiteActionDigest(context.Digest) {
@@ -198,6 +199,13 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			applicationID, hasPrefix := strings.CutPrefix(context.Action, "application_review/")
 			id, err := strconv.Atoi(applicationID)
 			if context.SiteID != 0 || !hasPrefix || err != nil || id <= 0 || strconv.Itoa(id) != applicationID {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		}
+		if operation.Scope == VerificationScopeSubsiteDomainDelete {
+			domainID, hasPrefix := strings.CutPrefix(context.Action, "domain_delete/")
+			id, err := strconv.Atoi(domainID)
+			if context.SiteID <= 0 || !hasPrefix || err != nil || id <= 0 || strconv.Itoa(id) != domainID {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
 		}
@@ -359,7 +367,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 	}
 	switch scope {
 	case VerificationScopeChannelKeyRead, VerificationScopePasskeyDelete, VerificationScopeLogin, VerificationScopeSubsiteAction:
-	case VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview:
+	case VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview, VerificationScopeSubsiteDomainDelete:
 		if len(methods) == 0 && state.HasPassword {
 			methods = append(methods, VerificationMethodPassword)
 		}
@@ -439,7 +447,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
-				VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview,
+				VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview, VerificationScopeSubsiteDomainDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
