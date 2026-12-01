@@ -19,6 +19,12 @@ import (
 
 const SubsiteTLSAskPath = "/internal/subsites/tls-ask"
 
+// SubsiteCNAMETarget 返回平台用于分站验证的入口域名。
+func SubsiteCNAMETarget() string {
+	target, _ := model.NormalizeSubsiteHost(common.GetEnvOrDefaultString("SUBSITE_CNAME_TARGET", ""))
+	return target
+}
+
 type SubsiteDomainReadiness struct {
 	TXTVerified  bool   `json:"txt_verified"`
 	CNAMEReady   bool   `json:"cname_ready"`
@@ -130,7 +136,7 @@ func CheckSubsiteDomainForActivation(ctx context.Context, domain model.SubsiteDo
 func checkSubsiteDomain(ctx context.Context, domain model.SubsiteDomain, timeout time.Duration) SubsiteDomainReadiness {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	target, _ := model.NormalizeSubsiteHost(common.GetEnvOrDefaultString("SUBSITE_CNAME_TARGET", ""))
+	target := SubsiteCNAMETarget()
 	dnsCtx, cancelDNS := context.WithTimeout(ctx, 6*time.Second)
 	readiness := checkSubsiteDomainDNS(dnsCtx, domain, target, net.DefaultResolver)
 	cancelDNS()
