@@ -129,7 +129,10 @@ it('returns no authorization when the user cancels verification', async () => {
   ).resolves.toBeNull()
 })
 
-it('sends the domain retirement proof and the authorized body to the platform endpoint', async () => {
+it.each([
+  { admin: true, path: '/api/admin/subsites/17/domains/19' },
+  { admin: false, path: '/api/subsites/17/owner/domains/19' },
+])('sends the domain deletion proof to $path', async ({ admin, path }) => {
   requestVerification.mockResolvedValue({ proof_token: 'domain-proof' })
   const send = vi
     .spyOn(api, 'delete')
@@ -137,9 +140,17 @@ it('sends the domain retirement proof and the authorized body to the platform en
   const { result } = renderHook(useSubsiteVerification)
   const proof = await result.current.authorize(17, 'domain_delete/19', {})
 
+  expect(requestVerification).toHaveBeenCalledWith({
+    scope: 'subsite.domain_delete',
+    context: {
+      site_id: 17,
+      action: 'domain_delete/19',
+      digest: createHash('sha256').update('{}').digest('hex'),
+    },
+  })
   if (!proof) throw new Error('Expected a proof')
-  await subsites.removeDomain(17, 19, true, proof)
-  expect(send).toHaveBeenCalledWith('/api/admin/subsites/17/domains/19', {
+  await subsites.removeDomain(17, 19, admin, proof)
+  expect(send).toHaveBeenCalledWith(path, {
     data: '{}',
     headers: {
       'Content-Type': 'application/json',

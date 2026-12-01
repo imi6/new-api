@@ -137,6 +137,7 @@ export type SubsiteDetail = {
   domains: SubsiteDomain[]
   groups: SubsiteGroup[]
   platform_funding_enabled: boolean
+  cname_target?: string
 }
 
 type SubsiteResponse<T> = { success: boolean; data: T; message?: string }
