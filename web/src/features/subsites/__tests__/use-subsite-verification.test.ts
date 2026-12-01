@@ -85,37 +85,40 @@ it('requests application fee verification and saves the exact authorized setting
   )
 })
 
-it('binds the approval proof to the application and sends exactly the authorized bytes', async () => {
-  const body = '{"status":"approved","review_note":"审核通过"}'
-  const digest = createHash('sha256').update(body).digest('hex')
-  requestVerification.mockResolvedValue({ proof_token: 'test-one-use-proof' })
-  const send = vi
-    .spyOn(api, 'post')
-    .mockResolvedValue({ data: { success: true } })
-  const { result } = renderHook(useSubsiteVerification)
+it.each(['approved', 'rejected', 'closed'])(
+  'uses application review verification for %s and submits the authorized decision',
+  async (status) => {
+    const body = `{"status":"${status}","review_note":"审核备注"}`
+    const digest = createHash('sha256').update(body).digest('hex')
+    requestVerification.mockResolvedValue({ proof_token: 'test-one-use-proof' })
+    const send = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    const { result } = renderHook(useSubsiteVerification)
 
-  const proof = await result.current.authorize(0, 'application_review/17', {
-    status: 'approved',
-    review_note: '审核通过',
-  })
+    const proof = await result.current.authorize(0, 'application_review/17', {
+      status,
+      review_note: '审核备注',
+    })
 
-  expect(requestVerification).toHaveBeenCalledWith({
-    scope: 'subsite.action',
-    context: { site_id: 0, action: 'application_review/17', digest },
-  })
-  if (!proof) throw new Error('Expected a proof')
-  await subsites.reviewApplication(17, proof)
-  expect(send).toHaveBeenCalledWith(
-    '/api/admin/subsites/applications/17',
-    body,
-    {
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Security-Proof': 'test-one-use-proof',
-      },
-    }
-  )
-})
+    expect(requestVerification).toHaveBeenCalledWith({
+      scope: 'subsite.application_review',
+      context: { site_id: 0, action: 'application_review/17', digest },
+    })
+    if (!proof) throw new Error('Expected a proof')
+    await subsites.reviewApplication(17, proof)
+    expect(send).toHaveBeenCalledWith(
+      '/api/admin/subsites/applications/17',
+      body,
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Security-Proof': 'test-one-use-proof',
+        },
+      }
+    )
+  }
+)
 
 it('returns no authorization when the user cancels verification', async () => {
   requestVerification.mockResolvedValue(null)
