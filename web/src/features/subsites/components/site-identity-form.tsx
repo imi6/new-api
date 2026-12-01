@@ -22,7 +22,15 @@ import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
 
 import { Button } from '@/components/ui/button'
-import { Form } from '@/components/ui/form'
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from '@/components/ui/form'
+import { Textarea } from '@/components/ui/textarea'
 
 import { applicationSchema, createSubsiteSchema } from '../lib/schemas'
 import { TextField } from './text-field'
@@ -30,11 +38,13 @@ import { TextField } from './text-field'
 export function SubsiteApplicationForm(props: {
   onSubmit: (input: z.infer<typeof applicationSchema>) => void
   pending: boolean
+  disabled: boolean
+  amount?: string
 }) {
   const { t } = useTranslation()
   const form = useForm({
     resolver: zodResolver(applicationSchema),
-    defaultValues: { name: '', slug: '', contact: '' },
+    defaultValues: { name: '', slug: '', contact: '', reason: '' },
   })
 
   return (
@@ -55,9 +65,45 @@ export function SubsiteApplicationForm(props: {
           />
         </div>
         <TextField control={form.control} name='contact' label={t('Contact')} />
-        <div>
-          <Button type='submit' disabled={props.pending}>
-            {t('Apply for a subsite')}
+        <FormField
+          control={form.control}
+          name='reason'
+          render={({ field }) => (
+            <FormItem>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <FormLabel>{t('Application reason')}</FormLabel>
+                <span
+                  className='text-muted-foreground text-xs tabular-nums'
+                  aria-hidden='true'
+                >
+                  {[...(field.value ?? '')].length}/1000
+                </span>
+              </div>
+              <FormControl>
+                <Textarea
+                  {...field}
+                  rows={4}
+                  placeholder={t(
+                    'Add a short description of how you plan to use your subsite.'
+                  )}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <div className='flex flex-wrap items-center justify-end gap-3 border-t pt-4'>
+          {props.amount && (
+            <p className='text-muted-foreground mr-auto text-xs'>
+              {t(
+                'The application fee is returned to your balance if the application is rejected or withdrawn.'
+              )}
+            </p>
+          )}
+          <Button type='submit' disabled={props.pending || props.disabled}>
+            {props.amount
+              ? t('Pay {{amount}} and submit', { amount: props.amount })
+              : t('Submit application')}
           </Button>
         </div>
       </form>

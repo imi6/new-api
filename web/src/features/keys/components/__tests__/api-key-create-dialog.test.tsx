@@ -221,12 +221,29 @@ describe('API key create dialog group health', () => {
     const billing = await screen.findByRole('combobox', {
       name: 'Billing account',
     })
+    expect(billing).toHaveTextContent('Personal balance')
+    expect(billing.querySelector('svg.lucide-user-round')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    )
     await user.click(billing)
     expect(screen.queryByRole('option', { name: 'Invite only' })).toBeNull()
-    await user.click(
-      await screen.findByRole('option', { name: 'Research team' })
+    const personal = screen.getByRole('option', { name: 'Personal balance' })
+    expect(personal.querySelector('svg.lucide-user-round')).toHaveAttribute(
+      'aria-hidden',
+      'true'
     )
+    const team = await screen.findByRole('option', { name: 'Research team' })
+    expect(team.querySelector('svg.lucide-users-round')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    )
+    await user.click(team)
     expect(billing).toHaveTextContent('Research team')
+    expect(billing.querySelector('svg.lucide-users-round')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    )
     const priority = screen.getByText('Priority retail')
     const standard = screen.getByText('Standard retail')
     expect(priority.compareDocumentPosition(standard)).toBe(

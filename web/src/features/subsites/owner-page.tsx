@@ -25,12 +25,13 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SubsiteTicketManagement } from '@/features/support-tickets'
 import { toIntlLocale } from '@/i18n/languages'
+import { getSelf } from '@/lib/api'
 import { formatQuotaWithCurrency } from '@/lib/currency'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -40,6 +41,10 @@ import {
   type SubsiteDetail,
 } from './api'
 import { SubsiteAnnouncements } from './components/announcements'
+import {
+  SubsiteApplicationEligibility,
+  SubsiteApplicationSummary,
+} from './components/application-summary'
 import { SubsiteBrandForm } from './components/brand-form'
 import { SubsiteCommissionPanel } from './components/commission'
 import { SubsiteDomains } from './components/domains'
@@ -87,7 +92,39 @@ export function MySubsite() {
     queryKey: subsiteKeys.applicationOffer(userId),
     queryFn: ({ signal }) => subsites.applicationOffer(signal),
     enabled: canRequest,
+    refetchOnMount: 'always',
   })
+  const balance = useQuery({
+    queryKey: [...subsiteKeys.all, 'application-balance', userId],
+    queryFn: async () => {
+      const response = requireServerSuccess(await getSelf()) as {
+        data?: { id: number; quota?: number }
+      }
+      if (
+        response.data?.id !== userId ||
+        typeof response.data?.quota !== 'number' ||
+        !Number.isSafeInteger(response.data.quota)
+      ) {
+        throw new Error('Invalid application balance')
+      }
+      return response.data.quota
+    },
+    enabled:
+      !!userId &&
+      canRequest &&
+      !!offer.data?.application_enabled &&
+      !!offer.data.enabled &&
+      (offer.data.fee_quota > 0 || offer.data.minimum_paid_quota > 0),
+    refetchOnMount: 'always',
+  })
+  const charge = offer.data?.charge_quota ?? 0
+  const insufficientBalance =
+    !!offer.data?.can_apply &&
+    charge > 0 &&
+    balance.data !== undefined &&
+    balance.data < charge
+  const paidSubmissionBlocked =
+    charge > 0 && (!balance.isSuccess || insufficientBalance)
   const queryClient = useQueryClient()
   const apply = useMutation({
     mutationFn: ({ input, quota, id }: NonNullable<typeof request>) =>
@@ -108,10 +145,14 @@ export function MySubsite() {
       void queryClient.invalidateQueries({
         queryKey: subsiteKeys.application(userId),
       }),
-    onSettled: () =>
+    onSettled: () => {
       void queryClient.invalidateQueries({
         queryKey: subsiteKeys.applicationOffer(userId),
-      }),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: [...subsiteKeys.all, 'application-balance', userId],
+      })
+    },
   })
   const withdraw = useMutation({
     mutationFn: (id: number) => subsites.withdrawApplication(id),
@@ -132,155 +173,136 @@ export function MySubsite() {
 
     const current = application.data
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('Apply for a subsite')}</CardTitle>
-        </CardHeader>
-        <CardContent className='grid gap-4'>
-          {current && (
-            <div className='grid gap-2 rounded-lg border p-4'>
-              <div className='flex flex-wrap items-center gap-3'>
-                <span className='font-medium'>{current.name}</span>
-                <SubsiteStatusBadge status={current.status} />
-              </div>
-              {current.review_note && (
-                <p className='text-muted-foreground text-sm break-words'>
-                  {current.review_note}
-                </p>
-              )}
-              {current.fee && current.fee.charged_quota > 0 && (
-                <p className='text-muted-foreground text-sm'>
-                  {t('Subsite application fee')}{' '}
-                  {formatQuotaWithCurrency(current.fee.charged_quota, {
-                    locale,
-                  })}{' '}
-                  ·{' '}
-                  {current.fee.status === 'refunded'
-                    ? t('Refunded')
-                    : t('Paid')}
-                </p>
-              )}
-              {current.status === 'pending' && (
-                <div>
-                  <Button
-                    variant='outline'
-                    size='sm'
-                    onClick={() => setWithdrawing(true)}
-                  >
-                    {t('Withdraw application')}
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-          {canRequest && offer.isPending && <LoadingState />}
-          {canRequest && offer.isError && (
-            <ErrorState onRetry={() => void offer.refetch()} />
-          )}
-          {canRequest && offer.isSuccess && !offer.data.application_enabled && (
-            <p className='text-muted-foreground text-sm'>
-              {t('Subsite applications are closed')}
-            </p>
-          )}
-          {canRequest && offer.isSuccess && offer.data.application_enabled && (
-            <>
-              {offer.data.enabled && (
-                <dl className='grid gap-1 text-sm'>
-                  <div>
-                    <dt className='inline font-medium'>
-                      {t('Verified recharge total')}
-                    </dt>{' '}
-                    <dd className='inline'>
-                      {formatQuotaWithCurrency(offer.data.verified_paid_quota, {
-                        locale,
-                      })}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className='inline font-medium'>
-                      {t('Recharge threshold for a free application')}
-                    </dt>{' '}
-                    <dd className='inline'>
-                      {formatQuotaWithCurrency(offer.data.minimum_paid_quota, {
-                        locale,
-                      })}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className='inline font-medium'>
-                      {t('Subsite application fee')}
-                    </dt>{' '}
-                    <dd className='inline'>
-                      {formatQuotaWithCurrency(offer.data.charge_quota, {
-                        locale,
-                      })}
-                    </dd>
-                  </div>
-                </dl>
-              )}
-              {offer.data.can_apply ? (
-                <SubsiteApplicationForm
-                  pending={apply.isPending}
-                  onSubmit={(input) => {
-                    const payload = JSON.stringify(input)
-                    if (
-                      attempt.current?.userId !== userId ||
-                      attempt.current?.input !== payload
-                    ) {
-                      attempt.current = {
-                        userId,
-                        input: payload,
-                        id: crypto.randomUUID(),
-                      }
+      <div className='grid gap-5'>
+        {current && (
+          <SubsiteApplicationSummary
+            application={current}
+            onWithdraw={() => setWithdrawing(true)}
+          />
+        )}
+        {canRequest && offer.isPending && <LoadingState />}
+        {canRequest && offer.isError && (
+          <ErrorState onRetry={() => void offer.refetch()} />
+        )}
+        {canRequest && offer.isSuccess && !offer.data.application_enabled && (
+          <Card>
+            <CardContent>{t('Subsite applications are closed')}</CardContent>
+          </Card>
+        )}
+        {canRequest && offer.isSuccess && offer.data.application_enabled && (
+          <>
+            {offer.data.enabled && (
+              <SubsiteApplicationEligibility
+                offer={offer.data}
+                balance={balance.data}
+                insufficientBalance={insufficientBalance}
+              />
+            )}
+            {offer.data.can_apply ? (
+              <Card>
+                <CardHeader className='px-4 sm:px-6'>
+                  <CardTitle className='text-lg font-semibold'>
+                    {t('Subsite application information')}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className='grid gap-4 px-4 sm:px-6'>
+                  {charge > 0 && balance.isPending && <LoadingState />}
+                  {charge > 0 && balance.isError && (
+                    <ErrorState onRetry={() => void balance.refetch()} />
+                  )}
+                  <SubsiteApplicationForm
+                    pending={apply.isPending}
+                    disabled={paidSubmissionBlocked}
+                    amount={
+                      charge > 0
+                        ? formatQuotaWithCurrency(charge, {
+                            locale,
+                            abbreviate: false,
+                          })
+                        : undefined
                     }
-                    const quota = offer.data.charge_quota
-                    const next = { input, quota, id: attempt.current.id }
-                    if (quota > 0) setRequest(next)
-                    else apply.mutate(next)
-                  }}
-                />
-              ) : (
+                    onSubmit={(input) => {
+                      if (paidSubmissionBlocked || apply.isPending) return
+                      const payload = JSON.stringify(input)
+                      if (
+                        attempt.current?.userId !== userId ||
+                        attempt.current?.input !== payload
+                      ) {
+                        attempt.current = {
+                          userId,
+                          input: payload,
+                          id: crypto.randomUUID(),
+                        }
+                      }
+                      const next = {
+                        input,
+                        quota: charge,
+                        id: attempt.current.id,
+                      }
+                      if (charge > 0) setRequest(next)
+                      else apply.mutate(next)
+                    }}
+                  />
+                </CardContent>
+              </Card>
+            ) : (
+              (!offer.data.enabled ||
+                (offer.data.minimum_paid_quota > 0 &&
+                  offer.data.fee_quota === 0)) && (
                 <p className='text-muted-foreground text-sm'>
                   {t('Subsite applications are unavailable for this account')}
                 </p>
-              )}
-            </>
+              )
+            )}
+          </>
+        )}
+        <ConfirmDialog
+          open={request !== null}
+          onOpenChange={(open) => {
+            if (!open && !apply.isPending) setRequest(null)
+          }}
+          title={t('Confirm application fee')}
+          desc={t(
+            'Submitting this application deducts {{amount}} from your platform balance.',
+            {
+              amount: formatQuotaWithCurrency(request?.quota ?? 0, {
+                locale,
+                abbreviate: false,
+              }),
+            }
           )}
-          <ConfirmDialog
-            open={request !== null}
-            onOpenChange={(open) => {
-              if (!open && !apply.isPending) setRequest(null)
-            }}
-            title={t('Confirm application fee')}
-            desc={t(
-              'Submitting this application deducts {{amount}} from your platform balance.',
-              {
-                amount: formatQuotaWithCurrency(request?.quota ?? 0, {
-                  locale,
-                }),
-              }
-            )}
-            isLoading={apply.isPending}
-            handleConfirm={() => {
-              if (request) apply.mutate(request)
-            }}
-          />
-          <ConfirmDialog
-            open={withdrawing}
-            onOpenChange={(open) => {
-              if (!withdraw.isPending) setWithdrawing(open)
-            }}
-            title={t('Withdraw application')}
-            desc={t(
-              'Any paid application fee will be returned to your platform balance.'
-            )}
-            isLoading={withdraw.isPending}
-            handleConfirm={() => {
-              if (current?.status === 'pending') withdraw.mutate(current.id)
-            }}
-          />
-        </CardContent>
-      </Card>
+          isLoading={apply.isPending}
+          disabled={
+            !offer.data?.can_apply ||
+            request?.quota !== charge ||
+            paidSubmissionBlocked
+          }
+          handleConfirm={() => {
+            if (
+              request &&
+              offer.data?.can_apply &&
+              request.quota === charge &&
+              !paidSubmissionBlocked
+            ) {
+              apply.mutate(request)
+            }
+          }}
+        />
+        <ConfirmDialog
+          open={withdrawing}
+          onOpenChange={(open) => {
+            if (!withdraw.isPending) setWithdrawing(open)
+          }}
+          title={t('Withdraw application')}
+          desc={t(
+            'Any paid application fee will be returned to your platform balance.'
+          )}
+          isLoading={withdraw.isPending}
+          handleConfirm={() => {
+            if (current?.status === 'pending') withdraw.mutate(current.id)
+          }}
+        />
+      </div>
     )
   }
 

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -26,9 +26,9 @@ import { z } from 'zod'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { EmptyState } from '@/components/empty-state'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Combobox } from '@/components/ui/combobox'
 import {
   Form,
   FormControl,
@@ -36,13 +36,28 @@ import {
   FormItem,
   FormLabel,
 } from '@/components/ui/form'
+import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { getGroupRatios } from '@/features/channels/api'
+import {
+  apiKeyGroupPlatform,
+  apiKeyPlatformLabel,
+  rankGroupPlatforms,
+} from '@/features/keys/lib/api-key-group-platforms'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import {
+  maxSubsiteGroupBatchSize as maxGroupBatchSize,
   subsites,
   subsiteKeys,
   type Subsite,
@@ -74,6 +89,19 @@ export function AdminSubsiteGroups({
 }) {
   const { t } = useTranslation()
   const [selected, setSelected] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
+  const [authorization, setAuthorization] = useState('all')
+  const [visibility, setVisibility] = useState('all')
+  const [platform, setPlatform] = useState('all')
+  const [sort, setSort] = useState('default')
+  const [bulkBase, setBulkBase] = useState('')
+  const [confirmation, setConfirmation] = useState<{
+    body: { groups: SubsiteGroup[] }
+    impact: SubsiteGroupImpact[]
+    action?: 'authorize' | 'revoke' | 'base'
+  } | null>(null)
+  const queryClient = useQueryClient()
+  const verification = useSubsiteVerification()
   const readOnly = site.status === 'closed'
   const available = useQuery({
     queryKey: ['group-ratios'],
@@ -82,115 +110,83 @@ export function AdminSubsiteGroups({
     enabled: !readOnly,
   })
   const configured = new Set(groups.map((group) => group.group_name))
-  const options = Object.keys(available.data ?? {})
-    .filter((name) => name !== 'auto' && !configured.has(name))
-    .sort()
-    .map((name) => ({ value: name, label: name }))
-  const initialRatio = selected ? available.data?.[selected] : undefined
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t('Group authorization')}</CardTitle>
-      </CardHeader>
-      <CardContent className='grid gap-4'>
-        {groups.length === 0 && (
-          <EmptyState
-            title={t('No groups assigned to this subsite')}
-            className='min-h-24'
-          />
-        )}
-        {groups.map((group) => (
-          <GroupAuthorizationForm
-            key={group.group_name}
-            site={site}
-            group={group}
-            readOnly={readOnly}
-          />
-        ))}
-        {!readOnly && (
-          <div className='grid gap-3'>
-            <Combobox
-              options={options}
-              value={selected}
-              onValueChange={setSelected}
-              disabled={available.isPending}
-              placeholder={t('Select a group')}
-              aria-label={t('Select a group')}
-            />
-            {selected && initialRatio !== undefined && (
-              <GroupAuthorizationForm
-                key={selected}
-                site={site}
-                group={{
-                  group_name: selected,
-                  authorized: true,
-                  enabled: false,
-                  base_ratio: initialRatio,
-                  retail_ratio: initialRatio,
-                  display_name: '',
-                  description: '',
-                }}
-                readOnly={false}
-                onSaved={() => setSelected(null)}
-              />
-            )}
-          </div>
-        )}
-      </CardContent>
-    </Card>
+  const newGroups: SubsiteGroup[] = readOnly
+    ? []
+    : Object.entries(available.data ?? {})
+        .filter(([name]) => name !== 'auto' && !configured.has(name))
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([name, ratio]) => ({
+          group_name: name,
+          display_name: '',
+          description: '',
+          authorized: false,
+          enabled: false,
+          base_ratio: ratio,
+          retail_ratio: ratio,
+          create_only: true,
+        }))
+  const sortedGroups = [...groups, ...newGroups]
+  const groupPlatforms = new Map(
+    sortedGroups.map((group) => [
+      group.group_name,
+      apiKeyGroupPlatform(group.group_name, {
+        [group.group_name]: group.platform ?? '',
+      }),
+    ])
   )
-}
-
-function GroupAuthorizationForm({
-  site,
-  group,
-  readOnly,
-  onSaved,
-}: {
-  site: Subsite
-  group: SubsiteGroup
-  readOnly: boolean
-  onSaved?: () => void
-}) {
-  const { t } = useTranslation()
-  const queryClient = useQueryClient()
-  const verification = useSubsiteVerification()
-  const [confirmation, setConfirmation] = useState<{
-    body: { groups: SubsiteGroup[] }
-    impact: SubsiteGroupImpact[]
-  } | null>(null)
-  const form = useForm({
-    resolver: zodResolver(policySchema),
-    values: {
-      base_ratio: group.base_ratio,
-      procurement_rate: group.procurement_rate?.toString() ?? '',
-      authorized: group.authorized,
-    },
+  const platforms = rankGroupPlatforms(groupPlatforms.values(), t)
+  const authorizedCount = groups.filter((group) => group.authorized).length
+  const keyword = search.trim().toLowerCase()
+  const searchId = /^#?\d+$/.test(keyword) ? keyword.replace(/^#/, '') : ''
+  if (sort === 'name') {
+    sortedGroups.sort((left, right) =>
+      left.group_name.localeCompare(right.group_name)
+    )
+  } else if (sort === 'ratio') {
+    sortedGroups.sort((left, right) => left.base_ratio - right.base_ratio)
+  }
+  const filtered = sortedGroups.filter((group) => {
+    const visible =
+      group.authorized && group.enabled && group.configured !== false
+    return (
+      (authorization === 'all' ||
+        group.authorized === (authorization === 'authorized')) &&
+      (visibility === 'all' || visible === (visibility === 'visible')) &&
+      (platform === 'all' ||
+        groupPlatforms.get(group.group_name) === platform) &&
+      (!keyword ||
+        group.group_name.toLowerCase().includes(keyword) ||
+        group.display_name.toLowerCase().includes(keyword) ||
+        (searchId !== '' && String(group.id ?? '').includes(searchId)))
+    )
   })
+  const filteredNames = new Set(filtered.map((group) => group.group_name))
+  const canAuthorize = filtered.filter(
+    (group) =>
+      !group.authorized &&
+      (!group.create_only ||
+        (group.base_ratio > 0 && group.base_ratio <= 100000))
+  )
+  const canRevoke = filtered.filter((group) => group.authorized)
+  const bulkBaseRatio = Number(bulkBase)
+  const bulkBaseValid = bulkBaseRatio > 0 && bulkBaseRatio <= 100000
+  const baseChanges = filtered.filter(
+    (group) => !group.create_only && group.base_ratio !== bulkBaseRatio
+  )
+  const filtersActive = Boolean(
+    keyword ||
+    authorization !== 'all' ||
+    visibility !== 'all' ||
+    platform !== 'all'
+  )
   const preview = useMutation({
-    mutationFn: async (values: z.infer<typeof policySchema>) => {
-      const retailRatio = onSaved ? values.base_ratio : group.retail_ratio
-      const enabled =
-        group.enabled &&
-        values.authorized &&
-        retailRatio >= values.base_ratio &&
-        retailRatio <= values.base_ratio * site.max_markup
-      const body = {
-        groups: [
-          {
-            ...group,
-            ...values,
-            procurement_rate: values.procurement_rate
-              ? Number(values.procurement_rate)
-              : null,
-            retail_ratio: retailRatio,
-            enabled,
-          },
-        ],
-      }
+    mutationFn: async (input: {
+      groups: SubsiteGroup[]
+      action?: 'authorize' | 'revoke' | 'base'
+    }) => {
+      const body = { groups: input.groups }
       const impact = await subsites.adminGroupImpact(site.id, body)
-      setConfirmation({ body, impact: impact ?? [] })
+      setConfirmation({ body, impact: impact ?? [], action: input.action })
     },
   })
   const update = useMutation({
@@ -200,30 +196,366 @@ function GroupAuthorizationForm({
       await subsites.adminGroups(site.id, proof)
       return true
     },
-    onSuccess: async (saved) => {
+    onSuccess: async (saved, body) => {
       if (!saved) return
       setConfirmation(null)
-      onSaved?.()
+      setBulkBase('')
+      if (body.groups.some((group) => group.group_name === selected)) {
+        setSelected(null)
+      }
       await queryClient.invalidateQueries({ queryKey: subsiteKeys.all })
       toast.success(t('Saved successfully'))
+    },
+  })
+  const busy = preview.isPending || update.isPending || confirmation !== null
+
+  function previewAuthorization(group: SubsiteGroup) {
+    preview.mutate({ groups: [group] })
+  }
+
+  let actionSummary: string | undefined
+  if (confirmation?.action === 'authorize') {
+    actionSummary = t('Authorize filtered groups ({{count}})', {
+      count: confirmation.body.groups.length,
+    })
+  } else if (confirmation?.action === 'revoke') {
+    actionSummary = t('Revoke filtered authorizations ({{count}})', {
+      count: confirmation.body.groups.length,
+    })
+  } else if (confirmation?.action === 'base') {
+    actionSummary = t('Set filtered base multipliers ({{count}})', {
+      count: confirmation.body.groups.length,
+    })
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('Group authorization')}</CardTitle>
+      </CardHeader>
+      <CardContent className='grid gap-4'>
+        {sortedGroups.length > 0 && (
+          <div className='grid gap-3 rounded-lg border p-3'>
+            <ToggleGroup
+              aria-label={t('Group authorization')}
+              value={[authorization]}
+              onValueChange={(values) => setAuthorization(values[0] ?? 'all')}
+              variant='outline'
+              size='sm'
+              spacing={2}
+              className='flex-wrap'
+            >
+              <ToggleGroupItem value='all'>
+                {t('All')}{' '}
+                <span className='tabular-nums'>{sortedGroups.length}</span>
+              </ToggleGroupItem>
+              <ToggleGroupItem value='authorized'>
+                {t('Authorized')}{' '}
+                <span className='tabular-nums'>{authorizedCount}</span>
+              </ToggleGroupItem>
+              <ToggleGroupItem value='unauthorized'>
+                {t('Unauthorized')}{' '}
+                <span className='tabular-nums'>
+                  {sortedGroups.length - authorizedCount}
+                </span>
+              </ToggleGroupItem>
+            </ToggleGroup>
+            <div className='flex flex-wrap items-center gap-2'>
+              <Input
+                type='search'
+                className='w-full sm:max-w-72'
+                aria-label={t('Search groups...')}
+                placeholder={t('Search groups...')}
+                value={search}
+                onChange={(event) => setSearch(event.currentTarget.value)}
+              />
+              <Select
+                value={visibility}
+                onValueChange={(value) => setVisibility(value ?? 'all')}
+              >
+                <SelectTrigger aria-label={t('Group visibility')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='all'>{t('Group visibility')}</SelectItem>
+                  <SelectItem value='visible'>{t('Visible')}</SelectItem>
+                  <SelectItem value='hidden'>{t('Hidden')}</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select
+                value={platform}
+                onValueChange={(value) => setPlatform(value ?? 'all')}
+              >
+                <SelectTrigger aria-label={t('Platform')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='all'>{t('All platforms')}</SelectItem>
+                  {platforms.map(([value]) => (
+                    <SelectItem key={value} value={value}>
+                      {apiKeyPlatformLabel(value, t)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select
+                value={sort}
+                onValueChange={(value) => setSort(value ?? 'default')}
+              >
+                <SelectTrigger aria-label={t('Sort order')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='default'>{t('Default order')}</SelectItem>
+                  <SelectItem value='name'>{t('Group name')}</SelectItem>
+                  <SelectItem value='ratio'>
+                    {t('Lowest base multiplier first')}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              {filtersActive && (
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  onClick={() => {
+                    setSearch('')
+                    setAuthorization('all')
+                    setVisibility('all')
+                    setPlatform('all')
+                    setSort('default')
+                  }}
+                >
+                  {t('Clear filters')}
+                </Button>
+              )}
+            </div>
+            {!readOnly && filtersActive && (
+              <div className='flex flex-wrap items-center gap-2'>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={
+                    busy ||
+                    canAuthorize.length === 0 ||
+                    canAuthorize.length > maxGroupBatchSize
+                  }
+                  onClick={() =>
+                    preview.mutate({
+                      groups: canAuthorize.map((group) => ({
+                        ...group,
+                        authorized: true,
+                        enabled: false,
+                      })),
+                      action: 'authorize',
+                    })
+                  }
+                >
+                  {t('Authorize filtered groups ({{count}})', {
+                    count: canAuthorize.length,
+                  })}
+                </Button>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={
+                    busy ||
+                    canRevoke.length === 0 ||
+                    canRevoke.length > maxGroupBatchSize
+                  }
+                  onClick={() =>
+                    preview.mutate({
+                      groups: canRevoke.map((group) => ({
+                        ...group,
+                        authorized: false,
+                        enabled: false,
+                      })),
+                      action: 'revoke',
+                    })
+                  }
+                >
+                  {t('Revoke filtered authorizations ({{count}})', {
+                    count: canRevoke.length,
+                  })}
+                </Button>
+                <Input
+                  type='number'
+                  step='any'
+                  aria-label={t('Base multiplier for filtered groups')}
+                  placeholder={t('Base multiplier')}
+                  aria-invalid={bulkBase !== '' && !bulkBaseValid}
+                  className='w-36'
+                  value={bulkBase}
+                  disabled={busy}
+                  onChange={(event) => setBulkBase(event.currentTarget.value)}
+                />
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={
+                    busy ||
+                    !bulkBaseValid ||
+                    baseChanges.length === 0 ||
+                    baseChanges.length > maxGroupBatchSize
+                  }
+                  onClick={() =>
+                    preview.mutate({
+                      groups: baseChanges.map((group) => ({
+                        ...group,
+                        base_ratio: bulkBaseRatio,
+                      })),
+                      action: 'base',
+                    })
+                  }
+                >
+                  {t('Set filtered base multipliers ({{count}})', {
+                    count: baseChanges.length,
+                  })}
+                </Button>
+                {filtered.length > maxGroupBatchSize && (
+                  <p className='text-muted-foreground w-full text-xs'>
+                    {t(
+                      'Narrow the filters to update at most {{count}} groups at a time.',
+                      { count: maxGroupBatchSize }
+                    )}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {sortedGroups.length === 0 && !available.isLoading && (
+          <EmptyState
+            title={t('No groups assigned to this subsite')}
+            className='min-h-24'
+          />
+        )}
+        {sortedGroups.length > 0 && filtered.length === 0 && (
+          <EmptyState
+            title={t('No groups match your filters')}
+            className='min-h-24'
+          />
+        )}
+        {sortedGroups.map((group) => {
+          const visible = filteredNames.has(group.group_name)
+          if (group.create_only && selected !== group.group_name) {
+            if (!visible) return null
+            return (
+              <div
+                key={group.group_name}
+                className='flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3'
+              >
+                <div className='flex flex-wrap items-center gap-2'>
+                  <span className='font-medium break-all'>
+                    {group.group_name}
+                  </span>
+                  <Badge variant='secondary'>{t('Not configured')}</Badge>
+                </div>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={busy}
+                  onClick={() => setSelected(group.group_name)}
+                >
+                  {t('Configure')}
+                </Button>
+              </div>
+            )
+          }
+          return (
+            <div key={group.group_name} hidden={!visible}>
+              <GroupAuthorizationForm
+                group={
+                  group.create_only ? { ...group, authorized: true } : group
+                }
+                readOnly={readOnly}
+                busy={busy}
+                newGroup={group.create_only}
+                onSubmit={previewAuthorization}
+              />
+            </div>
+          )
+        })}
+      </CardContent>
+      <GroupPricingImpactDialog
+        open={confirmation !== null && !verification.isActive}
+        impact={confirmation?.impact ?? []}
+        isLoading={update.isPending}
+        onOpenChange={(open) => {
+          if (!open && !update.isPending) setConfirmation(null)
+        }}
+        handleConfirm={() => {
+          if (confirmation) update.mutate(confirmation.body)
+        }}
+      >
+        {confirmation && actionSummary && (
+          <p className='text-sm'>
+            {actionSummary}
+            {' · '}
+            <span className='break-words'>
+              {confirmation.body.groups
+                .map((group) => group.group_name)
+                .join(', ')}
+            </span>
+          </p>
+        )}
+      </GroupPricingImpactDialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </Card>
+  )
+}
+
+function GroupAuthorizationForm({
+  group,
+  readOnly,
+  newGroup = false,
+  busy,
+  onSubmit,
+}: {
+  group: SubsiteGroup
+  readOnly: boolean
+  newGroup?: boolean
+  busy: boolean
+  onSubmit: (group: SubsiteGroup) => void
+}) {
+  const { t } = useTranslation()
+  const form = useForm({
+    resolver: zodResolver(policySchema),
+    values: {
+      base_ratio: group.base_ratio,
+      procurement_rate: group.procurement_rate?.toString() ?? '',
+      authorized: group.authorized,
     },
   })
   return (
     <div className='grid gap-3 rounded-lg border p-3'>
       <div className='flex flex-wrap items-center gap-2'>
         <span className='font-medium break-all'>{group.group_name}</span>
-        <SubsiteStatusBadge status={group.enabled ? 'active' : 'disabled'} />
+        <SubsiteStatusBadge
+          status={
+            group.authorized && group.enabled && group.configured !== false
+              ? 'active'
+              : 'disabled'
+          }
+        />
       </div>
       <Form {...form}>
-        <form onSubmit={form.handleSubmit((input) => preview.mutate(input))}>
+        <form
+          onSubmit={form.handleSubmit((input) => {
+            const retailRatio = newGroup ? input.base_ratio : group.retail_ratio
+            onSubmit({
+              ...group,
+              ...input,
+              procurement_rate: input.procurement_rate
+                ? Number(input.procurement_rate)
+                : null,
+              retail_ratio: retailRatio,
+              enabled: group.enabled && input.authorized,
+            })
+          })}
+        >
           <fieldset
             className='flex flex-wrap items-end gap-4'
-            disabled={
-              readOnly ||
-              preview.isPending ||
-              update.isPending ||
-              confirmation !== null
-            }
+            disabled={readOnly || busy}
           >
             <TextField
               control={form.control}
@@ -247,7 +579,7 @@ function GroupAuthorizationForm({
                     <Switch
                       checked={field.value}
                       onCheckedChange={field.onChange}
-                      disabled={readOnly || update.isPending}
+                      disabled={readOnly || busy}
                     />
                   </FormControl>
                   <FormLabel>{t('Authorized')}</FormLabel>
@@ -257,7 +589,7 @@ function GroupAuthorizationForm({
             {!readOnly && (
               <Button
                 type='submit'
-                disabled={!onSaved && !form.formState.isDirty}
+                disabled={!newGroup && !form.formState.isDirty}
               >
                 {t('Save changes')}
               </Button>
@@ -265,18 +597,6 @@ function GroupAuthorizationForm({
           </fieldset>
         </form>
       </Form>
-      <GroupPricingImpactDialog
-        open={confirmation !== null && !verification.isActive}
-        impact={confirmation?.impact ?? []}
-        isLoading={update.isPending}
-        onOpenChange={(open) => {
-          if (!open && !update.isPending) setConfirmation(null)
-        }}
-        handleConfirm={() => {
-          if (confirmation) update.mutate(confirmation.body)
-        }}
-      />
-      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }
@@ -287,11 +607,12 @@ export function GroupPricingImpactDialog(props: {
   isLoading: boolean
   onOpenChange: (open: boolean) => void
   handleConfirm: () => void
+  children?: ReactNode
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const ratio = new Intl.NumberFormat(locale, { maximumFractionDigits: 20 })
-  const { impact, ...dialog } = props
+  const { impact, children, ...dialog } = props
   return (
     <ConfirmDialog
       {...dialog}
@@ -302,6 +623,7 @@ export function GroupPricingImpactDialog(props: {
       confirmText={t('Save changes')}
     >
       <div className='max-h-72 space-y-2 overflow-auto text-sm'>
+        {children}
         {impact.length === 0 && (
           <p className='text-muted-foreground'>
             {t('No existing quotes are affected.')}
