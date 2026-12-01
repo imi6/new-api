@@ -37,7 +37,10 @@ import { CopyButton } from '@/components/copy-button'
 import { StaticDataTable } from '@/components/data-table'
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { GroupBadge } from '@/components/group-badge'
-import { GroupLabelsContext } from '@/components/group-labels-context'
+import {
+  GroupLabelsContext,
+  useGroupPresentation,
+} from '@/components/group-labels-context'
 import { PublicLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import {
@@ -1097,11 +1100,12 @@ function ProviderGroupPricingSection(
   props: GroupPricingSectionProps & { hideTitle?: boolean }
 ) {
   const { t, i18n } = useTranslation()
+  const presentation = useGroupPresentation()
   const showRechargePrice = props.showRechargePrice ?? false
 
   const availableGroups = useMemo(
-    () => getAvailableGroups(props.model, props.usableGroup || {}),
-    [props.model, props.usableGroup]
+    () => getAvailableGroups(props.model, props.usableGroup, presentation),
+    [props.model, props.usableGroup, presentation]
   )
 
   const isTokenBased = isTokenBasedModel(props.model)
@@ -1651,7 +1655,7 @@ export function ModelDetails() {
   const {
     models,
     groupRatio,
-    groupBadges,
+    groupLabels,
     usableGroup,
     endpointMap,
     autoGroups,
@@ -1716,7 +1720,7 @@ export function ModelDetails() {
   }
 
   return (
-    <GroupLabelsContext value={groupBadges}>
+    <GroupLabelsContext value={groupLabels}>
       <PublicLayout>
         <div className='mx-auto max-w-5xl px-4 sm:px-6'>
           <Button

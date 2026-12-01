@@ -28,6 +28,7 @@ interface VisibleTicketReadOptions {
   ticketId: number
   enabled: boolean
   admin: boolean
+  siteId?: number
   detail: TicketDetail | undefined
   container: RefObject<HTMLDivElement | null>
 }
@@ -47,7 +48,7 @@ export function useVisibleTicketRead(options: VisibleTicketReadOptions) {
       return
     }
 
-    const key = `${options.userId}:${options.ticketId}:${options.admin}`
+    const key = `${options.userId}:${options.ticketId}:${options.admin}:${options.siteId ?? ''}`
     if (confirmed.current.key !== key) confirmed.current = { key, messageId: 0 }
     const currentConfirmed = confirmed.current
 
@@ -65,19 +66,26 @@ export function useVisibleTicketRead(options: VisibleTicketReadOptions) {
       inFlight = true
       controller = new AbortController()
       try {
-        await markTicketRead(
+        const args = [
           options.ticketId,
           messageId,
           controller.signal,
-          options.admin
-        )
+          options.admin,
+        ] as const
+        await (options.siteId === undefined
+          ? markTicketRead(...args)
+          : markTicketRead(...args, options.siteId))
         if (active) {
           currentConfirmed.messageId = Math.max(
             currentConfirmed.messageId,
             messageId
           )
           await client.invalidateQueries({
-            queryKey: ticketReminderKey(options.userId, options.admin),
+            queryKey: ticketReminderKey(
+              options.userId,
+              options.admin,
+              options.siteId
+            ),
           })
         }
       } catch {
@@ -146,6 +154,7 @@ export function useVisibleTicketRead(options: VisibleTicketReadOptions) {
     options.container,
     options.detail,
     options.enabled,
+    options.siteId,
     options.ticketId,
     options.userId,
   ])

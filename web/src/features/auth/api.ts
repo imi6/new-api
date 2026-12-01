@@ -177,7 +177,8 @@ export async function createOAuthAuthorization(
   operation?: VerificationOperation,
   signal?: AbortSignal,
   proofToken?: string,
-  telegramBot?: TelegramBotPreferences
+  telegramBot?: TelegramBotPreferences,
+  turnstile?: string
 ): Promise<{ state: string; authorizationUrl?: string }> {
   const aff = intent === 'login' ? getAffiliateCode() : ''
   const res = await api.post(
@@ -189,6 +190,7 @@ export async function createOAuthAuthorization(
       scope: operation?.scope,
       ...(operation?.context ? { context: operation.context } : {}),
       ...(telegramBot ? { telegram_bot: telegramBot } : {}),
+      ...(turnstile ? { turnstile } : {}),
     },
     {
       skipAuthRefresh: intent === 'login',

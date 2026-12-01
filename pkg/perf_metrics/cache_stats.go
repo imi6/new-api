@@ -18,6 +18,7 @@ import (
 // is over. Minutes older than the window are deleted.
 
 type cacheMinuteKey struct {
+	siteID   int
 	group    string
 	minuteTs int64
 }
@@ -30,7 +31,7 @@ type cacheMinuteCounters struct {
 var cacheMinutes sync.Map
 
 // recordCacheStat adds one request's tokens to its group's current minute.
-func recordCacheStat(group string, inputTokens int64, cacheReadTokens int64) {
+func recordCacheStat(siteID int, group string, inputTokens int64, cacheReadTokens int64) {
 	if inputTokens <= 0 || !operation_setting.GetChannelStatusSetting().CacheHitRateEnabled {
 		return
 	}
@@ -38,7 +39,7 @@ func recordCacheStat(group string, inputTokens int64, cacheReadTokens int64) {
 		group = "default"
 	}
 	now := time.Now().Unix()
-	key := cacheMinuteKey{group: group, minuteTs: now - now%60}
+	key := cacheMinuteKey{siteID: siteID, group: group, minuteTs: now - now%60}
 	actual, _ := cacheMinutes.LoadOrStore(key, &cacheMinuteCounters{})
 	counters := actual.(*cacheMinuteCounters)
 	counters.inputTokens.Add(inputTokens)
@@ -104,6 +105,7 @@ func flushCacheMinutes() {
 			return true
 		}
 		err := model.AddGroupCacheStat(&model.GroupCacheStat{
+			SiteID:          key.siteID,
 			GroupName:       key.group,
 			MinuteTs:        key.minuteTs,
 			InputTokens:     input,
@@ -128,8 +130,8 @@ type GroupCacheTokens struct {
 
 // GroupCacheTotalsSince sums each group's minutes from sinceTs on: those every
 // node has written, and this node's unsaved ones.
-func GroupCacheTotalsSince(groups []string, sinceTs int64) (map[string]GroupCacheTokens, error) {
-	rows, err := model.GetGroupCacheTotals(groups, sinceTs)
+func GroupCacheTotalsSince(siteID int, groups []string, sinceTs int64) (map[string]GroupCacheTokens, error) {
+	rows, err := model.GetGroupCacheTotals(siteID, groups, sinceTs)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +145,7 @@ func GroupCacheTotalsSince(groups []string, sinceTs int64) (map[string]GroupCach
 	allowed := allowedGroupSet(groups)
 	cacheMinutes.Range(func(rawKey, value any) bool {
 		key := rawKey.(cacheMinuteKey)
-		if _, ok := allowed[key.group]; !ok || key.minuteTs < sinceTs {
+		if _, ok := allowed[key.group]; !ok || key.siteID != siteID || key.minuteTs < sinceTs {
 			return true
 		}
 		counters := value.(*cacheMinuteCounters)
@@ -159,9 +161,9 @@ func GroupCacheTotalsSince(groups []string, sinceTs int64) (map[string]GroupCach
 // GroupCacheHitRates returns each group's cache hit rate in percent over the
 // configured window, with the window in minutes. A group whose requests
 // reported no input tokens has no rate.
-func GroupCacheHitRates(groups []string, now time.Time) (map[string]float64, int, error) {
+func GroupCacheHitRates(siteID int, groups []string, now time.Time) (map[string]float64, int, error) {
 	minutes := operation_setting.CacheHitRateMinutes()
-	totals, err := GroupCacheTotalsSince(groups, cacheStatCutoff(now))
+	totals, err := GroupCacheTotalsSince(siteID, groups, cacheStatCutoff(now))
 	if err != nil {
 		return nil, minutes, err
 	}

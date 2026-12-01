@@ -1,0 +1,376 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { zodResolver } from '@hookform/resolvers/zod'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useForm } from 'react-hook-form'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import type { z } from 'zod'
+
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+} from '@/components/ui/form'
+import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { SecureVerificationDialog } from '@/features/auth/secure-verification'
+
+import {
+  subsites,
+  subsiteKeys,
+  type Subsite,
+  type SubsiteGroupImpact,
+  type SubsitePolicy,
+} from '../api'
+import { subsitePolicySchema } from '../lib/schemas'
+import { useSubsiteVerification } from '../lib/use-subsite-verification'
+import { AdminSubsiteFinance } from './admin-finance'
+import { AdminSubsiteGroups, GroupPricingImpactDialog } from './admin-groups'
+import { SubsiteClosurePanel, SubsiteClosureSummary } from './closure'
+import { SubsiteDomains } from './domains'
+import { SubsiteOwnerTransferPanel } from './owner-transfer'
+import { SubsitePaymentDisputes } from './payment-disputes'
+import { SubsiteRecoveryPanel } from './recovery'
+import { SubsiteRewardPanel } from './rewards'
+import { SubsiteStatusBadge } from './status-badge'
+import { SubsiteSubscriptionOfferPanel } from './subscription-offers'
+import { SubsiteSubscriptionOrdersPanel } from './subscription-orders'
+import { SubsiteSubscriptionSettlements } from './subscription-settlements'
+import { SubsiteAuditPanel } from './subsite-audit'
+import { ResetSubsiteSecurity } from './subsite-security'
+import { TextField } from './text-field'
+import { SubsiteUsageCorrections } from './usage-corrections'
+import { SubsiteWalletHolds } from './wallet-holds'
+import { SubsiteWithdrawals } from './withdrawals'
+
+type PolicyValues = z.infer<typeof subsitePolicySchema>
+
+export function AdminSiteDetail(props: { id: number }) {
+  const { t } = useTranslation()
+  const siteQuery = useQuery({
+    queryKey: subsiteKeys.adminSite(props.id),
+    queryFn: ({ signal }) => subsites.adminDetail(props.id, signal),
+  })
+  const detail = siteQuery.data
+  if (siteQuery.isPending) return <LoadingState />
+  if (siteQuery.isError || !detail?.site) {
+    return <ErrorState onRetry={() => void siteQuery.refetch()} />
+  }
+
+  const { site } = detail
+  return (
+    <Tabs key={site.id} defaultValue='settings'>
+      <TabsList className='max-w-full justify-start overflow-x-auto'>
+        <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
+        <TabsTrigger value='finance'>{t('Finance')}</TabsTrigger>
+        <TabsTrigger value='closure'>{t('Closure reconciliation')}</TabsTrigger>
+        <TabsTrigger value='audit'>{t('Audit Logs')}</TabsTrigger>
+      </TabsList>
+      <TabsContent value='settings' className='grid gap-4'>
+        <SitePolicy site={site} />
+        <SubsiteOwnerTransferPanel siteId={site.id} />
+        <SubsiteDomains
+          site={site}
+          domains={detail.domains ?? []}
+          admin
+          readOnly={site.status === 'closed'}
+        />
+        <AdminSubsiteGroups site={site} groups={detail.groups ?? []} />
+        <SubsiteRecoveryPanel siteId={site.id} />
+        <SubsiteRewardPanel site={site} />
+      </TabsContent>
+      <TabsContent value='finance' className='grid gap-4'>
+        <AdminSubsiteFinance siteId={site.id} />
+        <SubsitePaymentDisputes siteId={site.id} />
+        <SubsiteSubscriptionOfferPanel site={site} />
+        <SubsiteSubscriptionOrdersPanel site={site} />
+        <SubsiteSubscriptionSettlements siteId={site.id} />
+        <SubsiteUsageCorrections siteId={site.id} />
+        <SubsiteWalletHolds siteId={site.id} />
+        <SubsiteWithdrawals site={site} admin />
+      </TabsContent>
+      <TabsContent value='closure'>
+        <SubsiteClosurePanel site={site} />
+      </TabsContent>
+      <TabsContent value='audit'>
+        <SubsiteAuditPanel siteId={site.id} admin />
+      </TabsContent>
+    </Tabs>
+  )
+}
+
+function SitePolicy(props: { site: Subsite }) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const verification = useSubsiteVerification()
+  const [action, setAction] = useState<
+    'active' | 'suspended' | 'closed' | null
+  >(null)
+  const [markupChange, setMarkupChange] = useState<{
+    body: PolicyValues
+    impact: SubsiteGroupImpact[]
+  } | null>(null)
+  const closure = useQuery({
+    queryKey: subsiteKeys.closure(props.site.id),
+    queryFn: ({ signal }) => subsites.closure(props.site.id, signal),
+    enabled: action === 'closed',
+  })
+  const form = useForm<PolicyValues>({
+    resolver: zodResolver(subsitePolicySchema),
+    defaultValues: {
+      settlement_days: props.site.settlement_days,
+      commission_bps: props.site.commission_bps,
+      max_markup: props.site.max_markup,
+      withdrawals_enabled: props.site.withdrawals_enabled,
+      mixed_rebates: props.site.mixed_rebates,
+      daily_operating_limit_units: props.site.daily_operating_limit_units,
+      max_redeem_quota: props.site.max_redeem_quota,
+    },
+  })
+  const update = useMutation({
+    mutationFn: async (body: Partial<SubsitePolicy>) => {
+      const proof = await verification.authorize(
+        props.site.id,
+        'policy_update',
+        body
+      )
+      if (!proof) return false
+      await subsites.adminPolicy(props.site.id, proof)
+      return true
+    },
+    onSuccess: async (saved, body) => {
+      if (!saved) return
+      if (!body.status) form.reset({ ...form.getValues(), ...body })
+      setAction(null)
+      setMarkupChange(null)
+      await queryClient.invalidateQueries({ queryKey: subsiteKeys.all })
+      toast.success(t('Saved successfully'))
+    },
+  })
+  const preview = useMutation({
+    mutationFn: async (body: PolicyValues) => {
+      const impact = await subsites.adminGroupImpact(props.site.id, {
+        max_markup: body.max_markup,
+      })
+      setMarkupChange({ body, impact: impact ?? [] })
+    },
+  })
+  const readOnly =
+    props.site.status === 'closed' ||
+    update.isPending ||
+    preview.isPending ||
+    markupChange !== null
+  const actionLabels = {
+    active: t('Activate subsite'),
+    suspended: t('Suspend subsite'),
+    closed: t('Close subsite'),
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('Subsite policy')}</CardTitle>
+      </CardHeader>
+      <CardContent className='grid gap-4'>
+        <div className='flex flex-wrap items-center gap-3'>
+          <SubsiteStatusBadge status={props.site.status} />
+          {props.site.status === 'active' && (
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={readOnly}
+              onClick={() => setAction('suspended')}
+            >
+              {actionLabels.suspended}
+            </Button>
+          )}
+          {['pending', 'suspended'].includes(props.site.status) && (
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={readOnly}
+              onClick={() => setAction('active')}
+            >
+              {props.site.status === 'suspended'
+                ? t('Resume subsite')
+                : actionLabels.active}
+            </Button>
+          )}
+          {props.site.status !== 'closed' && (
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={readOnly}
+              onClick={() => setAction('closed')}
+            >
+              {actionLabels.closed}
+            </Button>
+          )}
+          {props.site.status !== 'closed' && (
+            <ResetSubsiteSecurity siteId={props.site.id} />
+          )}
+        </div>
+        <Form {...form}>
+          <form
+            onSubmit={form.handleSubmit((input) => {
+              if (input.max_markup === props.site.max_markup) {
+                update.mutate(input)
+              } else {
+                preview.mutate(input)
+              }
+            })}
+          >
+            <fieldset disabled={readOnly} className='grid gap-4'>
+              <div className='grid gap-4 sm:grid-cols-3'>
+                <TextField
+                  control={form.control}
+                  name='settlement_days'
+                  label={t('Settlement period (days)')}
+                  type='number'
+                  required
+                />
+                <TextField
+                  control={form.control}
+                  name='commission_bps'
+                  label={t('Commission (basis points)')}
+                  type='number'
+                  required
+                />
+                <TextField
+                  control={form.control}
+                  name='max_markup'
+                  label={t('Maximum markup multiplier')}
+                  type='number'
+                  step='any'
+                  required
+                />
+              </div>
+              <div className='grid gap-4 sm:grid-cols-2'>
+                <TextField
+                  control={form.control}
+                  name='daily_operating_limit_units'
+                  label={t('Daily operating limit (millionths of USD)')}
+                  type='number'
+                  required
+                />
+                <TextField
+                  control={form.control}
+                  name='max_redeem_quota'
+                  label={t('Maximum quota per redemption code')}
+                  type='number'
+                  required
+                />
+              </div>
+              <FormField
+                control={form.control}
+                name='withdrawals_enabled'
+                render={({ field }) => (
+                  <FormItem className='flex items-center gap-3'>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        disabled={readOnly}
+                      />
+                    </FormControl>
+                    <FormLabel>{t('Allow commission withdrawals')}</FormLabel>
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='mixed_rebates'
+                render={({ field }) => (
+                  <FormItem className='flex items-center gap-3'>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        disabled={readOnly}
+                      />
+                    </FormControl>
+                    <FormLabel>{t('Combine rebates and commission')}</FormLabel>
+                  </FormItem>
+                )}
+              />
+              <div>
+                <Button type='submit' disabled={!form.formState.isDirty}>
+                  {t('Save changes')}
+                </Button>
+              </div>
+            </fieldset>
+          </form>
+        </Form>
+      </CardContent>
+      <ConfirmDialog
+        open={action !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !update.isPending) setAction(null)
+        }}
+        title={action ? actionLabels[action] : ''}
+        desc={
+          action === 'closed'
+            ? t(
+                'Closing this subsite stops new business and revokes its API keys. Existing payments, refunds, and withdrawals will still be reconciled.'
+              )
+            : props.site.name
+        }
+        destructive={action === 'closed'}
+        isLoading={update.isPending}
+        disabled={
+          action === 'closed' && (!closure.isSuccess || closure.isFetching)
+        }
+        handleConfirm={() => {
+          if (action) update.mutate({ status: action })
+        }}
+      >
+        {action === 'closed' && (
+          <>
+            {closure.isPending && <LoadingState />}
+            {closure.isError && (
+              <ErrorState onRetry={() => void closure.refetch()} />
+            )}
+            {closure.data && <SubsiteClosureSummary summary={closure.data} />}
+          </>
+        )}
+      </ConfirmDialog>
+      <GroupPricingImpactDialog
+        open={markupChange !== null && !verification.isActive}
+        impact={markupChange?.impact ?? []}
+        isLoading={update.isPending}
+        onOpenChange={(open) => {
+          if (!open && !update.isPending) setMarkupChange(null)
+        }}
+        handleConfirm={() => {
+          if (markupChange) update.mutate(markupChange.body)
+        }}
+      />
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </Card>
+  )
+}

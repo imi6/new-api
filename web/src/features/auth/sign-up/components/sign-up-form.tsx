@@ -30,7 +30,6 @@ import {
   PasswordConfirmationStatus,
   PasswordStrength,
 } from '@/components/password-strength'
-import { Turnstile } from '@/components/turnstile'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -44,6 +43,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { register, wechatLoginByCode } from '@/features/auth/api'
+import { AuthCaptcha } from '@/features/auth/components/auth-captcha'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { registerFormSchema } from '@/features/auth/constants'
@@ -77,6 +77,7 @@ export function SignUpForm({
   const {
     isTurnstileEnabled,
     turnstileReady,
+    turnstileToken,
     turnstileWidgetKey,
     turnstileProps,
     consumeTurnstileToken,
@@ -121,6 +122,7 @@ export function SignUpForm({
     status?.data?.oauth_register_enabled ??
     true
   const hasWeChatLogin = Boolean(status?.wechat_login)
+  const turnstileRequiredForRegistration = !status?.subsite_id
 
   const wechatQrCodeUrl = useMemo(() => {
     return (
@@ -177,8 +179,10 @@ export function SignUpForm({
       }
     }
 
-    const turnstileToken = consumeTurnstileToken()
-    if (turnstileToken === null) return
+    const submittedTurnstileToken = turnstileRequiredForRegistration
+      ? consumeTurnstileToken()
+      : undefined
+    if (submittedTurnstileToken === null) return
 
     setIsLoading(true)
     try {
@@ -188,7 +192,7 @@ export function SignUpForm({
         email: data.email || undefined,
         verification_code: verificationCode || undefined,
         aff_code: getAffiliateCode(),
-        turnstile: turnstileToken,
+        turnstile: submittedTurnstileToken,
       })
 
       if (res?.success) {
@@ -385,13 +389,6 @@ export function SignUpForm({
             </div>
           </>
         )}
-
-        {/* Turnstile */}
-        {isTurnstileEnabled && (
-          <div className='mt-2'>
-            <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
-          </div>
-        )}
       </>
     )
   } else {
@@ -414,6 +411,13 @@ export function SignUpForm({
         {...props}
       >
         {passwordFields}
+        {isTurnstileEnabled &&
+          (passwordRegisterEnabled ||
+            (status?.subsite_id && oauthRegisterEnabled)) && (
+            <div className='mt-2'>
+              <AuthCaptcha key={turnstileWidgetKey} {...turnstileProps} />
+            </div>
+          )}
         <LegalConsent
           status={status}
           checked={agreedToLegal}
@@ -430,7 +434,7 @@ export function SignUpForm({
               isLoading ||
               isSendingCode ||
               (requiresLegalConsent && !agreedToLegal) ||
-              !turnstileReady
+              (turnstileRequiredForRegistration && !turnstileReady)
             }
           >
             {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}
@@ -441,7 +445,13 @@ export function SignUpForm({
         {oauthRegisterEnabled && (
           <OAuthProviders
             status={status}
-            disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
+            turnstile={status?.subsite_id ? turnstileToken : undefined}
+            onTurnstileSubmitted={consumeTurnstileToken}
+            disabled={
+              isLoading ||
+              isSendingCode ||
+              (requiresLegalConsent && !agreedToLegal)
+            }
             onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
             isWeChatLoading={isWeChatSubmitting}
             className='pt-2'
