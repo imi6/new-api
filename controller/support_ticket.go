@@ -274,10 +274,6 @@ func readSupportTicketSubmission(c *gin.Context, creating bool, platformSiteID i
 		}
 		submission.category = form.Value["category"][0]
 	}
-	submission.content, err = model.ValidateSupportTicketContent(form.Value["content"][0])
-	if err != nil {
-		return nil, err
-	}
 	for name := range form.File {
 		if name != "images" {
 			return nil, common.NewMessage("Invalid support ticket request")
@@ -286,6 +282,11 @@ func readSupportTicketSubmission(c *gin.Context, creating bool, platformSiteID i
 	files := form.File["images"]
 	if len(files) > model.SupportTicketMaxImages {
 		return nil, model.ErrSupportImages
+	}
+	ownerReply := !creating && c.GetInt("support_ticket_owner_site") > 0
+	submission.content, err = model.ValidateSupportTicketContent(form.Value["content"][0], (platformSiteID > 0 || ownerReply) && len(files) > 0)
+	if err != nil {
+		return nil, err
 	}
 	imageHashes := make([]string, 0, len(files))
 	for _, header := range files {
@@ -571,6 +572,7 @@ func downloadSupportTicketAttachment(c *gin.Context, admin bool) {
 	}
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Cache-Control", "private, no-store")
+	c.Writer.Header().Add("Vary", "Authorization, Cookie")
 	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
 	c.Header("Content-Disposition", "inline; filename=\"screenshot."+strings.TrimPrefix(attachment.Mime, "image/")+"\"")
 	c.DataFromReader(http.StatusOK, size, attachment.Mime, file, nil)

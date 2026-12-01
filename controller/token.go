@@ -285,6 +285,11 @@ func GetTokenUsage(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
 		return
 	}
+	siteID := middleware.CurrentSubsiteID(c)
+	if siteID != 0 && token.TeamID <= 0 {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Access Forbidden"))
+		return
+	}
 
 	expiredAt := token.ExpiredTime
 	if expiredAt == -1 {
@@ -302,12 +307,19 @@ func GetTokenUsage(c *gin.Context) {
 		"model_limits_enabled": token.ModelLimitsEnabled,
 		"expires_at":           expiredAt,
 	}
-	// 用户额度只在令牌允许时返回；IP 白名单已由 TokenAuthReadOnly 检查。
+	// 延用 user_quota 响应字段，按令牌的资金账户返回额度。
 	if token.AllowUserQuotaQuery {
-		userQuota, err := model.GetUserQuota(token.UserId, false)
-		var userUsedQuota int
-		if err == nil {
-			userUsedQuota, err = model.GetUserUsedQuota(token.UserId)
+		var available int
+		var used int64
+		if token.TeamID > 0 {
+			available, used, err = model.GetSubsiteTeamQuota(c.Request.Context(), siteID, token.UserId, token.TeamID)
+		} else {
+			available, err = model.GetUserQuota(token.UserId, false)
+			if err == nil {
+				var userUsed int
+				userUsed, err = model.GetUserUsedQuota(token.UserId)
+				used = int64(userUsed)
+			}
 		}
 		if err != nil {
 			common.SysError(common.LogText("failed to get user quota: %s", err.Error()))
@@ -315,8 +327,8 @@ func GetTokenUsage(c *gin.Context) {
 			return
 		}
 		data["user_quota"] = gin.H{
-			"total_available": userQuota,
-			"total_used":      userUsedQuota,
+			"total_available": available,
+			"total_used":      used,
 		}
 	}
 
