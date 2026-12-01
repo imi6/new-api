@@ -10,6 +10,8 @@ import (
 
 const SubsiteApplicationFeeOptionKey = "SubsiteApplicationFee"
 
+var ErrSubsiteApplicationFeeAmountRequired = errors.New("subsite application fee or threshold required")
+
 type SubsiteApplicationFeeSettings struct {
 	Enabled            bool   `json:"enabled"`
 	MinimumPaidQuota   int    `json:"minimum_paid_quota"`
@@ -64,9 +66,11 @@ func readSubsiteApplicationFeeSettings(tx *gorm.DB) (SubsiteApplicationFeeSettin
 
 func SaveSubsiteApplicationFeeSettings(ctx context.Context, actor int, settings SubsiteApplicationFeeSettings) error {
 	if actor <= 0 || settings.MinimumPaidQuota < 0 || settings.MinimumPaidQuota > common.MaxWalletQuota ||
-		settings.FeeQuota < 0 || settings.FeeQuota > common.MaxWalletQuota ||
-		(settings.Enabled && settings.MinimumPaidQuota == 0 && settings.FeeQuota == 0) {
+		settings.FeeQuota < 0 || settings.FeeQuota > common.MaxWalletQuota {
 		return ErrSubsiteInvalid
+	}
+	if settings.Enabled && settings.MinimumPaidQuota == 0 && settings.FeeQuota == 0 {
+		return ErrSubsiteApplicationFeeAmountRequired
 	}
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		current, option, err := readSubsiteApplicationFeeSettings(lockForUpdate(tx))
@@ -78,9 +82,6 @@ func SaveSubsiteApplicationFeeSettings(ctx context.Context, actor int, settings 
 		}
 		if settings.ApplicationEnabled == nil {
 			settings.ApplicationEnabled = current.ApplicationEnabled
-		}
-		if *settings.ApplicationEnabled && settings.Enabled && settings.FeeQuota > 0 && !SubsitePlatformFundingAvailable() {
-			return ErrSubsiteInvalid
 		}
 		settings.Version = new(*current.Version + 1)
 		value, err := common.Marshal(settings)

@@ -47,6 +47,9 @@ export type SubsiteApplicationFee = {
   application_enabled: boolean
   version: number
 }
+export type SubsiteApplicationFeePolicy = SubsiteApplicationFee & {
+  platform_funding_enabled?: boolean
+}
 export type SubsiteApplicationOffer = SubsiteApplicationFee & {
   verified_paid_quota: number
   charge_quota: number
@@ -499,7 +502,7 @@ export const subsites = {
       api.get(`${applicationPath}/fee`, { signal })
     ),
   applicationFee: (signal: AbortSignal) =>
-    read<SubsiteApplicationFee>(
+    read<SubsiteApplicationFeePolicy>(
       api.get(`${adminPath}/application-fee`, { signal })
     ),
   saveApplicationFee: (proof: SubsiteProof) =>
