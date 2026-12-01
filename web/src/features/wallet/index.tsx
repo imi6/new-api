@@ -373,6 +373,7 @@ export function Wallet(props: WalletProps) {
               >
                 <BillingHistoryCard
                   refreshKey={billingRefreshKey}
+                  invoiceSupport={Boolean(status?.subsite_id)}
                   paymentMethods={topupInfo?.pay_methods
                     ?.map((method) => method.type)
                     .filter(Boolean)}
@@ -381,6 +382,7 @@ export function Wallet(props: WalletProps) {
 
               <SubscriptionPlansCard
                 topupInfo={topupInfo}
+                subsite={!!status?.subsite_id}
                 userQuota={user?.quota}
                 onPurchaseSuccess={refreshWallet}
               />

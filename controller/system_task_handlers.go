@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -24,6 +25,28 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
 	service.RegisterSystemTaskHandler(intelligenceCheckHandler{})
+	service.RegisterSystemTaskHandler(subsiteCodeExpiryHandler{})
+	service.RegisterSystemTaskHandler(subsiteDomainRecheckHandler{})
+	service.RegisterSystemTaskHandler(subsiteNoticeMailHandler{})
+}
+
+type subsiteCodeExpiryHandler struct{}
+
+func (subsiteCodeExpiryHandler) Type() string { return model.SystemTaskTypeSubsiteCodeExpiry }
+
+func (subsiteCodeExpiryHandler) Enabled() bool { return true }
+
+func (subsiteCodeExpiryHandler) Interval() time.Duration { return time.Minute }
+
+func (subsiteCodeExpiryHandler) NewPayload() any { return nil }
+
+func (subsiteCodeExpiryHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	status := model.SystemTaskStatusSucceeded
+	err := errors.Join(model.ExpireSubsiteRedeemCodes(), model.RetrySubsiteSettlements(ctx), service.RetrySubsiteTaskSettlements(ctx), model.ReconcileClosedSubsites(), model.ReconcileDueSubsiteCommissions(ctx))
+	if err != nil {
+		status = model.SystemTaskStatusFailed
+	}
+	finishSystemTaskHandler(task, runnerID, status, nil, err)
 }
 
 // systemTaskCleanupHandler deletes, once a day, the finished system tasks

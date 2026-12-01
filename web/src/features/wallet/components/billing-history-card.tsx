@@ -16,9 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
 import { Receipt } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import { TitledCard } from '@/components/ui/titled-card'
 
 import { BillingHistoryContent } from './billing-history-content'
@@ -26,6 +28,7 @@ import { BillingHistoryContent } from './billing-history-content'
 interface BillingHistoryCardProps {
   paymentMethods?: string[]
   refreshKey?: number
+  invoiceSupport?: boolean
 }
 
 export function BillingHistoryCard(props: BillingHistoryCardProps) {
@@ -38,6 +41,19 @@ export function BillingHistoryCard(props: BillingHistoryCardProps) {
       iconTone='info'
       disableHoverEffect
       className='min-w-0'
+      action={
+        props.invoiceSupport && (
+          <Button
+            size='sm'
+            variant='outline'
+            render={
+              <Link to='/support-tickets' search={{ category: 'invoice' }} />
+            }
+          >
+            {t('Invoice application')}
+          </Button>
+        )
+      }
     >
       <BillingHistoryContent
         paymentMethods={props.paymentMethods}

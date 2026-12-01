@@ -39,6 +39,7 @@ export interface UserProfile {
   permissions?: UserPermissions
   /** User ID */
   id: number
+  home_site_id?: number
   /** Username */
   username: string
   /** Display name */

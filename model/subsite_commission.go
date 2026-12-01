@@ -1,0 +1,352 @@
+package model
+
+import (
+	"context"
+	"errors"
+	"math"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+)
+
+// SubsiteCommissionEntry 保留计费版本形成的毛差价及归属。
+// 可用金额以实付批次清算结果为准，并在首次达到出账条件后固定。
+type SubsiteCommissionEntry struct {
+	ID               int64  `json:"id" gorm:"primaryKey"`
+	SiteID           int    `json:"site_id" gorm:"not null;index:idx_subsite_commission_owner,priority:1"`
+	OwnerID          int    `json:"owner_id" gorm:"not null;index:idx_subsite_commission_owner,priority:2"`
+	HoldID           int64  `json:"-" gorm:"not null;uniqueIndex"`
+	Reference        string `json:"reference" gorm:"size:100;not null;uniqueIndex"`
+	GrossUnits       int64  `json:"gross_units" gorm:"type:bigint;not null"`
+	ProcurementUnits int64  `json:"procurement_units" gorm:"type:bigint;not null"`
+	AvailableAt      int64  `json:"available_at" gorm:"type:bigint;not null"`
+	ConfirmedUnits   int64  `json:"confirmed_units" gorm:"type:bigint;not null"`
+	ReversedUnits    int64  `json:"reversed_units" gorm:"type:bigint;not null;default:0"`
+	ConfirmedAt      int64  `json:"confirmed_at" gorm:"type:bigint;not null"`
+	SpentUnits       int64  `json:"spent_units" gorm:"type:bigint;not null"`
+	FrozenAt         int64  `json:"frozen_at" gorm:"type:bigint;not null"`
+}
+
+type SubsiteCommissionTransfer struct {
+	ID          int64  `json:"id" gorm:"primaryKey"`
+	SiteID      int    `json:"site_id" gorm:"not null;uniqueIndex:idx_subsite_commission_transfer,priority:1;index"`
+	OwnerID     int    `json:"owner_id" gorm:"not null;uniqueIndex:idx_subsite_commission_transfer,priority:2;index"`
+	Reference   string `json:"reference" gorm:"size:100;not null;uniqueIndex:idx_subsite_commission_transfer,priority:3"`
+	AmountUnits int64  `json:"amount_units" gorm:"type:bigint;not null"`
+	Purpose     string `json:"purpose" gorm:"size:16;not null"`
+	Quota       int    `json:"quota" gorm:"type:bigint;not null"`
+	CreatedAt   int64  `json:"created_at" gorm:"type:bigint;autoCreateTime:false"`
+}
+
+type SubsiteCommissionTransferAllocation struct {
+	TransferID    int64 `gorm:"primaryKey;autoIncrement:false"`
+	CommissionID  int64 `gorm:"primaryKey;autoIncrement:false;index"`
+	AmountUnits   int64 `gorm:"type:bigint;not null"`
+	RestoredUnits int64 `gorm:"type:bigint;not null"`
+}
+
+type SubsiteCommissionSummary struct {
+	AvailableUnits        int64 `json:"available_units"`
+	PendingUnits          int64 `json:"pending_units"`
+	FrozenUnits           int64 `json:"frozen_units"`
+	DebtUnits             int64 `json:"debt_units"`
+	TransferredUnits      int64 `json:"transferred_units"`
+	OperatingSpentUnits   int64 `json:"operating_spent_units"`
+	WithdrawalFrozenUnits int64 `json:"withdrawal_frozen_units"`
+	WithdrawalPaidUnits   int64 `json:"withdrawal_paid_units"`
+}
+
+// refreshSubsiteCommissions 在调用方持有分站行锁时确认已满足账期和支付清算的佣金。
+// 记录尚未就绪时仍保留原始费用，重复执行使用同一个确认结果。
+func refreshSubsiteCommissions(tx *gorm.DB, siteID, ownerID int, now int64) error {
+	var afterID int64
+	for {
+		var entries []SubsiteCommissionEntry
+		if err := tx.Where("site_id = ? AND owner_id = ? AND id > ? AND confirmed_at = ? AND frozen_at = ? AND available_at <= ?",
+			siteID, ownerID, afterID, 0, 0, now).Order("id ASC").Limit(100).Find(&entries).Error; err != nil {
+			return err
+		}
+		if len(entries) == 0 {
+			return nil
+		}
+		for _, entry := range entries {
+			afterID = entry.ID
+			confirmed, cleared, err := calculateSubsiteCommissionCap(tx, &entry, now)
+			if err != nil {
+				return err
+			}
+			if !cleared {
+				continue
+			}
+			rebateUnits, err := grantSubsiteRebateTx(tx, &entry, confirmed)
+			if err != nil {
+				return err
+			}
+			confirmed -= rebateUnits
+			result := tx.Model(&SubsiteCommissionEntry{}).Where("id = ? AND confirmed_at = ? AND frozen_at = ?", entry.ID, 0, 0).
+				Updates(map[string]any{"confirmed_at": now, "confirmed_units": confirmed})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrSubsiteFinanceConflict
+			}
+		}
+	}
+}
+
+// calculateSubsiteCommissionCap 使用原分配及最新核实净收入，兼供正向出账和拒付纠错使用。
+func calculateSubsiteCommissionCap(tx *gorm.DB, entry *SubsiteCommissionEntry, now int64) (int64, bool, error) {
+	var correction SubsiteUsageCorrection
+	if err := tx.Where("hold_id = ? AND site_id = ?", entry.HoldID, entry.SiteID).Find(&correction).Error; err != nil {
+		return 0, false, err
+	}
+	gross, procurement := entry.GrossUnits, entry.ProcurementUnits
+	if correction.HoldID != 0 {
+		gross, procurement = correction.GrossUnits, correction.ProcurementUnits
+	}
+	if gross == 0 {
+		return 0, true, nil
+	}
+	var allocations []struct {
+		Consumed       int
+		ConsumedBefore int
+		OriginalQuota  int
+		NetUnits       int64
+		NetLossUnits   int64
+		ClearedAt      int64
+	}
+	allocationTable := tx.NamingStrategy.TableName("SubsiteWalletAllocation")
+	batchTable := tx.NamingStrategy.TableName("SubsiteRechargeBatch")
+	if err := tx.Table(allocationTable+" AS a").
+		Select("a.consumed - a.reversed_quota AS consumed, a.consumed_before, b.original_quota, b.net_units, b.net_loss_units, b.cleared_at").
+		Joins("JOIN "+batchTable+" AS b ON b.id = a.batch_id").
+		Where("a.hold_id = ? AND a.consumed > a.reversed_quota AND b.source = ?", entry.HoldID, "payment").
+		Scan(&allocations).Error; err != nil {
+		return 0, false, err
+	}
+	if len(allocations) == 0 {
+		return 0, false, ErrSubsiteFinanceConflict
+	}
+	var netUnits int64
+	for _, allocation := range allocations {
+		if allocation.ClearedAt == 0 || allocation.ClearedAt > now {
+			return 0, false, nil
+		}
+		if allocation.OriginalQuota <= 0 || allocation.ConsumedBefore < 0 || allocation.ConsumedBefore > allocation.OriginalQuota-allocation.Consumed ||
+			!validSubsiteMoney(allocation.NetUnits) || allocation.NetLossUnits < 0 || allocation.NetLossUnits > allocation.NetUnits {
+			return 0, false, ErrSubsiteFinanceConflict
+		}
+		effectiveNet := allocation.NetUnits - allocation.NetLossUnits
+		before := subsiteProportion(effectiveNet, int64(allocation.ConsumedBefore), int64(allocation.OriginalQuota))
+		after := subsiteProportion(effectiveNet, int64(allocation.ConsumedBefore+allocation.Consumed), int64(allocation.OriginalQuota))
+		netUnits = min(procurement+gross, netUnits+after-before)
+	}
+	return max(0, netUnits-procurement), true, nil
+}
+
+func ReconcileDueSubsiteCommissions(ctx context.Context) error {
+	now := common.GetTimestamp()
+	var failures []error
+	for lastSite := 0; ; {
+		var siteIDs []int
+		err := DB.WithContext(ctx).Model(&SubsiteCommissionEntry{}).
+			Where("site_id > ? AND confirmed_at = 0 AND frozen_at = 0 AND available_at <= ?", lastSite, now).
+			Distinct("site_id").Order("site_id ASC").Limit(50).Pluck("site_id", &siteIDs).Error
+		if err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		if len(siteIDs) == 0 {
+			return errors.Join(failures...)
+		}
+		for _, siteID := range siteIDs {
+			lastSite = siteID
+			err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				var site Subsite
+				if err := lockForUpdate(tx).Select("id", "owner_id").First(&site, siteID).Error; err != nil {
+					return err
+				}
+				return refreshSubsiteCommissions(tx, site.ID, site.OwnerID, now)
+			})
+			if err != nil {
+				failures = append(failures, err)
+			}
+		}
+	}
+}
+
+func GetSubsiteCommissionSummary(siteID, ownerID int) (*SubsiteCommissionSummary, error) {
+	if siteID <= 0 || ownerID <= 0 {
+		return nil, ErrSubsiteInvalidFinance
+	}
+	var summary SubsiteCommissionSummary
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var site Subsite
+		if err := lockForUpdate(tx).Where("id = ? AND owner_id = ?", siteID, ownerID).First(&site).Error; err != nil {
+			return err
+		}
+		if err := refreshSubsiteCommissions(tx, siteID, ownerID, common.GetTimestamp()); err != nil {
+			return err
+		}
+		if err := tx.Model(&SubsiteCommissionEntry{}).Where("site_id = ? AND owner_id = ?", siteID, ownerID).
+			Select(`COALESCE(SUM(CASE WHEN confirmed_at > 0 AND (frozen_at = 0 OR confirmed_units - reversed_units < spent_units) THEN confirmed_units - reversed_units - spent_units ELSE 0 END), 0) AS available_units,
+				COALESCE(SUM(CASE WHEN frozen_at = 0 AND confirmed_at = 0 THEN gross_units ELSE 0 END), 0) AS pending_units,
+				COALESCE(SUM(CASE WHEN frozen_at <> 0 AND confirmed_at > 0 AND confirmed_units - reversed_units > spent_units THEN confirmed_units - reversed_units - spent_units WHEN frozen_at <> 0 AND confirmed_at = 0 THEN gross_units ELSE 0 END), 0) AS frozen_units`).Scan(&summary).Error; err != nil {
+			return err
+		}
+		if summary.AvailableUnits < 0 {
+			summary.DebtUnits, summary.AvailableUnits = -summary.AvailableUnits, 0
+		}
+		if err := tx.Model(&SubsiteCommissionTransfer{}).Where("site_id = ? AND owner_id = ? AND purpose = ?", siteID, ownerID, "platform").
+			Select("COALESCE(SUM(amount_units), 0)").Scan(&summary.TransferredUnits).Error; err != nil {
+			return err
+		}
+		transferTable := tx.NamingStrategy.TableName("SubsiteCommissionTransfer")
+		allocationTable := tx.NamingStrategy.TableName("SubsiteCommissionTransferAllocation")
+		if err := tx.Table(allocationTable+" AS a").Joins("JOIN "+transferTable+" AS t ON t.id = a.transfer_id").
+			Where("t.site_id = ? AND t.owner_id = ? AND t.purpose = ?", siteID, ownerID, "operating").
+			Select("COALESCE(SUM(a.amount_units - a.restored_units), 0)").Scan(&summary.OperatingSpentUnits).Error; err != nil {
+			return err
+		}
+		var withdrawals struct {
+			WithdrawalFrozenUnits int64
+			WithdrawalPaidUnits   int64
+		}
+		if err := tx.Model(&SubsiteWithdrawal{}).Where("site_id = ? AND user_id = ?", siteID, ownerID).
+			Select(`COALESCE(SUM(CASE WHEN status IN ('pending', 'approved', 'paying') THEN commission_debit_units ELSE 0 END), 0) AS withdrawal_frozen_units,
+				COALESCE(SUM(CASE WHEN status = 'completed' THEN net_units ELSE 0 END), 0) AS withdrawal_paid_units`).Scan(&withdrawals).Error; err != nil {
+			return err
+		}
+		summary.WithdrawalFrozenUnits = withdrawals.WithdrawalFrozenUnits
+		summary.WithdrawalPaidUnits = withdrawals.WithdrawalPaidUnits
+		return nil
+	})
+	return &summary, err
+}
+
+func TransferSubsiteCommissionToPlatform(siteID, ownerID int, reference string, amountUnits int64) error {
+	if siteID <= 0 || ownerID <= 0 || !validSubsiteFinancialReference(reference) || !validSubsiteMoney(amountUnits) || amountUnits == 0 ||
+		common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+		return ErrSubsiteInvalidFinance
+	}
+	quota, err := common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(amountUnits).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Shift(-6))
+	if err != nil || quota == 0 {
+		return ErrSubsiteInvalidFinance
+	}
+	credited := false
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var site Subsite
+		if err := lockForUpdate(tx).Where("id = ? AND owner_id = ?", siteID, ownerID).First(&site).Error; err != nil {
+			return err
+		}
+		var previous SubsiteCommissionTransfer
+		err := tx.Where("site_id = ? AND owner_id = ? AND reference = ?", siteID, ownerID, reference).First(&previous).Error
+		if err == nil {
+			if previous.AmountUnits != amountUnits || previous.Purpose != "platform" {
+				return ErrSubsiteFinanceConflict
+			}
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		var user User
+		if err := lockForUpdate(tx).Select("id", "status", "home_site_id").First(&user, ownerID).Error; err != nil {
+			return err
+		}
+		if user.Status != common.UserStatusEnabled || user.HomeSiteID != 0 {
+			return ErrSubsiteInvalidFinance
+		}
+		now := common.GetTimestamp()
+		if err := refreshSubsiteCommissions(tx, siteID, ownerID, now); err != nil {
+			return err
+		}
+		transfer := SubsiteCommissionTransfer{SiteID: siteID, OwnerID: ownerID, Reference: reference, AmountUnits: amountUnits, Purpose: "platform", Quota: quota, CreatedAt: now}
+		if err := debitSubsiteCommissionTx(tx, &transfer); err != nil {
+			return err
+		}
+		if err := creditTopUpQuota(tx, ownerID, quota, 0, nil); err != nil {
+			return err
+		}
+		credited = true
+		return nil
+	})
+	if err == nil && credited {
+		syncCreditUserQuotaCache(ownerID, quota, "subsite commission transfer")
+	}
+	return err
+}
+
+func debitSubsiteCommissionTx(tx *gorm.DB, transfer *SubsiteCommissionTransfer) error {
+	var netAvailable int64
+	if err := tx.Model(&SubsiteCommissionEntry{}).Where("site_id = ? AND owner_id = ? AND confirmed_at > 0 AND (frozen_at = 0 OR confirmed_units - reversed_units < spent_units)", transfer.SiteID, transfer.OwnerID).
+		Select("COALESCE(SUM(confirmed_units - reversed_units - spent_units), 0)").Scan(&netAvailable).Error; err != nil {
+		return err
+	}
+	if transfer.AmountUnits > netAvailable {
+		return ErrSubsiteInsufficientQuota
+	}
+	if err := tx.Create(transfer).Error; err != nil {
+		return err
+	}
+	remaining := transfer.AmountUnits
+	var afterID int64
+	for remaining > 0 {
+		var entries []SubsiteCommissionEntry
+		if err := lockForUpdate(tx).Where("site_id = ? AND owner_id = ? AND id > ? AND frozen_at = ? AND confirmed_at > ? AND confirmed_units - reversed_units > spent_units",
+			transfer.SiteID, transfer.OwnerID, afterID, 0, 0).Order("id ASC").Limit(50).Find(&entries).Error; err != nil {
+			return err
+		}
+		if len(entries) == 0 {
+			return ErrSubsiteInsufficientQuota
+		}
+		for _, entry := range entries {
+			part := min(remaining, entry.ConfirmedUnits-entry.ReversedUnits-entry.SpentUnits)
+			if err := tx.Model(&entry).Update("spent_units", entry.SpentUnits+part).Error; err != nil {
+				return err
+			}
+			allocation := SubsiteCommissionTransferAllocation{TransferID: transfer.ID, CommissionID: entry.ID, AmountUnits: part}
+			if err := tx.Create(&allocation).Error; err != nil {
+				return err
+			}
+			remaining -= part
+			afterID = entry.ID
+			if remaining == 0 {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// restoreSubsiteCommissionTx 只退回原支付占用的佣金明细；风控冻结仍然生效。
+func restoreSubsiteCommissionTx(tx *gorm.DB, transferID, amountUnits int64) error {
+	if amountUnits == 0 {
+		return nil
+	}
+	var allocations []SubsiteCommissionTransferAllocation
+	if err := lockForUpdate(tx).Where("transfer_id = ? AND amount_units > restored_units", transferID).
+		Order("commission_id DESC").Find(&allocations).Error; err != nil {
+		return err
+	}
+	for _, allocation := range allocations {
+		part := min(amountUnits, allocation.AmountUnits-allocation.RestoredUnits)
+		result := tx.Model(&SubsiteCommissionEntry{}).Where("id = ? AND spent_units >= ?", allocation.CommissionID, part).
+			Update("spent_units", gorm.Expr("spent_units - ?", part))
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrSubsiteFinanceConflict
+		}
+		if err := tx.Model(&allocation).Update("restored_units", allocation.RestoredUnits+part).Error; err != nil {
+			return err
+		}
+		amountUnits -= part
+		if amountUnits == 0 {
+			return nil
+		}
+	}
+	return ErrSubsiteFinanceConflict
+}

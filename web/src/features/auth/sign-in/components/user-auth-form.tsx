@@ -27,7 +27,6 @@ import type { z } from 'zod'
 
 import { Dialog } from '@/components/dialog'
 import { PasswordInput } from '@/components/password-input'
-import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -40,6 +39,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { login, wechatLoginByCode } from '@/features/auth/api'
+import { AuthCaptcha } from '@/features/auth/components/auth-captcha'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { loginFormSchema } from '@/features/auth/constants'
@@ -96,6 +96,7 @@ export function UserAuthForm({
       false) === true
   const {
     isTurnstileEnabled,
+    turnstileToken,
     turnstileWidgetKey,
     turnstileProps,
     consumeTurnstileToken,
@@ -112,6 +113,9 @@ export function UserAuthForm({
   const hasWeChatLogin = Boolean(status?.wechat_login)
   const hasOAuthLogin = Boolean(
     status?.github_oauth ||
+    status?.google_oauth ||
+    status?.wechat_oauth ||
+    status?.dingtalk_oauth ||
     status?.discord_oauth ||
     status?.oidc_enabled ||
     status?.linuxdo_oauth ||
@@ -328,6 +332,8 @@ export function UserAuthForm({
       <OAuthProviders
         status={status}
         redirectTo={redirectTo}
+        turnstile={status?.subsite_id ? turnstileToken : undefined}
+        onTurnstileSubmitted={consumeTurnstileToken}
         disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
         onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
         isWeChatLoading={isWeChatSubmitting}
@@ -397,15 +403,15 @@ export function UserAuthForm({
               {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
               {t('Sign in')}
             </Button>
-
-            {/* Turnstile */}
-            {isTurnstileEnabled && (
-              <div className='mt-2'>
-                <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
-              </div>
-            )}
           </>
         )}
+
+        {isTurnstileEnabled &&
+          (passwordLoginEnabled || (status?.subsite_id && hasOAuthLogin)) && (
+            <div className='mt-2'>
+              <AuthCaptcha key={turnstileWidgetKey} {...turnstileProps} />
+            </div>
+          )}
 
         <LegalConsent
           status={status}

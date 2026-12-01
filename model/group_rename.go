@@ -55,6 +55,7 @@ var groupReferenceColumns = []struct {
 	{&Ability{}, []string{"group"}},
 	{&SubscriptionPlan{}, []string{"upgrade_group", "downgrade_group"}},
 	{&UserSubscription{}, []string{"upgrade_group", "downgrade_group", "prev_user_group"}},
+	{&SubsiteGroup{}, []string{"group_name"}},
 }
 
 var finishedTaskStatuses = []string{TaskStatusSuccess, TaskStatusFailure}
@@ -337,6 +338,21 @@ func checkGroupDeletion(tx *gorm.DB, config *common.GroupRenameAliasConfig, name
 		if count > 0 {
 			return common.NewMessage(reference.message, map[string]any{"group": name})
 		}
+	}
+	var authorizedSubsites int64
+	if err := tx.Model(&SubsiteGroup{}).Where("group_name IN ? AND authorized = ?", names, true).Count(&authorizedSubsites).Error; err != nil {
+		return err
+	}
+	if authorizedSubsites > 0 {
+		return common.NewMessage("The group {{group}} is still in use. Use Rename Group if you want to rename it.", map[string]any{"group": name})
+	}
+	// 注销停售关系以及专属价，避免未来复用同一组名时自动继承历史配置。
+	offers := tx.Model(&SubsiteGroup{}).Select("id").Where("group_name IN ?", names)
+	if err := tx.Where("subsite_group_id IN (?)", offers).Delete(&SubsiteUserGroup{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("group_name IN ?", names).Delete(&SubsiteGroup{}).Error; err != nil {
+		return err
 	}
 
 	// 旧任务可能未记录分组，结算时会读取所属用户的分组，删除时同样需要保护。

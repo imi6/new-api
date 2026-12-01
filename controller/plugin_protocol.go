@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
@@ -166,6 +167,9 @@ func serveTaskPluginProtocol(
 	deps pluginProtocolBridgeDeps,
 ) {
 	deps = deps.withDefaults()
+	if middleware.CurrentSubsiteID(c) != 0 {
+		deps.artifactContentURL = func(taskID, key string) (string, error) { return taskArtifactContentURLForRequest(c, taskID, key) }
+	}
 	generation := uint64(0)
 	if pinned.Generation != nil {
 		generation = pinned.Generation.Number
@@ -949,6 +953,9 @@ func RetrieveTaskPluginResponse(c *gin.Context) {
 
 func retrieveTaskPluginResponse(c *gin.Context, deps pluginProtocolBridgeDeps) {
 	deps = deps.withDefaults()
+	if middleware.CurrentSubsiteID(c) != 0 {
+		deps.artifactContentURL = func(taskID, key string) (string, error) { return taskArtifactContentURLForRequest(c, taskID, key) }
+	}
 	responseID := strings.TrimSpace(c.Param("response_id"))
 	if !strings.HasPrefix(responseID, "resp_") {
 		writeTaskPluginResponseNotFound(c, responseID, "bad_prefix")
@@ -958,7 +965,13 @@ func retrieveTaskPluginResponse(c *gin.Context, deps pluginProtocolBridgeDeps) {
 	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
 	logger.LogDebug(c, "task_plugin subsystem=protocol event=retrieve_start response_id=%q public_task_id=%q", responseID, taskID)
 
-	task, exists, err := deps.getByTaskId(userID, taskID)
+	lookup := deps.getByTaskId
+	if siteID := middleware.CurrentSubsiteID(c); siteID != 0 {
+		lookup = func(userID int, taskID string) (*model.Task, bool, error) {
+			return model.GetBySiteTaskID(userID, taskID, siteID)
+		}
+	}
+	task, exists, err := lookup(userID, taskID)
 	if err != nil {
 		logger.LogError(c, common.LogText("task protocol retrieve lookup failed"))
 		logger.LogDebug(c, "task_plugin subsystem=protocol event=retrieve_failed reason=lookup_error public_task_id=%q", taskID)
