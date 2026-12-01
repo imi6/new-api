@@ -1,11 +1,14 @@
 package helper
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -327,12 +330,81 @@ func GetAndValidateClaudeRequest(c *gin.Context) (textRequest *dto.ClaudeRequest
 	if ExceedsMaxTokensLimit(textRequest.MaxTokens, textRequest.MaxTokensToSample) {
 		return nil, errors.New("max_tokens is invalid")
 	}
-
-	//if textRequest.Stream {
-	//	relayInfo.IsStream = true
-	//}
-
+	normalizeClaudeSystemMessages(textRequest)
 	return textRequest, nil
+}
+
+// normalizeClaudeSystemMessages 将兼容客户端放在 messages 中的系统提示合并到顶层。
+func normalizeClaudeSystemMessages(request *dto.ClaudeRequest) {
+	var messages []dto.ClaudeMessage
+	var hoisted []any
+	for index, message := range request.Messages {
+		outputConfig := bytes.TrimSpace(message.OutputConfig)
+		if !strings.EqualFold(strings.TrimSpace(message.Role), "system") ||
+			len(outputConfig) > 0 && !bytes.Equal(outputConfig, []byte("null")) {
+			if messages != nil {
+				messages = append(messages, message)
+			}
+			continue
+		}
+
+		switch content := message.Content.(type) {
+		case nil:
+		case string:
+			if content != "" {
+				hoisted = append(hoisted, map[string]any{"type": "text", "text": content})
+			}
+		case []any:
+			for _, item := range content {
+				block, ok := item.(map[string]any)
+				if !ok {
+					return
+				}
+				kind, _ := block["type"].(string)
+				if kind != "text" && kind != "input_text" {
+					return
+				}
+				text, ok := block["text"].(string)
+				if !ok {
+					return
+				}
+				if text == "" {
+					continue
+				}
+				if kind == "input_text" {
+					block = maps.Clone(block)
+					block["type"] = "text"
+				}
+				hoisted = append(hoisted, block)
+			}
+		default:
+			return
+		}
+
+		if messages == nil {
+			messages = make([]dto.ClaudeMessage, 0, len(request.Messages))
+			messages = append(messages, request.Messages[:index]...)
+		}
+	}
+	if len(messages) == 0 {
+		return
+	}
+	if len(hoisted) != 0 {
+		switch system := request.System.(type) {
+		case nil:
+			request.System = hoisted
+		case string:
+			if system != "" {
+				hoisted = append([]any{map[string]any{"type": "text", "text": system}}, hoisted...)
+			}
+			request.System = hoisted
+		case []any:
+			request.System = append(slices.Clone(system), hoisted...)
+		default:
+			return
+		}
+	}
+	request.Messages = messages
 }
 
 func GetAndValidateTextRequest(c *gin.Context, relayMode int) (*dto.GeneralOpenAIRequest, error) {

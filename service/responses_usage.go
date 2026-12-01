@@ -6,10 +6,86 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/tokenkit"
+
+	"github.com/MoeForge/moego/ojson"
 )
+
+// MaskResponsesUpstreamError 只处理发给客户端的错误字段，保留原始帧供内部状态识别和计费使用。
+func MaskResponsesUpstreamError(payload []byte, upstreamURLs []string, upstreamKey string) []byte {
+	switch ojson.GetBytes(payload, "type").String() {
+	case "error", "response.error", "response.failed":
+	default:
+		if ojson.GetBytes(payload, "response.status").String() != "failed" {
+			return payload
+		}
+	}
+	for _, path := range []string{"message", "code", "param", "error", "response.error"} {
+		field := ojson.GetBytes(payload, path)
+		if !field.Exists() || field.Raw == "null" {
+			continue
+		}
+		var value any
+		if common.Unmarshal([]byte(field.Raw), &value) != nil {
+			continue
+		}
+		masked, changed := maskResponsesErrorField(value, upstreamURLs, upstreamKey)
+		if changed {
+			if patched, err := ojson.SetBytes(payload, path, masked); err == nil {
+				payload = patched
+			}
+		}
+	}
+	return payload
+}
+
+func maskResponsesErrorField(value any, upstreamURLs []string, upstreamKey string) (any, bool) {
+	changed := false
+	switch field := value.(type) {
+	case string:
+		masked := field
+		if upstreamKey != "" {
+			masked = strings.ReplaceAll(masked, upstreamKey, "***")
+		}
+		masked = common.MaskSensitiveInfo(masked, upstreamURLs...)
+		return masked, masked != field
+	case map[string]any:
+		for key, item := range field {
+			if masked, itemChanged := maskResponsesErrorField(item, upstreamURLs, upstreamKey); itemChanged {
+				field[key], changed = masked, true
+			}
+		}
+	case []any:
+		for i, item := range field {
+			if masked, itemChanged := maskResponsesErrorField(item, upstreamURLs, upstreamKey); itemChanged {
+				field[i], changed = masked, true
+			}
+		}
+	}
+	return value, changed
+}
+
+// responsesFailureWithoutUsage 只免除明确失败且既没有用量也没有完成工具的 Responses 固定请求费。
+func responsesFailureWithoutUsage(info *relaycommon.RelayInfo, usage *dto.Usage) bool {
+	if info.RelayMode != relayconstant.RelayModeResponses || !info.StreamStatus.ResponseFailed() || usage == nil ||
+		usage.TotalTokens > 0 || usage.PromptTokens > 0 || usage.CompletionTokens > 0 {
+		return false
+	}
+	if info.BillingImageCount != nil && *info.BillingImageCount > 0 {
+		return false
+	}
+	if info.ResponsesUsageInfo != nil {
+		for _, tool := range info.ResponsesUsageInfo.BuiltInTools {
+			if tool != nil && tool.CallCount > 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // ResponsesUsageAccumulator owns the accounting facts for one Responses stream.
 // HTTP SSE and WebSocket transports feed the same events into it, then settle
@@ -41,7 +117,7 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 	a.started = true
 	ObserveResponsesOutcome(a.info, event)
 	switch event.Type {
-	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+	case "response.completed", "response.done", "response.failed", "response.error", "error", "response.incomplete", "response.cancelled", "response.canceled":
 		if event.Response != nil {
 			ApplyResponsesUsage(a.usage, event.Response.Usage)
 			if a.outputText.Len() == 0 {
