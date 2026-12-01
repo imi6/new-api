@@ -631,6 +631,96 @@ func TestSubsiteApplicationReviewPasswordVerification(t *testing.T) {
 	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(credential, scope, rejectAction, "enrollment-password", rejectBody).Code)
 }
 
+func TestSubsiteDomainDeletePasswordVerification(t *testing.T) {
+	admin, _, owner := setupAdminUserTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteAudit{}))
+	previousPasswordLogin := common.PasswordLoginEnabled
+	common.PasswordLoginEnabled = true
+	t.Cleanup(func() { common.PasswordLoginEnabled = previousPasswordLogin })
+	_, ownerToken := createAccessTokenTestSession(t, owner.Id, "subsite-domain-owner")
+	_, otherSession := createAccessTokenTestSession(t, owner.Id, "subsite-domain-other-session")
+	_, adminToken := createAccessTokenTestSession(t, admin.Id, "subsite-domain-admin")
+	pat, _ := createScopedAccessToken(t, owner.Id, 0, "account_security:write")
+
+	site := model.Subsite{OwnerID: owner.Id, Name: "Example site", Slug: "example", Status: model.SubsiteActive}
+	require.NoError(t, model.DB.Create(&site).Error)
+	domains := []model.SubsiteDomain{
+		{SiteID: site.ID, Host: "owner.example.org", Status: model.SubsitePending},
+		{SiteID: site.ID, Host: "admin.example.org", Status: model.SubsitePending},
+	}
+	require.NoError(t, model.DB.Create(&domains).Error)
+	router := newAccessTokenTestRouter()
+	router.Group("/api/admin/subsites", middleware.RootAuth(), SubsiteBrowserSession).
+		DELETE("/:id/domains/:domainId", SubsiteProof("domain_delete", true), DeleteSubsiteDomain(true))
+	router.Group("/api/subsites", middleware.UserAuth(), SubsiteBrowserSession).
+		DELETE("/:id/owner/domains/:domainId", SubsiteProof("domain_delete", true), DeleteSubsiteDomain(false))
+	request := func(method, path, credential, proof, body string) securityEnrollmentResponse {
+		t.Helper()
+		return decodeSecurityEnrollmentResponse(t, accessTokenRequest(router, method, path, credential, proof, body))
+	}
+	const body = `{}`
+	scope := service.VerificationScopeSubsiteDomainDelete
+	verify := func(credential, proofScope, action, password string, siteID int) securityEnrollmentResponse {
+		t.Helper()
+		input, err := common.Marshal(gin.H{
+			"scope": proofScope, "method": "password", "password": password,
+			"context": service.SubsiteActionContext{SiteID: siteID, Action: action, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(body)))},
+		})
+		require.NoError(t, err)
+		return request(http.MethodPost, "/api/verify", credential, "", string(input))
+	}
+	issueProof := func(credential, action, password string) string {
+		t.Helper()
+		response := verify(credential, scope, action, password, site.ID)
+		require.True(t, response.Success, response.Message)
+		var proof service.SecurityProof
+		require.NoError(t, common.Unmarshal(response.Data, &proof))
+		return proof.ProofToken
+	}
+	ownerAction := fmt.Sprintf("domain_delete/%d", domains[0].ID)
+	ownerPath := fmt.Sprintf("/api/subsites/%d/owner/domains/%d", site.ID, domains[0].ID)
+	adminPath := fmt.Sprintf("/api/admin/subsites/%d/domains/%d", site.ID, domains[1].ID)
+	for _, credential := range []string{ownerToken, adminToken} {
+		methods := request(http.MethodGet, "/api/verify/methods?scope="+scope, credential, "", "")
+		require.True(t, methods.Success, methods.Message)
+		var requirements service.VerificationRequirements
+		require.NoError(t, common.Unmarshal(methods.Data, &requirements))
+		assert.Equal(t, []service.VerificationMethodOption{{Method: service.VerificationMethodPassword, Available: true}}, requirements.Methods)
+	}
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", request(http.MethodDelete, ownerPath, ownerToken, "", body).Code)
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", request(http.MethodDelete, adminPath, adminToken, "", body).Code)
+	assert.Equal(t, "SECURITY_VERIFICATION_FAILED", verify(ownerToken, scope, ownerAction, "wrong-password", site.ID).Code)
+	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(ownerToken, scope, "domain_delete/0", "managed-password", site.ID).Code)
+	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(ownerToken, scope, ownerAction, "managed-password", 0).Code)
+	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(ownerToken, service.VerificationScopeSubsiteAction, ownerAction, "managed-password", site.ID).Code)
+	assert.False(t, verify(pat, scope, ownerAction, "managed-password", site.ID).Success)
+
+	proof := issueProof(ownerToken, ownerAction, "managed-password")
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now()).Error)
+	assert.Equal(t, "SECURITY_PROOF_EXPIRED", request(http.MethodDelete, ownerPath, ownerToken, proof, body).Code)
+	proof = issueProof(ownerToken, ownerAction, "managed-password")
+	wrongDomain := fmt.Sprintf("/api/subsites/%d/owner/domains/%d", site.ID, domains[1].ID)
+	assert.Equal(t, "SECURITY_PROOF_CONTEXT_MISMATCH", request(http.MethodDelete, wrongDomain, ownerToken, proof, body).Code)
+	assert.Equal(t, "SECURITY_PROOF_INVALID", request(http.MethodDelete, ownerPath, otherSession, proof, body).Code)
+	retired := request(http.MethodDelete, ownerPath, ownerToken, proof, body)
+	require.True(t, retired.Success, retired.Message)
+	assert.Equal(t, "SECURITY_PROOF_CONSUMED", request(http.MethodDelete, ownerPath, ownerToken, proof, body).Code)
+
+	adminAction := fmt.Sprintf("domain_delete/%d", domains[1].ID)
+	adminProof := issueProof(adminToken, adminAction, "enrollment-password")
+	retired = request(http.MethodDelete, adminPath, adminToken, adminProof, body)
+	require.True(t, retired.Success, retired.Message)
+	for _, domain := range domains {
+		require.NoError(t, model.DB.First(&domain).Error)
+		assert.Equal(t, model.SubsiteDomainRetired, domain.Status)
+	}
+	common.PasswordLoginEnabled = false
+	assert.Equal(t, "SECURITY_METHOD_UNAVAILABLE", verify(ownerToken, scope, ownerAction, "managed-password", site.ID).Code)
+	common.PasswordLoginEnabled = true
+	require.NoError(t, model.DB.Create(&model.TwoFA{UserId: owner.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}).Error)
+	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(ownerToken, scope, ownerAction, "managed-password", site.ID).Code)
+}
+
 // A scoped token completes step-up on its own pat:<id> identity. The change it
 // makes logs out every browser session and leaves the token usable.
 func TestSecurityEnrollmentAccessTokenStepUpDisablesTwoFA(t *testing.T) {
