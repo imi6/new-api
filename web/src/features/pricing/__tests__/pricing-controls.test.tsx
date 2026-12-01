@@ -69,15 +69,20 @@ describe('pricing controls', () => {
     render(
       <GroupLabelsContext
         value={{
-          premium: [
-            { id: 'self', name: '自营', icon: 'shield', color: 'teal' },
-          ],
+          labels: {
+            premium: [
+              { id: 'self', name: '自营', icon: 'shield', color: 'teal' },
+            ],
+          },
+          presentation: {
+            premium: { display_name: 'Premium access', sort_order: 10 },
+          },
         }}
       >
         <PricingSidebar {...props} />
       </GroupLabelsContext>
     )
-    const chip = screen.getByRole('button', { name: /自营premium/ })
+    const chip = screen.getByRole('button', { name: /Premium access/ })
     expect(within(chip).getByText('自营')).toBeVisible()
     await user.click(chip)
     expect(props.onGroupChange).toHaveBeenCalledWith('premium')

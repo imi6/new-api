@@ -86,6 +86,8 @@ interface BulletinFormDialogProps {
   onOpenChange: (open: boolean) => void
   /** The announcement being edited, or null to create one. */
   editing: ManagedBulletin | null
+  saveBulletin?: (input: BulletinInput, id?: number) => Promise<unknown>
+  onSaved?: () => void
 }
 
 /**
@@ -165,13 +167,18 @@ export function BulletinFormDialog(props: BulletinFormDialogProps) {
   }, [props.open, props.editing, form])
 
   const save = useMutation({
-    mutationFn: (input: BulletinInput) =>
-      props.editing
+    mutationFn: (input: BulletinInput) => {
+      if (props.saveBulletin) {
+        return props.saveBulletin(input, props.editing?.id)
+      }
+      return props.editing
         ? updateBulletin(props.editing.id, input)
-        : createBulletin(input),
+        : createBulletin(input)
+    },
     onSuccess: () => {
       toast.success(t('Saved successfully'))
       void queryClient.invalidateQueries({ queryKey: BULLETINS_QUERY_KEY })
+      props.onSaved?.()
       props.onOpenChange(false)
     },
     onError: (error) => handleServerError(error),

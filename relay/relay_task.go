@@ -123,7 +123,11 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 
 	// 查找原始任务
-	originTask, exist, err := model.GetByTaskId(info.UserId, info.OriginTaskID)
+	request, _ := model.GetSubsiteRequest(c.Request.Context())
+	if request.Site != nil {
+		info.SubsiteID = request.Site.ID
+	}
+	originTask, exist, err := model.GetBySiteTaskID(info.UserId, info.OriginTaskID, info.SubsiteID)
 	if err != nil {
 		return service.TaskErrorWrapper(err, "get_origin_task_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
@@ -371,6 +375,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, service.TaskErrorWrapper(runErr, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
 		groupRatioInfo := helper.HandleGroupRatio(c, info)
+		if quoteErr := helper.ApplySubsiteQuote(c, info, &groupRatioInfo); quoteErr != nil {
+			return nil, service.TaskErrorWrapperLocal(quoteErr, "model_price_error", http.StatusForbidden)
+		}
 		quota, clamp := common.QuotaRoundChecked(cost * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
 		noteTaskQuotaClamp(info, clamp)
 		priceData = types.PriceData{Quota: quota, QuotaToPreConsume: quota, GroupRatioInfo: groupRatioInfo}
@@ -423,7 +430,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if !ok || endpoint.Protocol != jsplugin.ProtocolOpenAIImage || endpoint.Plugin == nil || endpoint.Plugin != pinnedPlugin.Plugin || info.Billing != nil {
 			return nil, service.TaskErrorWrapperLocal(errors.New("Channel tests only support synchronous image generation for task endpoints"), "plugin_request_invalid", http.StatusBadRequest)
 		}
-	} else if info.Billing != nil || !info.PriceData.FreeModel {
+	} else if info.Billing != nil || !info.PriceData.FreeModel || info.SubsiteID != 0 {
 		info.ForcePreConsume = true
 		if apiErr := service.PreConsumeBilling(c, info.PriceData.Quota, info); apiErr != nil {
 			return nil, service.TaskErrorFromAPIError(apiErr)
@@ -578,7 +585,11 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	}
 	userId := c.GetInt("id")
 
-	originTask, exist, err := model.GetByTaskId(userId, taskId)
+	siteID := 0
+	if request, _ := model.GetSubsiteRequest(c.Request.Context()); request.Site != nil {
+		siteID = request.Site.ID
+	}
+	originTask, exist, err := model.GetBySiteTaskID(userId, taskId, siteID)
 	if err != nil {
 		taskResp = service.TaskErrorWrapper(err, "get_task_failed", http.StatusInternalServerError)
 		return
@@ -673,6 +684,9 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 	}
 
 	snap := task.Snapshot()
+	if task.SiteID != 0 && (snap.Status == model.TaskStatusSuccess || snap.Status == model.TaskStatusFailure) {
+		return nil
+	}
 	status := model.TaskStatus(ti.Status)
 	finished := status == model.TaskStatusSuccess || status == model.TaskStatusFailure
 	if finished && snap.Status != model.TaskStatusSuccess && snap.Status != model.TaskStatusFailure {
@@ -695,7 +709,7 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 			task.PrivateData.ResultURL = ti.Url
 		} else if task.Status == model.TaskStatusSuccess {
 			// No URL from adaptor — construct proxy URL using public task ID
-			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
+			task.PrivateData.ResultURL = taskcommon.BuildTaskProxyURL(task)
 		}
 
 		if !snap.Equal(task.Snapshot()) {

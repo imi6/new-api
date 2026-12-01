@@ -1,0 +1,42 @@
+# Caddy 与 NewAPI 运行在同一主机或共享网络命名空间。
+# 将 *.sites.example.com 和 edge.example.com 解析到 Caddy，并开放 TCP 80/443。
+# 为平台通配域名配置可自动续期的证书及私钥。可以由现有 DNS-01 工具提供。
+# NewAPI 需要配置 SUBSITE_MAIN_HOSTS、SUBSITE_PLATFORM_DOMAIN、SUBSITE_CNAME_TARGET、
+# SUBSITE_TLS_ASK_PORT=8445、SESSION_COOKIE_SECURE=true 和 TRUSTED_PROXIES=127.0.0.1。
+# NewAPI 的 HTTP 端口和证书授权端口均应仅由同机 Caddy 访问。
+{
+	servers {
+		strict_sni_host
+	}
+	on_demand_tls {
+		ask http://127.0.0.1:8445/internal/subsites/tls-ask
+	}
+}
+
+(newapi_backend) {
+	@internal path /internal /internal/*
+	respond @internal 404
+	reverse_proxy 127.0.0.1:3000 {
+		header_up -Forwarded
+		header_up -X-Forwarded-Host
+		header_up -X-Real-IP
+	}
+}
+
+# 这里列出与 NewAPI 中 SUBSITE_MAIN_HOSTS 对应的全部主站域名。
+example.com, api.example.com {
+	import newapi_backend
+}
+
+*.{$SUBSITE_PLATFORM_DOMAIN:sites.example.com} {
+	tls {$SUBSITE_WILDCARD_CERT:/etc/caddy/platform/fullchain.pem} {$SUBSITE_WILDCARD_KEY:/etc/caddy/platform/privkey.pem}
+	import newapi_backend
+}
+
+# 已登记的自定义域名在首次 HTTPS 握手时向本机 NewAPI 校验签发资格。
+https:// {
+	tls {
+		on_demand
+	}
+	import newapi_backend
+}

@@ -133,3 +133,33 @@ func TestSessionCookieOriginGuardDoesNotTrustForwardedProtoFromClient(t *testing
 
 	assert.Equal(t, http.StatusForbidden, response.Code)
 }
+
+func TestAuthReferrerPolicyForRecoveryAndOAuth(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(AuthReferrerPolicy)
+	router.NoRoute(func(c *gin.Context) { c.Status(http.StatusNoContent) })
+
+	for _, test := range []struct {
+		path   string
+		policy string
+	}{
+		{path: "/reset", policy: "no-referrer"},
+		{path: "/user/reset/?token=test-token", policy: "no-referrer"},
+		{path: "/api/user/reset", policy: "no-referrer"},
+		{path: "/api/reset_password", policy: "no-referrer"},
+		{path: "/oauth?code=test-code", policy: "no-referrer"},
+		{path: "/oauth/github?code=test-code", policy: "no-referrer"},
+		{path: "/api/oauth/subsite/callback/github?code=test-code", policy: "no-referrer"},
+		{path: "/dashboard"},
+		{path: "/v1/models"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "https://panel.example.com"+test.path, nil)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			assert.Equal(t, http.StatusNoContent, response.Code)
+			assert.Equal(t, test.policy, response.Header().Get("Referrer-Policy"))
+		})
+	}
+}

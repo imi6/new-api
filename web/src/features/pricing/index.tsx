@@ -34,9 +34,10 @@ import {
   ModelCardGrid,
   ModelDetailsDrawer,
 } from './components'
-import { EXCLUDED_GROUPS, VIEW_MODES } from './constants'
+import { VIEW_MODES } from './constants'
 import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
+import { getOrderedPricingGroups } from './lib/model-helpers'
 
 export function Pricing() {
   const { t } = useTranslation()
@@ -49,7 +50,7 @@ export function Pricing() {
     groupRatio,
     groupRatioChanges,
     groupPlatforms,
-    groupBadges,
+    groupLabels,
     usableGroup,
     endpointMap,
     autoGroups,
@@ -60,11 +61,8 @@ export function Pricing() {
   } = usePricingData()
 
   const availableGroups = useMemo(
-    () =>
-      Object.keys(usableGroup || {}).filter(
-        (g) => !EXCLUDED_GROUPS.includes(g)
-      ),
-    [usableGroup]
+    () => getOrderedPricingGroups(usableGroup, groupLabels.presentation),
+    [usableGroup, groupLabels.presentation]
   )
   // The platform of each group, resolved as the key dialog and the channel
   // status page do: the administrator's choice, else the group name.
@@ -173,7 +171,7 @@ export function Pricing() {
   }
 
   return (
-    <GroupLabelsContext value={groupBadges}>
+    <GroupLabelsContext value={groupLabels}>
       <PublicLayout showMainContainer={false}>
         <div className='relative'>
           <div

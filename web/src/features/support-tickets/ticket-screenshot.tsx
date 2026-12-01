@@ -31,6 +31,7 @@ import type { TicketAttachment } from './types'
 interface TicketScreenshotProps {
   userId: number
   admin: boolean
+  siteId?: number
   ticketId: number
   attachment: TicketAttachment
   number: number
@@ -64,16 +65,21 @@ export function TicketScreenshot(props: TicketScreenshotProps) {
       'support-ticket-screenshot',
       props.userId,
       props.admin,
+      props.siteId ?? 0,
       props.ticketId,
       props.attachment.id,
     ],
-    queryFn: ({ signal }) =>
-      getTicketScreenshot(
+    queryFn: ({ signal }) => {
+      const args = [
         props.admin,
         props.ticketId,
         props.attachment.id,
-        signal
-      ),
+        signal,
+      ] as const
+      return props.siteId === undefined
+        ? getTicketScreenshot(...args)
+        : getTicketScreenshot(...args, props.siteId)
+    },
     enabled: visible,
     staleTime: Infinity,
     gcTime: 0,

@@ -23,6 +23,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { UserGroupHealthData } from '@/features/group-health/types'
@@ -90,7 +91,8 @@ function renderCreateDialog(
     success: true,
     data: healthSnapshot,
   }),
-  onInternalServerError = vi.fn()
+  onInternalServerError = vi.fn(),
+  subsite = false
 ) {
   useAuthStore.getState().auth.setUser({
     id: 1,
@@ -100,6 +102,31 @@ function renderCreateDialog(
   })
   const healthRequests = vi.fn(healthReply)
   apiClient.get = async (url) => {
+    if (url === '/api/subsite-teams') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: 42,
+                name: 'Research team',
+                status: 'active',
+                membership: 'active',
+              },
+              {
+                id: 43,
+                name: 'Invite only',
+                status: 'active',
+                membership: 'invited',
+              },
+            ],
+            total: 2,
+            page_size: 100,
+          },
+        },
+      }
+    }
     if (url === '/api/user/self/group-health') {
       return { data: await healthRequests() }
     }
@@ -117,6 +144,11 @@ function renderCreateDialog(
   })
   const freshAt = Date.now() + 60_000
   queryClient.setQueryData(
+    ['status'],
+    subsite ? { subsite_id: 7, subsite_commerce_enabled: true } : {},
+    { updatedAt: freshAt }
+  )
+  queryClient.setQueryData(
     ['user-models'],
     { success: true, data: [] },
     { updatedAt: freshAt }
@@ -127,8 +159,20 @@ function renderCreateDialog(
       success: true,
       data: {
         auto: { desc: 'Automatic routing', ratio: 'auto' },
-        default: { desc: 'Standard access', ratio: 1 },
-        vip: { desc: 'Priority access', ratio: 2 },
+        default: {
+          desc: 'Standard access',
+          ratio: 1,
+          ...(subsite
+            ? { display_name: 'Standard retail', sort_order: 20 }
+            : {}),
+        },
+        vip: {
+          desc: 'Priority access',
+          ratio: 2,
+          ...(subsite
+            ? { display_name: 'Priority retail', sort_order: 10 }
+            : {}),
+        },
       },
     },
     { updatedAt: freshAt }
@@ -170,6 +214,36 @@ afterEach(() => {
 })
 
 describe('API key create dialog group health', () => {
+  test('creates a site API key billed to the selected active team', async () => {
+    const user = userEvent.setup()
+    const createdPayloads: Array<Record<string, unknown>> = []
+    renderCreateDialog(createdPayloads, undefined, vi.fn(), true)
+    const billing = await screen.findByRole('combobox', {
+      name: 'Billing account',
+    })
+    await user.click(billing)
+    expect(screen.queryByRole('option', { name: 'Invite only' })).toBeNull()
+    await user.click(
+      await screen.findByRole('option', { name: 'Research team' })
+    )
+    expect(billing).toHaveTextContent('Research team')
+    const priority = screen.getByText('Priority retail')
+    const standard = screen.getByText('Standard retail')
+    expect(priority.compareDocumentPosition(standard)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    )
+    clickGroup('Standard access')
+    fireEvent.input(screen.getByPlaceholderText('For example: My app'), {
+      target: { value: 'research' },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Set as primary channel' })
+    )
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.team_id).toBe(42)
+    expect(createdPayloads[0]?.group).toBe('default')
+  })
+
   test('follows the selected group, labels probe latency correctly and creates the selected primary group', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     const healthRequests = renderCreateDialog(createdPayloads)

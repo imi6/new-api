@@ -54,6 +54,7 @@ export function useTurnstile() {
 
   return {
     isTurnstileEnabled,
+    turnstileToken,
     turnstileReady,
     turnstileWidgetKey,
     turnstileProps: {

@@ -70,6 +70,9 @@ var reservedRouteNamespaces = []string{
 	"/support-ticket-management",
 	"/support-tickets",
 	"/system-announcements",
+	"/my-subsite",
+	"/subsite-management",
+	"/teams",
 }
 
 // The settings are read on every use, so values loaded from the environment

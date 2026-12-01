@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 )
 
 const RefreshCookieName = "new_api_refresh"
+const subsiteRefreshCookieName = "__Host-new_api_refresh"
 
 // SessionHintCookieName is the script-readable companion to RefreshCookieName.
 // See writeSessionHintCookie for why it exists and what it is not.
@@ -50,17 +52,21 @@ type AuthBundle struct {
 }
 
 func CreateLoginSession(userID int, loginMethod, ip, userAgent string) (*AuthBundle, error) {
-	return createLoginSession(userID, 0, loginMethod, ip, userAgent)
+	return createLoginSession(userID, 0, loginMethod, ip, userAgent, "")
 }
 
 func CreateLoginSessionAtAuthVersion(userID int, expectedAuthVersion int64, loginMethod, ip, userAgent string) (*AuthBundle, error) {
 	if expectedAuthVersion <= 0 {
 		return nil, ErrLoginSessionInvalid
 	}
-	return createLoginSession(userID, expectedAuthVersion, loginMethod, ip, userAgent)
+	return createLoginSession(userID, expectedAuthVersion, loginMethod, ip, userAgent, "")
 }
 
-func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, userAgent string) (*AuthBundle, error) {
+func CreateRequestLoginSession(ctx context.Context, userID int, expectedAuthVersion int64, loginMethod, ip, userAgent string) (*AuthBundle, error) {
+	return createLoginSession(userID, expectedAuthVersion, loginMethod, ip, userAgent, model.SubsiteAuthScope(ctx))
+}
+
+func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, userAgent, loginHost string) (*AuthBundle, error) {
 	user, err := model.GetUserCache(userID)
 	if err != nil {
 		return nil, err
@@ -71,26 +77,15 @@ func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, 
 	if expectedAuthVersion > 0 && user.AuthVersion != expectedAuthVersion {
 		return nil, ErrLoginSessionRevoked
 	}
-	now := time.Now().Unix()
-	activeCount, err := model.CountActiveUserSessions(userID, now)
-	if err != nil {
-		return nil, err
-	}
-	if activeCount >= int64(common.UserSessionActiveLimit) {
-		return nil, model.ErrUserSessionLimit
-	}
-	issuanceCount, err := model.CountUserSessionsCreatedSince(userID, now-common.UserSessionIssuanceWindowSeconds)
-	if err != nil {
-		return nil, err
-	}
-	if issuanceCount >= int64(common.UserSessionIssuanceLimit) {
-		return nil, model.ErrUserSessionIssuanceLimit
-	}
 	session, refreshSecret, err := newLoginSession(userID, user.AuthVersion, loginMethod, ip, userAgent)
 	if err != nil {
 		return nil, err
 	}
-	if err := model.CreateUserSession(session); err != nil {
+	session.LoginHost = loginHost
+	if err := model.IssueUserSession(session); err != nil {
+		if errors.Is(err, model.ErrUserSessionInactive) {
+			return nil, ErrLoginSessionRevoked
+		}
 		return nil, err
 	}
 	bundle, err := issueAuthBundle(session, session.SID+"."+refreshSecret, true)
@@ -147,6 +142,14 @@ func ValidateLoginSession(identity AuthIdentity) (*model.UserSession, *model.Use
 		return nil, nil, ErrLoginSessionRevoked
 	}
 	return session, user, nil
+}
+
+func LoginSessionMatchesRequest(ctx context.Context, session *model.UserSession) bool {
+	request, scoped := model.GetSubsiteRequest(ctx)
+	if !scoped {
+		return session.LoginHost == ""
+	}
+	return session.LoginHost == model.SubsiteAuthScope(ctx) || (session.LoginHost == "" && request.Site == nil)
 }
 
 // ValidateStepUpIdentity checks that the identity requesting or consuming a
@@ -232,6 +235,10 @@ func advanceCurrentSessionToVersion(identity AuthIdentity, nextUserAuthVersion i
 }
 
 func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*AuthBundle, *model.User, error) {
+	return RefreshRequestLoginSession(context.Background(), rawRefreshToken, expectedSID, ip, userAgent)
+}
+
+func RefreshRequestLoginSession(ctx context.Context, rawRefreshToken, expectedSID, ip, userAgent string) (*AuthBundle, *model.User, error) {
 	sid, secret, ok := splitRefreshToken(rawRefreshToken)
 	if !ok {
 		return nil, nil, ErrRefreshTokenInvalid
@@ -248,6 +255,9 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 	}
 	if session.Status != model.UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= time.Now().Unix() {
 		return nil, nil, ErrLoginSessionRevoked
+	}
+	if !LoginSessionMatchesRequest(ctx, session) {
+		return nil, nil, ErrRefreshTokenInvalid
 	}
 	userCache, err := model.GetUserCache(session.UserID)
 	if err != nil {
@@ -294,12 +304,22 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 }
 
 func RevokeByRefreshToken(rawRefreshToken, expectedSID, reason string) error {
+	return RevokeRequestRefreshToken(context.Background(), rawRefreshToken, expectedSID, reason)
+}
+
+func RevokeRequestRefreshToken(ctx context.Context, rawRefreshToken, expectedSID, reason string) error {
 	sid, secret, ok := splitRefreshToken(rawRefreshToken)
 	if !ok {
 		return nil
 	}
 	if expectedSID = strings.TrimSpace(expectedSID); expectedSID != "" && expectedSID != sid {
 		return ErrLoginSessionMismatch
+	}
+	if _, scoped := model.GetSubsiteRequest(ctx); scoped {
+		session, err := model.GetUserSessionCached(sid)
+		if err != nil || !LoginSessionMatchesRequest(ctx, session) {
+			return ErrRefreshTokenInvalid
+		}
 	}
 	_, err := model.RevokeUserSessionByRefreshHash(sid, hashRefreshSecret(secret), reason)
 	return err
@@ -330,10 +350,11 @@ func WriteRefreshCookie(c *gin.Context, rawToken string) {
 		}
 	}
 	maxAge := max(int(time.Until(expiresAt)/time.Second), 1)
+	cookieName, cookiePath := requestRefreshCookie(c)
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     RefreshCookieName,
+		Name:     cookieName,
 		Value:    rawToken,
-		Path:     "/api/user/auth",
+		Path:     cookiePath,
 		MaxAge:   maxAge,
 		Expires:  expiresAt,
 		HttpOnly: true,
@@ -344,10 +365,11 @@ func WriteRefreshCookie(c *gin.Context, rawToken string) {
 }
 
 func ClearRefreshCookie(c *gin.Context) {
+	cookieName, cookiePath := requestRefreshCookie(c)
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     RefreshCookieName,
+		Name:     cookieName,
 		Value:    "",
-		Path:     "/api/user/auth",
+		Path:     cookiePath,
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0),
 		HttpOnly: true,
@@ -355,6 +377,18 @@ func ClearRefreshCookie(c *gin.Context) {
 		SameSite: http.SameSiteStrictMode,
 	})
 	clearSessionHintCookie(c)
+}
+
+func ReadRefreshCookie(c *gin.Context) (string, error) {
+	cookieName, _ := requestRefreshCookie(c)
+	return c.Cookie(cookieName)
+}
+
+func requestRefreshCookie(c *gin.Context) (string, string) {
+	if _, scoped := model.GetSubsiteRequest(c.Request.Context()); scoped {
+		return subsiteRefreshCookieName, "/"
+	}
+	return RefreshCookieName, "/api/user/auth"
 }
 
 // writeSessionHintCookie mirrors the Refresh Cookie's lifetime with a

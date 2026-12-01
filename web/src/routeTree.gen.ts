@@ -51,6 +51,7 @@ import { Route as AuthenticatedInvoiceIndexRouteImport } from './routes/_authent
 import { Route as AuthenticatedKeysIndexRouteImport } from './routes/_authenticated/keys/index'
 import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
 import { Route as AuthenticatedModelsSectionRouteImport } from './routes/_authenticated/models/$section'
+import { Route as AuthenticatedMySubsiteIndexRouteImport } from './routes/_authenticated/my-subsite/index'
 import { Route as AuthenticatedPartnerApplyIndexRouteImport } from './routes/_authenticated/partner-apply/index'
 import { Route as AuthenticatedPartnerOffersIndexRouteImport } from './routes/_authenticated/partner-offers/index'
 import { Route as AuthenticatedPlaygroundIndexRouteImport } from './routes/_authenticated/playground/index'
@@ -60,12 +61,14 @@ import { Route as AuthenticatedReferralIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedRequestProcessingIndexRouteImport } from './routes/_authenticated/request-processing/index'
 import { Route as AuthenticatedSecurityIndexRouteImport } from './routes/_authenticated/security/index'
 import { Route as AuthenticatedSubscriptionsIndexRouteImport } from './routes/_authenticated/subscriptions/index'
+import { Route as AuthenticatedSubsiteManagementIndexRouteImport } from './routes/_authenticated/subsite-management/index'
 import { Route as AuthenticatedSupportTicketManagementIndexRouteImport } from './routes/_authenticated/support-ticket-management/index'
 import { Route as AuthenticatedSupportTicketsIndexRouteImport } from './routes/_authenticated/support-tickets/index'
 import { Route as AuthenticatedSystemAnnouncementsIndexRouteImport } from './routes/_authenticated/system-announcements/index'
 import { Route as AuthenticatedSystemInfoIndexRouteImport } from './routes/_authenticated/system-info/index'
 import { Route as AuthenticatedSystemSettingsIndexRouteImport } from './routes/_authenticated/system-settings/index'
 import { Route as AuthenticatedTaskPluginsIndexRouteImport } from './routes/_authenticated/task-plugins/index'
+import { Route as AuthenticatedTeamsIndexRouteImport } from './routes/_authenticated/teams/index'
 import { Route as AuthenticatedUsageLogsIndexRouteImport } from './routes/_authenticated/usage-logs/index'
 import { Route as AuthenticatedUsageLogsSectionRouteImport } from './routes/_authenticated/usage-logs/$section'
 import { Route as AuthenticatedUsageLogsAuditRouteImport } from './routes/_authenticated/usage-logs/audit'
@@ -311,6 +314,12 @@ const AuthenticatedModelsSectionRoute =
     path: '/models/$section',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedMySubsiteIndexRoute =
+  AuthenticatedMySubsiteIndexRouteImport.update({
+    id: '/my-subsite/',
+    path: '/my-subsite/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedPartnerApplyIndexRoute =
   AuthenticatedPartnerApplyIndexRouteImport.update({
     id: '/partner-apply/',
@@ -365,6 +374,12 @@ const AuthenticatedSubscriptionsIndexRoute =
     path: '/subscriptions/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedSubsiteManagementIndexRoute =
+  AuthenticatedSubsiteManagementIndexRouteImport.update({
+    id: '/subsite-management/',
+    path: '/subsite-management/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedSupportTicketManagementIndexRoute =
   AuthenticatedSupportTicketManagementIndexRouteImport.update({
     id: '/support-ticket-management/',
@@ -401,6 +416,11 @@ const AuthenticatedTaskPluginsIndexRoute =
     path: '/task-plugins/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedTeamsIndexRoute = AuthenticatedTeamsIndexRouteImport.update({
+  id: '/teams/',
+  path: '/teams/',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedUsageLogsIndexRoute =
   AuthenticatedUsageLogsIndexRouteImport.update({
     id: '/usage-logs/',
@@ -587,6 +607,7 @@ export interface FileRoutesByFullPath {
   '/invoice/': typeof AuthenticatedInvoiceIndexRoute
   '/keys/': typeof AuthenticatedKeysIndexRoute
   '/models/': typeof AuthenticatedModelsIndexRoute
+  '/my-subsite/': typeof AuthenticatedMySubsiteIndexRoute
   '/partner-apply/': typeof AuthenticatedPartnerApplyIndexRoute
   '/partner-offers/': typeof AuthenticatedPartnerOffersIndexRoute
   '/playground/': typeof AuthenticatedPlaygroundIndexRoute
@@ -596,12 +617,14 @@ export interface FileRoutesByFullPath {
   '/request-processing/': typeof AuthenticatedRequestProcessingIndexRoute
   '/security/': typeof AuthenticatedSecurityIndexRoute
   '/subscriptions/': typeof AuthenticatedSubscriptionsIndexRoute
+  '/subsite-management/': typeof AuthenticatedSubsiteManagementIndexRoute
   '/support-ticket-management/': typeof AuthenticatedSupportTicketManagementIndexRoute
   '/support-tickets/': typeof AuthenticatedSupportTicketsIndexRoute
   '/system-announcements/': typeof AuthenticatedSystemAnnouncementsIndexRoute
   '/system-info/': typeof AuthenticatedSystemInfoIndexRoute
   '/system-settings/': typeof AuthenticatedSystemSettingsIndexRoute
   '/task-plugins/': typeof AuthenticatedTaskPluginsIndexRoute
+  '/teams/': typeof AuthenticatedTeamsIndexRoute
   '/usage-logs/': typeof AuthenticatedUsageLogsIndexRoute
   '/users/': typeof AuthenticatedUsersIndexRoute
   '/wallet/': typeof AuthenticatedWalletIndexRoute
@@ -667,6 +690,7 @@ export interface FileRoutesByTo {
   '/invoice': typeof AuthenticatedInvoiceIndexRoute
   '/keys': typeof AuthenticatedKeysIndexRoute
   '/models': typeof AuthenticatedModelsIndexRoute
+  '/my-subsite': typeof AuthenticatedMySubsiteIndexRoute
   '/partner-apply': typeof AuthenticatedPartnerApplyIndexRoute
   '/partner-offers': typeof AuthenticatedPartnerOffersIndexRoute
   '/playground': typeof AuthenticatedPlaygroundIndexRoute
@@ -676,12 +700,14 @@ export interface FileRoutesByTo {
   '/request-processing': typeof AuthenticatedRequestProcessingIndexRoute
   '/security': typeof AuthenticatedSecurityIndexRoute
   '/subscriptions': typeof AuthenticatedSubscriptionsIndexRoute
+  '/subsite-management': typeof AuthenticatedSubsiteManagementIndexRoute
   '/support-ticket-management': typeof AuthenticatedSupportTicketManagementIndexRoute
   '/support-tickets': typeof AuthenticatedSupportTicketsIndexRoute
   '/system-announcements': typeof AuthenticatedSystemAnnouncementsIndexRoute
   '/system-info': typeof AuthenticatedSystemInfoIndexRoute
   '/system-settings': typeof AuthenticatedSystemSettingsIndexRoute
   '/task-plugins': typeof AuthenticatedTaskPluginsIndexRoute
+  '/teams': typeof AuthenticatedTeamsIndexRoute
   '/usage-logs': typeof AuthenticatedUsageLogsIndexRoute
   '/users': typeof AuthenticatedUsersIndexRoute
   '/wallet': typeof AuthenticatedWalletIndexRoute
@@ -751,6 +777,7 @@ export interface FileRoutesById {
   '/_authenticated/invoice/': typeof AuthenticatedInvoiceIndexRoute
   '/_authenticated/keys/': typeof AuthenticatedKeysIndexRoute
   '/_authenticated/models/': typeof AuthenticatedModelsIndexRoute
+  '/_authenticated/my-subsite/': typeof AuthenticatedMySubsiteIndexRoute
   '/_authenticated/partner-apply/': typeof AuthenticatedPartnerApplyIndexRoute
   '/_authenticated/partner-offers/': typeof AuthenticatedPartnerOffersIndexRoute
   '/_authenticated/playground/': typeof AuthenticatedPlaygroundIndexRoute
@@ -760,12 +787,14 @@ export interface FileRoutesById {
   '/_authenticated/request-processing/': typeof AuthenticatedRequestProcessingIndexRoute
   '/_authenticated/security/': typeof AuthenticatedSecurityIndexRoute
   '/_authenticated/subscriptions/': typeof AuthenticatedSubscriptionsIndexRoute
+  '/_authenticated/subsite-management/': typeof AuthenticatedSubsiteManagementIndexRoute
   '/_authenticated/support-ticket-management/': typeof AuthenticatedSupportTicketManagementIndexRoute
   '/_authenticated/support-tickets/': typeof AuthenticatedSupportTicketsIndexRoute
   '/_authenticated/system-announcements/': typeof AuthenticatedSystemAnnouncementsIndexRoute
   '/_authenticated/system-info/': typeof AuthenticatedSystemInfoIndexRoute
   '/_authenticated/system-settings/': typeof AuthenticatedSystemSettingsIndexRoute
   '/_authenticated/task-plugins/': typeof AuthenticatedTaskPluginsIndexRoute
+  '/_authenticated/teams/': typeof AuthenticatedTeamsIndexRoute
   '/_authenticated/usage-logs/': typeof AuthenticatedUsageLogsIndexRoute
   '/_authenticated/users/': typeof AuthenticatedUsersIndexRoute
   '/_authenticated/wallet/': typeof AuthenticatedWalletIndexRoute
@@ -834,6 +863,7 @@ export interface FileRouteTypes {
     | '/invoice/'
     | '/keys/'
     | '/models/'
+    | '/my-subsite/'
     | '/partner-apply/'
     | '/partner-offers/'
     | '/playground/'
@@ -843,12 +873,14 @@ export interface FileRouteTypes {
     | '/request-processing/'
     | '/security/'
     | '/subscriptions/'
+    | '/subsite-management/'
     | '/support-ticket-management/'
     | '/support-tickets/'
     | '/system-announcements/'
     | '/system-info/'
     | '/system-settings/'
     | '/task-plugins/'
+    | '/teams/'
     | '/usage-logs/'
     | '/users/'
     | '/wallet/'
@@ -914,6 +946,7 @@ export interface FileRouteTypes {
     | '/invoice'
     | '/keys'
     | '/models'
+    | '/my-subsite'
     | '/partner-apply'
     | '/partner-offers'
     | '/playground'
@@ -923,12 +956,14 @@ export interface FileRouteTypes {
     | '/request-processing'
     | '/security'
     | '/subscriptions'
+    | '/subsite-management'
     | '/support-ticket-management'
     | '/support-tickets'
     | '/system-announcements'
     | '/system-info'
     | '/system-settings'
     | '/task-plugins'
+    | '/teams'
     | '/usage-logs'
     | '/users'
     | '/wallet'
@@ -997,6 +1032,7 @@ export interface FileRouteTypes {
     | '/_authenticated/invoice/'
     | '/_authenticated/keys/'
     | '/_authenticated/models/'
+    | '/_authenticated/my-subsite/'
     | '/_authenticated/partner-apply/'
     | '/_authenticated/partner-offers/'
     | '/_authenticated/playground/'
@@ -1006,12 +1042,14 @@ export interface FileRouteTypes {
     | '/_authenticated/request-processing/'
     | '/_authenticated/security/'
     | '/_authenticated/subscriptions/'
+    | '/_authenticated/subsite-management/'
     | '/_authenticated/support-ticket-management/'
     | '/_authenticated/support-tickets/'
     | '/_authenticated/system-announcements/'
     | '/_authenticated/system-info/'
     | '/_authenticated/system-settings/'
     | '/_authenticated/task-plugins/'
+    | '/_authenticated/teams/'
     | '/_authenticated/usage-logs/'
     | '/_authenticated/users/'
     | '/_authenticated/wallet/'
@@ -1355,6 +1393,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedModelsSectionRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/my-subsite/': {
+      id: '/_authenticated/my-subsite/'
+      path: '/my-subsite'
+      fullPath: '/my-subsite/'
+      preLoaderRoute: typeof AuthenticatedMySubsiteIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/partner-apply/': {
       id: '/_authenticated/partner-apply/'
       path: '/partner-apply'
@@ -1418,6 +1463,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSubscriptionsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/subsite-management/': {
+      id: '/_authenticated/subsite-management/'
+      path: '/subsite-management'
+      fullPath: '/subsite-management/'
+      preLoaderRoute: typeof AuthenticatedSubsiteManagementIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/support-ticket-management/': {
       id: '/_authenticated/support-ticket-management/'
       path: '/support-ticket-management'
@@ -1458,6 +1510,13 @@ declare module '@tanstack/react-router' {
       path: '/task-plugins'
       fullPath: '/task-plugins/'
       preLoaderRoute: typeof AuthenticatedTaskPluginsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/teams/': {
+      id: '/_authenticated/teams/'
+      path: '/teams'
+      fullPath: '/teams/'
+      preLoaderRoute: typeof AuthenticatedTeamsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/usage-logs/': {
@@ -1738,6 +1797,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedInvoiceIndexRoute: typeof AuthenticatedInvoiceIndexRoute
   AuthenticatedKeysIndexRoute: typeof AuthenticatedKeysIndexRoute
   AuthenticatedModelsIndexRoute: typeof AuthenticatedModelsIndexRoute
+  AuthenticatedMySubsiteIndexRoute: typeof AuthenticatedMySubsiteIndexRoute
   AuthenticatedPartnerApplyIndexRoute: typeof AuthenticatedPartnerApplyIndexRoute
   AuthenticatedPartnerOffersIndexRoute: typeof AuthenticatedPartnerOffersIndexRoute
   AuthenticatedPlaygroundIndexRoute: typeof AuthenticatedPlaygroundIndexRoute
@@ -1747,11 +1807,13 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedRequestProcessingIndexRoute: typeof AuthenticatedRequestProcessingIndexRoute
   AuthenticatedSecurityIndexRoute: typeof AuthenticatedSecurityIndexRoute
   AuthenticatedSubscriptionsIndexRoute: typeof AuthenticatedSubscriptionsIndexRoute
+  AuthenticatedSubsiteManagementIndexRoute: typeof AuthenticatedSubsiteManagementIndexRoute
   AuthenticatedSupportTicketManagementIndexRoute: typeof AuthenticatedSupportTicketManagementIndexRoute
   AuthenticatedSupportTicketsIndexRoute: typeof AuthenticatedSupportTicketsIndexRoute
   AuthenticatedSystemAnnouncementsIndexRoute: typeof AuthenticatedSystemAnnouncementsIndexRoute
   AuthenticatedSystemInfoIndexRoute: typeof AuthenticatedSystemInfoIndexRoute
   AuthenticatedTaskPluginsIndexRoute: typeof AuthenticatedTaskPluginsIndexRoute
+  AuthenticatedTeamsIndexRoute: typeof AuthenticatedTeamsIndexRoute
   AuthenticatedUsageLogsIndexRoute: typeof AuthenticatedUsageLogsIndexRoute
   AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
   AuthenticatedWalletIndexRoute: typeof AuthenticatedWalletIndexRoute
@@ -1781,6 +1843,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedInvoiceIndexRoute: AuthenticatedInvoiceIndexRoute,
   AuthenticatedKeysIndexRoute: AuthenticatedKeysIndexRoute,
   AuthenticatedModelsIndexRoute: AuthenticatedModelsIndexRoute,
+  AuthenticatedMySubsiteIndexRoute: AuthenticatedMySubsiteIndexRoute,
   AuthenticatedPartnerApplyIndexRoute: AuthenticatedPartnerApplyIndexRoute,
   AuthenticatedPartnerOffersIndexRoute: AuthenticatedPartnerOffersIndexRoute,
   AuthenticatedPlaygroundIndexRoute: AuthenticatedPlaygroundIndexRoute,
@@ -1792,6 +1855,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedRequestProcessingIndexRoute,
   AuthenticatedSecurityIndexRoute: AuthenticatedSecurityIndexRoute,
   AuthenticatedSubscriptionsIndexRoute: AuthenticatedSubscriptionsIndexRoute,
+  AuthenticatedSubsiteManagementIndexRoute:
+    AuthenticatedSubsiteManagementIndexRoute,
   AuthenticatedSupportTicketManagementIndexRoute:
     AuthenticatedSupportTicketManagementIndexRoute,
   AuthenticatedSupportTicketsIndexRoute: AuthenticatedSupportTicketsIndexRoute,
@@ -1799,6 +1864,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedSystemAnnouncementsIndexRoute,
   AuthenticatedSystemInfoIndexRoute: AuthenticatedSystemInfoIndexRoute,
   AuthenticatedTaskPluginsIndexRoute: AuthenticatedTaskPluginsIndexRoute,
+  AuthenticatedTeamsIndexRoute: AuthenticatedTeamsIndexRoute,
   AuthenticatedUsageLogsIndexRoute: AuthenticatedUsageLogsIndexRoute,
   AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,
   AuthenticatedWalletIndexRoute: AuthenticatedWalletIndexRoute,
