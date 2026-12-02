@@ -208,13 +208,40 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 	})
 }
 
+type passwordRegistrationSettings struct {
+	registerEnabled bool
+	passwordEnabled bool
+	requireEmail    bool
+}
+
+func getPasswordRegistrationSettings(site *model.Subsite) passwordRegistrationSettings {
+	common.OptionMapRWMutex.RLock()
+	settings := passwordRegistrationSettings{
+		registerEnabled: common.RegisterEnabled,
+		passwordEnabled: common.PasswordRegisterEnabled,
+		requireEmail:    common.EmailVerificationEnabled,
+	}
+	common.OptionMapRWMutex.RUnlock()
+	if site != nil {
+		settings.passwordEnabled = settings.registerEnabled && settings.passwordEnabled && site.Status == model.SubsiteActive &&
+			(!settings.requireEmail || service.SubsiteAuthMailAvailable(site))
+	}
+	return settings
+}
+
 func Register(c *gin.Context) {
-	if !common.RegisterEnabled || (middleware.CurrentSubsite(c) != nil && !middleware.SubsiteRegistrationAvailable(c)) {
+	site := middleware.CurrentSubsite(c)
+	settings := getPasswordRegistrationSettings(site)
+	if !settings.registerEnabled || (site != nil && !settings.passwordEnabled) {
 		common.ApiErrorT(c, "New user registration has been disabled by administrator")
 		return
 	}
-	if !common.PasswordRegisterEnabled {
+	if !settings.passwordEnabled {
 		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
+		return
+	}
+	// 分站要求邮箱验证码时，人机验证在发码环节完成；其他密码注册在提交时校验。
+	if (site == nil || !settings.requireEmail) && !middleware.VerifyTurnstileRequest(c, c.Query("turnstile")) {
 		return
 	}
 	var user model.User
@@ -234,7 +261,7 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
-	if common.EmailVerificationEnabled {
+	if settings.requireEmail {
 		if user.Email == "" || user.VerificationCode == "" {
 			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
 			return
@@ -254,7 +281,7 @@ func Register(c *gin.Context) {
 		}
 	}
 	emailForExistCheck := ""
-	if common.EmailVerificationEnabled {
+	if settings.requireEmail {
 		emailForExistCheck = user.Email
 	}
 	exist, err := model.CheckUserExistOrDeleted(user.Username, emailForExistCheck)
@@ -275,7 +302,7 @@ func Register(c *gin.Context) {
 		DisplayName: user.Username,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
 	}
-	if common.EmailVerificationEnabled {
+	if settings.requireEmail {
 		cleanUser.Email = user.Email
 		if middleware.SubsiteBoundaryEnabled(c) &&
 			!common.ConsumeCodeWithKey(model.SubsiteVerificationKey(c.Request.Context(), user.Email), user.VerificationCode, common.EmailVerificationPurpose) {
