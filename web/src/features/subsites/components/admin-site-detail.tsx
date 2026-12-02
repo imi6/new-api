@@ -39,6 +39,8 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatQuotaWithCurrency } from '@/lib/currency'
 
 import {
   domainActivationPollInterval,
@@ -72,7 +74,7 @@ import { SubsiteWithdrawals } from './withdrawals'
 
 type PolicyValues = z.infer<typeof subsitePolicySchema>
 
-export function AdminSiteDetail(props: { id: number }) {
+export function AdminSiteDetail(props: { id: number; onRemoved: () => void }) {
   const { t } = useTranslation()
   const siteQuery = useQuery({
     queryKey: subsiteKeys.adminSite(props.id),
@@ -96,7 +98,11 @@ export function AdminSiteDetail(props: { id: number }) {
         <TabsTrigger value='audit'>{t('Audit Logs')}</TabsTrigger>
       </TabsList>
       <TabsContent value='settings' className='grid gap-4'>
-        <SitePolicy site={site} />
+        <SitePolicy
+          site={site}
+          hasOpeningApplication={(detail.opening_application_id ?? 0) > 0}
+          onRemoved={props.onRemoved}
+        />
         <SubsiteOwnerTransferPanel siteId={site.id} />
         <SubsiteDomains
           site={site}
@@ -135,7 +141,11 @@ export function AdminSiteDetail(props: { id: number }) {
   )
 }
 
-function SitePolicy(props: { site: Subsite }) {
+function SitePolicy(props: {
+  site: Subsite
+  hasOpeningApplication: boolean
+  onRemoved: () => void
+}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const verification = useSubsiteVerification()
@@ -245,6 +255,7 @@ function SitePolicy(props: { site: Subsite }) {
           {props.site.status !== 'closed' && (
             <ResetSubsiteSecurity siteId={props.site.id} />
           )}
+          <RemoveSubsiteActions {...props} />
         </div>
         <Form {...form}>
           <form
@@ -383,5 +394,107 @@ function SitePolicy(props: { site: Subsite }) {
       />
       <SecureVerificationDialog {...verification.dialogProps} />
     </Card>
+  )
+}
+
+function RemoveSubsiteActions(props: {
+  site: Subsite
+  hasOpeningApplication: boolean
+  onRemoved: () => void
+}) {
+  const { t, i18n } = useTranslation()
+  const verification = useSubsiteVerification()
+  const [action, setAction] = useState<'site_delete' | 'opening_revoke' | null>(
+    null
+  )
+  const remove = useMutation({
+    mutationFn: async (operation: NonNullable<typeof action>) => {
+      const proof = await verification.authorize(props.site.id, operation, {})
+      if (!proof) return null
+      return operation === 'site_delete'
+        ? subsites.deleteSubsite(props.site.id, proof)
+        : subsites.revokeOpening(props.site.id, proof)
+    },
+    onSuccess: (result, operation) => {
+      if (!result) return
+      const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+      toast.success(
+        operation === 'site_delete'
+          ? t('Subsite deleted')
+          : t('Subsite opening revoked'),
+        {
+          description: props.hasOpeningApplication
+            ? t('Application fee refunded: {{amount}}', {
+                amount: formatQuotaWithCurrency(result.refunded_quota, {
+                  locale,
+                  abbreviate: false,
+                }),
+              })
+            : undefined,
+        }
+      )
+      props.onRemoved()
+    },
+  })
+  const title =
+    action === 'site_delete'
+      ? t('Delete subsite')
+      : t('Revoke opening and allow reapplication')
+  return (
+    <>
+      {props.hasOpeningApplication && (
+        <Button
+          size='sm'
+          variant='outline'
+          disabled={remove.isPending}
+          onClick={() => setAction('opening_revoke')}
+        >
+          {t('Revoke opening and allow reapplication')}
+        </Button>
+      )}
+      <Button
+        size='sm'
+        variant='destructive'
+        disabled={remove.isPending}
+        onClick={() => setAction('site_delete')}
+      >
+        {t('Delete subsite')}
+      </Button>
+      <ConfirmDialog
+        open={action !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !remove.isPending) setAction(null)
+        }}
+        title={title}
+        confirmText={title}
+        destructive
+        isLoading={remove.isPending}
+        desc={
+          <div className='grid gap-2'>
+            <p>
+              {action === 'site_delete'
+                ? t('Delete {{site}}? The owner can apply for a new subsite.', {
+                    site: props.site.name,
+                  })
+                : t(
+                    'Revoke the opening of {{site}}? The applicant can submit a new application.',
+                    { site: props.site.name }
+                  )}
+            </p>
+            {props.hasOpeningApplication && (
+              <p>
+                {t(
+                  "Any application fee paid will be refunded to the original applicant's platform balance."
+                )}
+              </p>
+            )}
+          </div>
+        }
+        handleConfirm={() => {
+          if (action) remove.mutate(action)
+        }}
+      />
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }
