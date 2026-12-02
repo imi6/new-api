@@ -38,6 +38,36 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+test('站长可以修改预填的域名故障说明后再提交', async () => {
+  const submit = vi.fn().mockResolvedValue(undefined)
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TicketComposer
+        creating
+        platformReport
+        initialContent={'portal.example.com\n- HTTPS'}
+        submit={submit}
+        onSuccess={() => {}}
+      />
+    </QueryClientProvider>
+  )
+  const description = screen.getByRole('textbox')
+  expect(description).toHaveValue('portal.example.com\n- HTTPS')
+  expect(submit).not.toHaveBeenCalled()
+  await user.type(description, ' certificate pending')
+  await user.click(screen.getByRole('button', { name: 'Submit' }))
+  await waitFor(() =>
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'other',
+        content: 'portal.example.com\n- HTTPS certificate pending',
+      }),
+      expect.anything()
+    )
+  )
+})
+
 test('站长添加截图后可以不填文字就提交报障或回复', async () => {
   for (const creating of [true, false]) {
     const user = userEvent.setup()

@@ -1,5 +1,8 @@
 # English translations
 
+subsite.mail.approved_subject: "Subsite application approved"
+subsite.mail.approved_body: "Your application #{{.Application}} for {{.Site}} was approved. Open My subsite on the main site to configure your domain and selling groups."
+
 # Errors returned to AI clients
 common.database_error: "Database error, please contact the administrator"
 auth.user_banned: "User has been banned"

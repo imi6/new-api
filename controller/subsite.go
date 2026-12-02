@@ -13,12 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/net/publicsuffix"
 	"gorm.io/gorm"
 )
 
@@ -89,7 +91,7 @@ func SubsiteProof(action string, siteParam bool) gin.HandlerFunc {
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
 		digest := sha256.Sum256(body)
 		actionForRequest := action
-		params := []string{"domainId", "orderId", "userId", "tokenId"}
+		params := []string{"domainId", "orderId", "userId", "tokenId", "resourceId"}
 		if !siteParam {
 			params = append(params, "id")
 		}
@@ -158,7 +160,8 @@ func ApplyForSubsite(c *gin.Context) {
 	if req.RequestID != nil {
 		application.RequestID = new(strings.ToLower(*req.RequestID))
 	}
-	if err := model.SubmitSubsiteApplication(c.Request.Context(), application, req.AcceptFee, req.FeeQuota); err != nil {
+	platformHost := common.GetEnvOrDefaultString("SUBSITE_PLATFORM_DOMAIN", "")
+	if err := model.SubmitSubsiteApplication(c.Request.Context(), application, req.AcceptFee, req.FeeQuota, platformHost); err != nil {
 		subsiteError(c, err)
 		return
 	}
@@ -294,6 +297,27 @@ func GetOwnedSubsiteCommission(c *gin.Context) {
 	common.ApiSuccess(c, summary)
 }
 
+func ListOwnedSubsiteCommissionEntries(c *gin.Context) {
+	if id := subsiteParam(c, "id"); id > 0 {
+		type commissionLine struct {
+			ID             int64  `json:"id"`
+			Reference      string `json:"reference"`
+			GrossUnits     int64  `json:"gross_units"`
+			ConfirmedUnits int64  `json:"confirmed_units"`
+			ReversedUnits  int64  `json:"reversed_units"`
+			SpentUnits     int64  `json:"spent_units"`
+			AvailableAt    int64  `json:"available_at"`
+			ConfirmedAt    int64  `json:"confirmed_at"`
+			FrozenAt       int64  `json:"frozen_at"`
+		}
+		// 站点转让后，旧站长的结算记录仍归原受益人。
+		query := ownedSubsiteQuery(c, id).Table(model.DB.NamingStrategy.TableName("SubsiteCommissionEntry")).
+			Where("owner_id = ?", c.GetInt("id")).
+			Select("id", "reference", "gross_units", "confirmed_units", "reversed_units", "spent_units", "available_at", "confirmed_at", "frozen_at")
+		listSubsiteRows[commissionLine](c, query)
+	}
+}
+
 func TransferOwnedSubsiteCommission(c *gin.Context) {
 	id := subsiteParam(c, "id")
 	if id == 0 {
@@ -317,19 +341,35 @@ func subsiteDetail(c *gin.Context, siteID, ownerID int) {
 		subsiteError(c, err)
 		return
 	}
+	for i := range detail.Domains {
+		domain := &detail.Domains[i]
+		if !domain.Platform && domain.Status != model.SubsiteDomainRetired {
+			domain.DNSZoneHint, _ = publicsuffix.EffectiveTLDPlusOne(domain.Host)
+		}
+	}
+	target := service.SubsiteCNAMETarget()
+	var addresses *[]string
+	if ownerID > 0 && detail.Site != nil && c.Query("dns_entry") == "1" {
+		// 站长选择 A/AAAA 方式才查平台入口，普通详情刷新直接读取已有状态。
+		resolved := service.SubsiteDNSEntryAddresses(c.Request.Context(), target)
+		addresses = &resolved
+	}
 	common.ApiSuccess(c, struct {
 		*model.SubsiteDetail
-		CNAMETarget string `json:"cname_target"`
-	}{detail, service.SubsiteCNAMETarget()})
+		CNAMETarget       string    `json:"cname_target"`
+		CNAMEClaimEnabled bool      `json:"cname_claim_enabled"`
+		EntryAddresses    *[]string `json:"entry_addresses,omitempty"`
+	}{detail, target, service.SubsiteCNAMEClaimEnabled(), addresses})
 }
 
 type subsiteBrandRequest struct {
-	Name                  string `json:"name" binding:"required,max=128"`
-	Tagline               string `json:"tagline" binding:"max=256"`
-	Contact               string `json:"contact" binding:"max=256"`
-	LogoURL               string `json:"logo_url" binding:"max=512"`
-	Footer                string `json:"footer" binding:"max=512"`
-	ShowMainAnnouncements bool   `json:"show_main_announcements"`
+	Name                  string  `json:"name" binding:"required,max=128"`
+	Tagline               string  `json:"tagline" binding:"max=256"`
+	Contact               string  `json:"contact" binding:"max=256"`
+	LogoURL               string  `json:"logo_url" binding:"max=512"`
+	Footer                string  `json:"footer" binding:"max=512"`
+	ShowMainAnnouncements bool    `json:"show_main_announcements"`
+	ModelPlazaDescription *string `json:"model_plaza_description" binding:"omitempty,max=10000"`
 }
 
 func UpdateSubsiteBrand(c *gin.Context) {
@@ -342,16 +382,24 @@ func UpdateSubsiteBrand(c *gin.Context) {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
+	if req.ModelPlazaDescription != nil && (!utf8.ValidString(*req.ModelPlazaDescription) || strings.ContainsRune(*req.ModelPlazaDescription, 0)) {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
 	req.LogoURL = strings.TrimSpace(req.LogoURL)
 	if req.LogoURL != "" && (!strings.HasPrefix(req.LogoURL, "https://") || common.ValidateRedirectURL(req.LogoURL) != nil) {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
 	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), true, "brand_update", id, func(tx *gorm.DB, site *model.Subsite) error {
-		return tx.Model(site).Updates(map[string]any{
+		updates := map[string]any{
 			"name": strings.TrimSpace(req.Name), "tagline": strings.TrimSpace(req.Tagline), "contact": strings.TrimSpace(req.Contact),
 			"logo_url": req.LogoURL, "footer": strings.TrimSpace(req.Footer), "show_main_announcements": req.ShowMainAnnouncements,
-		}).Error
+		}
+		if req.ModelPlazaDescription != nil {
+			updates["model_plaza_description"] = strings.TrimSpace(*req.ModelPlazaDescription)
+		}
+		return tx.Model(site).Updates(updates).Error
 	})
 	subsiteMutationResult(c, err)
 }
@@ -424,7 +472,7 @@ func AdminUpdateSubsite(c *gin.Context) {
 		if req.MaxMarkup != nil {
 			site.MaxMarkup = *req.MaxMarkup
 			var affected []model.SubsiteGroup
-			if err := tx.Select("id", "revision").Where("site_id = ? AND enabled = ? AND (retail_ratio < base_ratio OR retail_ratio > base_ratio * ?)", id, true, site.MaxMarkup).Find(&affected).Error; err != nil {
+			if err := tx.Select("id", "revision").Where("site_id = ? AND authorized = ? AND enabled = ? AND (owner_configured IS NULL OR owner_configured = ?) AND (retail_ratio < base_ratio OR retail_ratio > base_ratio * ?)", id, true, true, true, site.MaxMarkup).Find(&affected).Error; err != nil {
 				return err
 			}
 			for _, group := range affected {
@@ -602,7 +650,7 @@ func AddSubsiteDomain(c *gin.Context) {
 		return
 	}
 	host, ok := model.NormalizeSubsiteHost(req.Host)
-	if !ok || strings.HasSuffix(host, ".invalid") {
+	if !ok || strings.HasSuffix(host, ".invalid") || service.IsSubsiteEdgeHost(host, service.SubsiteCNAMETarget()) {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
@@ -630,11 +678,19 @@ func AddSubsiteDomain(c *gin.Context) {
 		subsiteError(c, err)
 		return
 	}
+	domain.DNSZoneHint, _ = publicsuffix.EffectiveTLDPlusOne(domain.Host)
 	common.ApiSuccess(c, domain)
 }
 
 func VerifySubsiteDomain(c *gin.Context) {
-	verifySubsiteDomain(c, service.CheckSubsiteDomainForActivation)
+	switch c.Query("stage") {
+	case "":
+		verifySubsiteDomain(c, service.CheckSubsiteDomainForActivation)
+	case "dns":
+		verifySubsiteDomain(c, service.CheckSubsiteDNSRecords)
+	default:
+		subsiteError(c, model.ErrSubsiteInvalid)
+	}
 }
 
 func verifySubsiteDomain(c *gin.Context, checkDomain func(context.Context, model.SubsiteDomain) service.SubsiteDomainReadiness) {
@@ -658,6 +714,15 @@ func verifySubsiteDomain(c *gin.Context, checkDomain func(context.Context, model
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
+	if c.Query("stage") == "dns" {
+		if detail.Site == nil || (detail.Site.Status != model.SubsitePending && detail.Site.Status != model.SubsiteActive) {
+			subsiteError(c, model.ErrSubsiteConflict)
+			return
+		}
+		// 这个结果仅供配置向导使用。最终验证会重新查询 DNS，并验证证书及回源。
+		common.ApiSuccess(c, checkDomain(c.Request.Context(), domain))
+		return
+	}
 	readiness := checkDomain(c.Request.Context(), domain)
 	actor := c.GetInt("id")
 	err = model.MutateSubsite(c.Request.Context(), id, actor, true, "domain_verify", domain.ID, func(tx *gorm.DB, site *model.Subsite) error {
@@ -670,9 +735,18 @@ func verifySubsiteDomain(c *gin.Context, checkDomain func(context.Context, model
 			return model.ErrSubsiteConflict
 		}
 		// 管理员恢复停用域名时也会暂时置为待启用，仅首次登记的域名允许自助启用。
-		activate := readiness.RoutingReady && site.Status == model.SubsiteActive && current.Status == model.SubsitePending &&
-			current.AuthRevision == model.SubsiteDomainInitialAuthRevision
-		if err := tx.Model(current).Updates(subsiteDomainCheckFields(readiness, activate)).Error; err != nil {
+		initial := site.Status == model.SubsiteActive && current.Status == model.SubsitePending && current.AuthRevision == model.SubsiteDomainInitialAuthRevision
+		activate := initial && readiness.DNSVerified && readiness.CNAMEReady && readiness.HTTPSReady && readiness.RoutingReady
+		now := time.Now()
+		updates := subsiteDomainCheckFields(readiness, activate, now)
+		if initial && !activate {
+			updates["recheck_at"] = int64(0)
+			if readiness.DNSVerified && readiness.CNAMEReady {
+				updates["recheck_at"] = now.Add(time.Minute).Unix()
+				readiness.ActivationRetryUntil = now.Add(model.SubsiteDomainActivationWindow).Unix()
+			}
+		}
+		if err := tx.Model(current).Updates(updates).Error; err != nil {
 			return err
 		}
 		if activate {
@@ -687,11 +761,10 @@ func verifySubsiteDomain(c *gin.Context, checkDomain func(context.Context, model
 	common.ApiSuccess(c, readiness)
 }
 
-func subsiteDomainCheckFields(readiness service.SubsiteDomainReadiness, activate bool) map[string]any {
-	checkedAt := time.Now()
+func subsiteDomainCheckFields(readiness service.SubsiteDomainReadiness, activate bool, checkedAt time.Time) map[string]any {
 	now := checkedAt.Unix()
 	updates := map[string]any{"verified_at": int64(0), "cname_ready_at": int64(0), "https_ready_at": int64(0)}
-	if readiness.TXTVerified {
+	if readiness.DNSVerified {
 		updates["verified_at"] = now
 	}
 	if readiness.CNAMEReady {
@@ -791,7 +864,7 @@ func AdminUpdateSubsiteDomain(c *gin.Context) {
 				subsiteError(c, model.ErrSubsiteConflict)
 				return
 			}
-			updates = subsiteDomainCheckFields(readiness, true)
+			updates = subsiteDomainCheckFields(readiness, true, time.Now())
 		}
 	}
 	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), false, "domain_"+req.Status, domainID, func(tx *gorm.DB, site *model.Subsite) error {

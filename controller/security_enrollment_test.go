@@ -467,7 +467,7 @@ func TestSubsiteApplicationFeePasswordVerification(t *testing.T) {
 	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", request(http.MethodGet, methodsPath, otherSession.AccessToken, "", "").Code)
 	assert.False(t, request(http.MethodGet, methodsPath, pat, "", "").Success)
 
-	const feeBody = `{"application_enabled":true,"enabled":true,"fee_quota":30,"version":0}`
+	const feeBody = `{"application_enabled":true,"automatic_approval":false,"enabled":true,"fee_quota":30,"version":0}`
 	verify := func(credential, proofScope, action, password, body string) securityEnrollmentResponse {
 		t.Helper()
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
@@ -491,7 +491,7 @@ func TestSubsiteApplicationFeePasswordVerification(t *testing.T) {
 	var proof service.SecurityProof
 	require.NoError(t, common.Unmarshal(response.Data, &proof))
 	assert.Equal(t, "SECURITY_PROOF_SCOPE_MISMATCH", request(http.MethodPost, "/api/admin/subsites", credential, proof.ProofToken, feeBody).Code)
-	assert.Equal(t, "SECURITY_PROOF_CONTEXT_MISMATCH", request(http.MethodPut, feePath, credential, proof.ProofToken, strings.Replace(feeBody, "30", "31", 1)).Code)
+	assert.Equal(t, "SECURITY_PROOF_CONTEXT_MISMATCH", request(http.MethodPut, feePath, credential, proof.ProofToken, strings.Replace(feeBody, "false", "true", 1)).Code)
 	saved := request(http.MethodPut, feePath, credential, proof.ProofToken, feeBody)
 	require.True(t, saved.Success, saved.Message)
 	readback := request(http.MethodGet, feePath, credential, "", "")
@@ -502,6 +502,8 @@ func TestSubsiteApplicationFeePasswordVerification(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(readback.Data, &stored))
 	assert.True(t, stored.Enabled)
+	require.NotNil(t, stored.AutomaticApproval)
+	assert.False(t, *stored.AutomaticApproval)
 	assert.Equal(t, 30, stored.FeeQuota)
 	require.NotNil(t, stored.Version)
 	assert.EqualValues(t, 1, *stored.Version)
