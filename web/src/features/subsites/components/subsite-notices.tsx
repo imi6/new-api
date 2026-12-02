@@ -50,6 +50,8 @@ export function SubsiteNoticePanel({ userId }: { userId: number }) {
     domain_recheck_disabled: t('Domain disabled after recheck'),
     domain_primary: t('Primary domain updated'),
     site_closed: t('Subsite closed'),
+    site_delete: t('Subsite deleted'),
+    opening_revoke: t('Subsite opening revoked'),
     quote_disabled: t('Group pricing disabled'),
     owner_transferred_out: t('Subsite transferred to another owner'),
     owner_transferred_in: t('You are now the subsite owner'),

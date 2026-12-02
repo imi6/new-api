@@ -191,6 +191,51 @@ it('uses the main-site proof context for a personal takeover', async () => {
   })
 })
 
+it.each(['site_delete', 'opening_revoke'] as const)(
+  'submits %s with a proof for the selected subsite and exact request body',
+  async (action) => {
+    const response = {
+      data: { success: true, data: { refunded_quota: 12_500_000 } },
+    }
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Security-Proof': 'removal-proof',
+    }
+    const { result } = renderHook(useSubsiteVerification)
+    requestVerification.mockResolvedValue({ proof_token: 'removal-proof' })
+    const proof = await result.current.authorize(17, action, {})
+    expect(requestVerification).toHaveBeenCalledWith({
+      scope: 'subsite.action',
+      context: {
+        site_id: 17,
+        action,
+        digest: createHash('sha256').update('{}').digest('hex'),
+      },
+    })
+    if (!proof) throw new Error('Expected a proof')
+    if (action === 'site_delete') {
+      const send = vi.spyOn(api, 'delete').mockResolvedValue(response)
+      await expect(subsites.deleteSubsite(17, proof)).resolves.toEqual(
+        response.data.data
+      )
+      expect(send).toHaveBeenCalledWith('/api/admin/subsites/17', {
+        data: '{}',
+        headers,
+      })
+    } else {
+      const send = vi.spyOn(api, 'post').mockResolvedValue(response)
+      await expect(subsites.revokeOpening(17, proof)).resolves.toEqual(
+        response.data.data
+      )
+      expect(send).toHaveBeenCalledWith(
+        '/api/admin/subsites/17/revoke-opening',
+        '{}',
+        { headers }
+      )
+    }
+  }
+)
+
 it('binds a recovery email proof to the intended site and user', async () => {
   const body = '{"verification_reference":"ticket-42"}'
   const digest = createHash('sha256').update(body).digest('hex')
