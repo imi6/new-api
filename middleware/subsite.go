@@ -9,7 +9,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -140,12 +139,6 @@ func IsSubsiteMainHost(rawHost string) bool {
 	return false
 }
 
-func SubsiteRegistrationAvailable(c *gin.Context) bool {
-	site := CurrentSubsite(c)
-	return site != nil && site.Status == model.SubsiteActive && common.RegisterEnabled && common.PasswordRegisterEnabled &&
-		common.EmailVerificationEnabled && service.SubsiteAuthMailAvailable(site)
-}
-
 // SubsiteCommerceAvailable 主站兼容原入口，分站商业操作由平台部署启用且仅限运营中站点。
 func SubsiteCommerceAvailable(c *gin.Context) bool {
 	request, _ := model.GetSubsiteRequest(c.Request.Context())
@@ -256,7 +249,8 @@ func subsitePublicOrSecurityRoute(method, route, path, status string) bool {
 	}
 	if method == http.MethodGet {
 		switch route {
-		case "/api/status", "/api/user-agreement", "/api/privacy-policy", "/api/about", "/api/contact", "/api/user/login/encryption-key", "/api/reset_password", "/api/announcements":
+		case "/api/status", "/api/setup", "/api/notice", "/api/home_page_content", "/api/announcements",
+			"/api/user-agreement", "/api/privacy-policy", "/api/about", "/api/contact", "/api/user/login/encryption-key", "/api/reset_password":
 			return true
 		}
 	}

@@ -1,0 +1,46 @@
+# 宝塔与 Caddy 共用宿主机网络，NewAPI 的 HTTP 端口为 58081。
+{
+	http_port 10080
+	https_port 10443
+	auto_https disable_redirects
+
+	on_demand_tls {
+		ask http://127.0.0.1:8445/internal/subsites/tls-ask
+	}
+
+	servers 127.0.0.1:10443 {
+		protocols h1 h2
+		strict_sni_host on
+		listener_wrappers {
+			proxy_protocol {
+				allow 127.0.0.1/32
+				fallback_policy reject
+			}
+			tls
+		}
+	}
+}
+
+http://:10080 {
+	bind 127.0.0.1
+	respond 404
+}
+
+https://:10443 {
+	bind 127.0.0.1
+	tls {
+		on_demand
+		issuer acme {
+			# 证书机构通过公网 80 验证分站域名，宝塔将 HTTP-01 请求转发到本机 10080。
+			disable_tlsalpn_challenge
+		}
+	}
+
+	@internal path /internal /internal/*
+	respond @internal 404
+	reverse_proxy 127.0.0.1:58081 {
+		header_up -Forwarded
+		header_up -X-Forwarded-Host
+		header_up -X-Real-IP
+	}
+}

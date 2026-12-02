@@ -217,25 +217,47 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 	})
 }
 
-// Read the registration and email requirements together so a settings change
-// cannot make a single request skip verification and still bind an email.
-func passwordRegistrationPolicy(site *model.Subsite) (requireEmail bool, err error) {
+type passwordRegistrationSettings struct {
+	registerEnabled bool
+	passwordEnabled bool
+	requireEmail    bool
+}
+
+func getPasswordRegistrationSettings(site *model.Subsite) passwordRegistrationSettings {
 	common.OptionMapRWMutex.RLock()
-	registerEnabled, passwordEnabled, requireEmail := common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled
+	settings := passwordRegistrationSettings{
+		registerEnabled: common.RegisterEnabled,
+		passwordEnabled: common.PasswordRegisterEnabled,
+		requireEmail:    common.EmailVerificationEnabled,
+	}
 	common.OptionMapRWMutex.RUnlock()
-	if !registerEnabled || (site != nil && (site.Status != model.SubsiteActive || !requireEmail || !service.SubsiteAuthMailAvailable(site))) {
+	if site != nil {
+		settings.passwordEnabled = settings.registerEnabled && settings.passwordEnabled && site.Status == model.SubsiteActive &&
+			(!settings.requireEmail || service.SubsiteAuthMailAvailable(site))
+	}
+	return settings
+}
+
+func passwordRegistrationPolicy(site *model.Subsite) (bool, error) {
+	settings := getPasswordRegistrationSettings(site)
+	if !settings.registerEnabled || (site != nil && !settings.passwordEnabled) {
 		return false, common.NewMessage("New user registration has been disabled by administrator")
 	}
-	if !passwordEnabled {
+	if !settings.passwordEnabled {
 		return false, common.NewMessage("Password registration has been disabled by administrator, please use third-party account verification")
 	}
-	return requireEmail, nil
+	return settings.requireEmail, nil
 }
 
 func Register(c *gin.Context) {
-	requireEmail, err := passwordRegistrationPolicy(middleware.CurrentSubsite(c))
+	site := middleware.CurrentSubsite(c)
+	requireEmail, err := passwordRegistrationPolicy(site)
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	// 分站要求邮箱验证码时，人机验证在发码环节完成；其他密码注册在提交时校验。
+	if (site == nil || !requireEmail) && !middleware.VerifyTurnstileRequest(c, c.Query("turnstile")) {
 		return
 	}
 	var user model.User
