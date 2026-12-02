@@ -53,7 +53,8 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			common.QuotaPerUnit, common.RedisEnabled, common.BatchUpdateEnabled = 1, false, false
 			initCol()
 			models := []any{&User{}, &Option{}, &TopUp{}, &Log{}, &Subsite{}, &SubsiteApplication{}, &SubsiteOpeningFee{}, &SubsiteAudit{}, &SubsiteNotice{}, &SubsiteDomain{}, &SubsiteDomainCooldown{}, &GroupCacheStat{}, &PerfMetric{},
-				&SubsiteOwnerTransfer{}, &SubsiteGroup{}, &SubsiteUserGroup{}, &GroupWatch{}, &GroupWatchEvent{}, &SupportTicket{}, &Task{}, &QuotaData{},
+				&SubsiteOwnerTransfer{}, &SubsiteGroup{}, &SubsiteUserGroup{}, &SubsiteOAuthIdentity{}, &Announcement{}, &AnnouncementRead{},
+				&GroupWatch{}, &GroupWatchEvent{}, &SupportTicket{}, &Task{}, &QuotaData{},
 				&SubsiteSupplyGroup{}, &SubsiteSupplyAccount{}, &SubsiteSupplyMembership{},
 				&SubsiteWallet{}, &SubsiteRechargeBatch{}, &SubsiteWalletHold{}, &SubsiteWalletAllocation{},
 				&SubsiteTeam{}, &SubsiteTeamMember{}, &SubsiteTeamFunding{}, &Token{},
@@ -842,8 +843,117 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			var lateTakeoverRefund SubsiteRefund
 			require.NoError(t, db.First(&lateTakeoverRefund, "site_id = ? AND status = ?", takeoverSite.ID, "queued").Error)
 			assert.EqualValues(t, 600, lateTakeoverRefund.PaidMinor)
+			verifySubsiteOpeningRemoval(t, db, owner.Id)
 		})
 	}
+}
+
+func verifySubsiteOpeningRemoval(t *testing.T, db *gorm.DB, adminID int) {
+	t.Helper()
+	ctx := t.Context()
+	require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, adminID, SubsiteApplicationFeeSettings{
+		Enabled: true, FeeQuota: 6, MinimumPaidQuota: 20, AutomaticApproval: new(true),
+	}))
+	payer := createRebateTestUser(t, "removal-payer", User{Quota: 20, UnpaidQuotaBalance: 2})
+	newOwner := createRebateTestUser(t, "removal-owner", User{Quota: 8})
+	input := SubsiteApplication{UserID: payer.Id, Name: "Removal", Slug: "removal", RequestID: new("ff6ddbf9-d62c-4def-80bb-64498c8cd686")}
+	const platformHost = "sites.example"
+	application := input
+	require.NoError(t, SubmitSubsiteApplication(ctx, &application, true, 6, platformHost))
+	require.Equal(t, "approved", application.Status)
+	var site Subsite
+	require.NoError(t, db.Where("owner_id = ?", payer.Id).Take(&site).Error)
+	require.NoError(t, db.Model(&SubsiteDomain{}).Where("site_id = ? AND platform = ?", site.ID, true).Update("status", SubsiteActive).Error)
+	require.NoError(t, TransferSubsiteOwnership(ctx, site.ID, adminID, payer.Id, newOwner.Id, "transfer before revocation"))
+	// 仅保留审批审计的历史分站也应按原申请退款。
+	require.NoError(t, db.Where("site_id = ? AND action = ?", site.ID, "application_approved").Delete(&SubsiteNotice{}).Error)
+	require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, adminID, SubsiteApplicationFeeSettings{
+		Enabled: true, FeeQuota: 9, MinimumPaidQuota: 20, AutomaticApproval: new(true),
+	}))
+
+	// 原付款账号暂时无法入账时，站点、原申请和收款记录须一起回滚。
+	require.NoError(t, db.Delete(&User{}, payer.Id).Error)
+	refund, err := RemoveSubsite(ctx, site.ID, adminID, true)
+	require.Error(t, err)
+	assert.Zero(t, refund)
+	require.NoError(t, db.First(&site, site.ID).Error)
+	stored, err := FindSubsiteApplication(ctx, payer.Id)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.NotNil(t, stored.Fee)
+	assert.Equal(t, "approved", stored.Status)
+	assert.Equal(t, "paid", stored.Fee.Status)
+	assert.Zero(t, stored.Fee.RefundedAt)
+	require.NoError(t, db.Unscoped().Model(&User{}).Where("id = ?", payer.Id).Update("deleted_at", nil).Error)
+
+	minimumReuseAfter := time.Now().Add(subsiteDomainReuseDelay).Unix()
+	refund, err = RemoveSubsite(ctx, site.ID, adminID, true)
+	require.NoError(t, err)
+	assert.Equal(t, 6, refund)
+	refund, err = RemoveSubsite(ctx, site.ID, adminID, false)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	assert.Zero(t, refund)
+	replay := input
+	require.NoError(t, SubmitSubsiteApplication(ctx, &replay, true, 6, platformHost))
+	assert.Equal(t, application.ID, replay.ID)
+	assert.Equal(t, "revoked", replay.Status)
+	require.NotNil(t, replay.Fee)
+	assert.Equal(t, "refunded", replay.Fee.Status)
+	assert.Positive(t, replay.Fee.RefundedAt)
+	require.NoError(t, db.First(&payer, payer.Id).Error)
+	assert.Equal(t, 20, payer.Quota)
+	assert.Equal(t, 2, payer.UnpaidQuotaBalance)
+	require.NoError(t, db.First(&newOwner, newOwner.Id).Error)
+	assert.Equal(t, 8, newOwner.Quota)
+
+	next := input
+	next.RequestID = new("799878f6-996d-4da9-a58d-75dab4344be2")
+	// 原平台域名在冷却期内，拒绝同名新申请，避免再次扣费或遗留待审核申请。
+	require.ErrorIs(t, SubmitSubsiteApplication(ctx, &next, true, 9, platformHost), ErrSubsiteAddressReserved)
+	var attempts int64
+	require.NoError(t, db.Model(&SubsiteApplication{}).Where("user_id = ?", payer.Id).Count(&attempts).Error)
+	assert.EqualValues(t, 1, attempts)
+	require.NoError(t, db.First(&payer, payer.Id).Error)
+	assert.Equal(t, 20, payer.Quota)
+	assert.Equal(t, 2, payer.UnpaidQuotaBalance)
+
+	// 冷却结束后，同一账号用相同标识重申，按新申请独立核算资格和费用。
+	hostHash := subsiteDomainHostHash(input.Slug + "." + platformHost)
+	var cooldown SubsiteDomainCooldown
+	require.NoError(t, db.Take(&cooldown, "host_hash = ?", hostHash).Error)
+	assert.GreaterOrEqual(t, cooldown.ReuseAfter, minimumReuseAfter)
+	require.NoError(t, db.Model(&cooldown).Update("reuse_after", time.Now().Unix()-1).Error)
+	require.NoError(t, db.Create(&TopUp{UserId: payer.Id, TradeNo: "removal-exempt-payment", Status: common.TopUpStatusSuccess, VerifiedPaidQuota: 20}).Error)
+	require.NoError(t, SubmitSubsiteApplication(ctx, &next, false, 0, platformHost))
+	require.Equal(t, "approved", next.Status)
+	assert.NotEqual(t, application.ID, next.ID)
+	require.NotNil(t, next.Fee)
+	assert.Equal(t, "waived", next.Fee.Status)
+	var nextSite Subsite
+	require.NoError(t, db.Where("owner_id = ?", payer.Id).Take(&nextSite).Error)
+	assert.NotEqual(t, site.ID, nextSite.ID)
+	refund, err = RemoveSubsite(ctx, nextSite.ID, adminID, false)
+	require.NoError(t, err)
+	assert.Zero(t, refund)
+	require.NoError(t, db.First(&payer, payer.Id).Error)
+	assert.Equal(t, 20, payer.Quota)
+
+	direct := Subsite{OwnerID: newOwner.Id, Name: "Direct removal", Slug: "direct-removal"}
+	require.NoError(t, CreateSubsite(ctx, &direct, adminID, ""))
+	_, err = RemoveSubsite(ctx, direct.ID, adminID, true)
+	require.ErrorIs(t, err, ErrSubsiteOpeningNotFound)
+	member := createRebateTestUser(t, "removal-member", User{HomeSiteID: direct.ID})
+	_, err = RemoveSubsite(ctx, direct.ID, adminID, false)
+	require.ErrorIs(t, err, ErrSubsiteRemovalMembers)
+	require.NoError(t, db.Model(&member).Update("home_site_id", 0).Error)
+	wallet := SubsiteWallet{SiteID: direct.ID, UserID: member.Id, Available: 1}
+	require.NoError(t, db.Create(&wallet).Error)
+	_, err = RemoveSubsite(ctx, direct.ID, adminID, false)
+	require.ErrorIs(t, err, ErrSubsiteRemovalObligations)
+	require.NoError(t, db.Model(&wallet).Update("available", 0).Error)
+	refund, err = RemoveSubsite(ctx, direct.ID, adminID, false)
+	require.NoError(t, err)
+	assert.Zero(t, refund)
 }
 
 func verifyAutomaticSubsiteApproval(t *testing.T, db *gorm.DB, adminID int, previous SubsiteApplication) {

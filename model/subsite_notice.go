@@ -17,9 +17,9 @@ const (
 // SubsiteNotice 由产生业务变更的事务写入，站长可以在自己的分站入口查看。
 type SubsiteNotice struct {
 	ID           int64  `json:"id" gorm:"primaryKey"`
-	SiteID       int    `json:"site_id" gorm:"not null"`
+	SiteID       int    `json:"site_id" gorm:"not null;index:idx_subsite_notice_site_action,priority:1"`
 	RecipientID  int    `json:"-" gorm:"not null;index:idx_subsite_notice_recipient,priority:1"`
-	Action       string `json:"action" gorm:"size:48;not null"`
+	Action       string `json:"action" gorm:"size:48;not null;index:idx_subsite_notice_site_action,priority:2"`
 	SubjectID    int    `json:"subject_id" gorm:"not null"`
 	EventKey     string `json:"-" gorm:"size:96;not null;uniqueIndex"`
 	CreatedAt    int64  `json:"created_at" gorm:"index:idx_subsite_notice_recipient,priority:2"`
