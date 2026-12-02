@@ -56,6 +56,8 @@ func registerSubsiteRoutes(api *gin.RouterGroup) {
 	admin.POST("/applications/:id", controller.SubsiteProof("application_review", false), controller.AdminReviewSubsiteApplication)
 	admin.PUT("/application-fee", controller.SubsiteProof("application_fee", false), controller.AdminUpdateSubsiteApplicationFee)
 	admin.PATCH("/:id", controller.SubsiteProof("policy_update", true), controller.AdminUpdateSubsite)
+	admin.DELETE("/:id", controller.SubsiteProof("site_delete", true), controller.AdminRemoveSubsite(false))
+	admin.POST("/:id/revoke-opening", controller.SubsiteProof("opening_revoke", true), controller.AdminRemoveSubsite(true))
 	admin.PUT("/:id/groups", controller.SubsiteProof("groups_update", true), controller.AdminUpdateSubsiteGroups)
 	admin.PUT("/:id/supply/groups/:resourceId/status", controller.SubsiteProof("supply_group_status", true), controller.AdminSetSubsiteSupplyGroupStatus)
 	admin.PUT("/:id/supply/accounts/:resourceId/status", controller.SubsiteProof("supply_account_status", true), controller.AdminSetSubsiteSupplyAccountStatus)
