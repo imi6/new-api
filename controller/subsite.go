@@ -39,6 +39,16 @@ func subsiteError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrSubsiteApplicationsClosed):
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Subsite applications are closed"))
+	case errors.Is(err, model.ErrSubsiteRemovalMembers):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This subsite still has registered users."))
+	case errors.Is(err, model.ErrSubsiteRemovalObligations):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Settle outstanding balances and pending business before removing this subsite."))
+	case errors.Is(err, model.ErrSubsiteOpeningNotFound):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This subsite has no approved opening application."))
+	case errors.Is(err, model.ErrSubsiteAddressReserved):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This subsite address is temporarily reserved. Choose a different site identifier or try again later."))
+	case errors.Is(err, model.ErrTopUpQuotaLimitExceeded):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Wallet quota limit exceeded"))
 	case errors.Is(err, model.ErrSubsiteInvalid), errors.Is(err, model.ErrSubsiteInvalidFinance), errors.Is(err, model.ErrSubsiteInsufficientQuota):
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid request"))
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -253,6 +263,21 @@ func AdminGetSubsite(c *gin.Context) {
 	}
 }
 
+func AdminRemoveSubsite(revokeOpening bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := subsiteParam(c, "id")
+		if id == 0 {
+			return
+		}
+		refunded, err := model.RemoveSubsite(c.Request.Context(), id, c.GetInt("id"), revokeOpening)
+		if err != nil {
+			subsiteError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"refunded_quota": refunded})
+	}
+}
+
 func GetOwnedSubsiteOverview(c *gin.Context) {
 	id := subsiteParam(c, "id")
 	if id == 0 {
@@ -348,6 +373,16 @@ func subsiteDetail(c *gin.Context, siteID, ownerID int) {
 		}
 	}
 	target := service.SubsiteCNAMETarget()
+	var openingApplicationID *int
+	if ownerID == 0 {
+		id, _, err := model.FindSubsiteOpeningApproval(model.DB.WithContext(c.Request.Context()), siteID)
+		if err == nil {
+			openingApplicationID = &id
+		} else if !errors.Is(err, model.ErrSubsiteConflict) {
+			subsiteError(c, err)
+			return
+		}
+	}
 	var addresses *[]string
 	if ownerID > 0 && detail.Site != nil && c.Query("dns_entry") == "1" {
 		// 站长选择 A/AAAA 方式才查平台入口，普通详情刷新直接读取已有状态。
@@ -356,10 +391,11 @@ func subsiteDetail(c *gin.Context, siteID, ownerID int) {
 	}
 	common.ApiSuccess(c, struct {
 		*model.SubsiteDetail
-		CNAMETarget       string    `json:"cname_target"`
-		CNAMEClaimEnabled bool      `json:"cname_claim_enabled"`
-		EntryAddresses    *[]string `json:"entry_addresses,omitempty"`
-	}{detail, target, service.SubsiteCNAMEClaimEnabled(), addresses})
+		CNAMETarget          string    `json:"cname_target"`
+		CNAMEClaimEnabled    bool      `json:"cname_claim_enabled"`
+		EntryAddresses       *[]string `json:"entry_addresses,omitempty"`
+		OpeningApplicationID *int      `json:"opening_application_id,omitempty"`
+	}{detail, target, service.SubsiteCNAMEClaimEnabled(), addresses, openingApplicationID})
 }
 
 type subsiteBrandRequest struct {
