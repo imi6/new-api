@@ -35,7 +35,13 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
 import {
   Form,
   FormControl,
@@ -63,6 +69,7 @@ import {
   subsites,
   subsiteKeys,
   type Subsite,
+  type SubsiteCodeKind,
   type SubsiteRedeemCode,
 } from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
@@ -80,17 +87,23 @@ const creditSchema = z.object({
 
 export function SubsiteOperatingCredit({
   site,
-  platformFundingEnabled,
+  kind = 'standard',
+  platformFundingEnabled = false,
 }: {
   site: Subsite
-  platformFundingEnabled: boolean
+  kind?: SubsiteCodeKind
+  platformFundingEnabled?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const verification = useSubsiteVerification()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
   const [revoking, setRevoking] = useState<SubsiteRedeemCode | null>(null)
-  const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
+  const params = {
+    p: pagination.pageIndex + 1,
+    page_size: pagination.pageSize,
+    kind,
+  }
   const list = useQuery({
     queryKey: subsiteKeys.redeemCodes(site.id, params),
     queryFn: ({ signal }) => subsites.redeemCodes(site.id, params, signal),
@@ -123,7 +136,7 @@ export function SubsiteOperatingCredit({
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <div className='grid gap-4'>
-      {site.status === 'active' && (
+      {site.status === 'active' && kind === 'standard' && (
         <div className='grid gap-4 lg:grid-cols-2'>
           <CreditForm
             siteId={site.id}
@@ -137,9 +150,14 @@ export function SubsiteOperatingCredit({
           />
         </div>
       )}
+      {site.status === 'active' && kind === 'bonus' && (
+        <CreditForm siteId={site.id} mode='bonus' />
+      )}
       <Card>
         <CardHeader>
-          <CardTitle>{t('Redemption Codes')}</CardTitle>
+          <CardTitle>
+            {kind === 'bonus' ? t('Bonus codes') : t('Redemption Codes')}
+          </CardTitle>
         </CardHeader>
         <CardContent>
           {list.isPending && <LoadingState />}
@@ -177,6 +195,16 @@ export function SubsiteOperatingCredit({
                   header: t('User ID'),
                   cell: (row) => row.used_by || '—',
                 },
+                ...(kind === 'bonus'
+                  ? [
+                      {
+                        id: 'used_at',
+                        header: t('Redeemed at'),
+                        cell: (row: SubsiteRedeemCode) =>
+                          row.used_at ? formatTimestamp(row.used_at) : '—',
+                      },
+                    ]
+                  : []),
                 {
                   id: 'remark',
                   header: t('Remark'),
@@ -207,8 +235,16 @@ export function SubsiteOperatingCredit({
         onOpenChange={(open) => {
           if (!open && !revoke.isPending) setRevoking(null)
         }}
-        title={t('Revoke redemption code')}
-        desc={t('Unused credit will be returned to its original source.')}
+        title={
+          kind === 'bonus'
+            ? t('Revoke bonus code')
+            : t('Revoke redemption code')
+        }
+        desc={
+          kind === 'bonus'
+            ? t('This unused bonus code will no longer be redeemable.')
+            : t('Unused credit will be returned to its original source.')
+        }
         confirmText={t('Revoke')}
         destructive
         isLoading={revoke.isPending}
@@ -224,16 +260,21 @@ export function SubsiteOperatingCredit({
 function CreditForm({
   siteId,
   mode,
-  platformFundingEnabled,
+  platformFundingEnabled = false,
 }: {
   siteId: number
-  mode: 'transfer' | 'redeem'
-  platformFundingEnabled: boolean
+  mode: 'transfer' | 'redeem' | 'bonus'
+  platformFundingEnabled?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
   const verification = useSubsiteVerification()
+  const isTransfer = mode === 'transfer'
+  const isBonus = mode === 'bonus'
+  const createTitle = isBonus
+    ? t('Create bonus codes')
+    : t('Create redemption codes')
   const [generated, setGenerated] = useState<string[] | null>(null)
   const retry = useRef<{ payload: string; reference: string } | null>(null)
   const form = useForm({
@@ -242,12 +283,13 @@ function CreditForm({
   })
   const submit = useMutation({
     mutationFn: async (values: z.infer<typeof creditSchema>) => {
-      if (mode === 'transfer' && !values.target_user_id) {
+      if (isTransfer && !values.target_user_id) {
         form.setError('target_user_id', { message: 'Required' })
         return null
       }
       const quota = parseQuotaFromDollars(values.amount)
-      if (!Number.isSafeInteger(quota) || quota <= 0) {
+      const total = quota * values.count
+      if (!Number.isSafeInteger(total) || quota <= 0) {
         form.setError('amount', { message: 'Invalid amount' })
         return null
       }
@@ -255,7 +297,7 @@ function CreditForm({
         ? Math.floor(new Date(values.expires).getTime() / 1000)
         : 0
       if (
-        mode === 'redeem' &&
+        !isTransfer &&
         values.expires &&
         (!Number.isFinite(expiresAt) || expiresAt <= Date.now() / 1000)
       ) {
@@ -265,55 +307,67 @@ function CreditForm({
         return null
       }
       const source = platformFundingEnabled ? values.source : 'commission'
-      const payload =
-        mode === 'transfer'
-          ? {
-              target_user_id: values.target_user_id,
-              quota,
-              source,
-            }
-          : {
-              quota,
-              count: values.count,
-              expires_at: expiresAt,
-              source,
-              remark: values.remark,
-            }
+      const payload = isTransfer
+        ? {
+            target_user_id: values.target_user_id,
+            quota,
+            source,
+          }
+        : {
+            quota,
+            count: values.count,
+            expires_at: expiresAt,
+            remark: values.remark,
+            ...(isBonus ? { kind: 'bonus' } : { source }),
+          }
       const key = JSON.stringify(payload)
       if (retry.current?.payload !== key) {
         retry.current = { payload: key, reference: crypto.randomUUID() }
       }
-      const action =
-        mode === 'transfer' ? 'operating_transfer' : 'redeem_create'
-      const amount = formatQuotaWithCurrency(quota, { locale })
+      const action = isTransfer ? 'operating_transfer' : 'redeem_create'
+      const amount = formatQuotaWithCurrency(quota, {
+        locale,
+        abbreviate: false,
+      })
       const sourceName =
         source === 'platform'
           ? t('Platform balance')
           : t('Available commission')
-      const prompt =
-        mode === 'transfer'
-          ? {
-              title: t('Confirm transfer'),
-              description: t(
-                'Transfer {{amount}} from {{source}} to user #{{userId}}.',
-                {
-                  amount,
-                  source: sourceName,
-                  userId: values.target_user_id,
-                }
-              ),
-            }
-          : {
-              title: t('Create redemption codes'),
-              description: t(
-                'Create {{count}} codes of {{amount}} each using {{source}}.',
-                {
-                  count: values.count,
-                  amount,
-                  source: sourceName,
-                }
-              ),
-            }
+      const prompt = isTransfer
+        ? {
+            title: t('Confirm transfer'),
+            description: t(
+              'Transfer {{amount}} from {{source}} to user #{{userId}}.',
+              {
+                amount,
+                source: sourceName,
+                userId: values.target_user_id,
+              }
+            ),
+          }
+        : {
+            title: createTitle,
+            description: isBonus
+              ? t(
+                  'Issue {{count}} bonus codes worth {{amount}} each ({{total}} total).',
+                  {
+                    count: values.count,
+                    amount,
+                    total: formatQuotaWithCurrency(total, {
+                      locale,
+                      abbreviate: false,
+                    }),
+                  }
+                )
+              : t(
+                  'Create {{count}} codes of {{amount}} each using {{source}}.',
+                  {
+                    count: values.count,
+                    amount,
+                    source: sourceName,
+                  }
+                ),
+          }
       const proof = await verification.authorize(
         siteId,
         action,
@@ -321,7 +375,7 @@ function CreditForm({
         prompt
       )
       if (!proof) return null
-      if (mode === 'redeem') {
+      if (!isTransfer) {
         return await subsites.createRedeemCodes(siteId, proof)
       }
       await subsites.operatingTransfer(siteId, proof)
@@ -330,7 +384,7 @@ function CreditForm({
     onSuccess: async (result) => {
       if (!result) return
       retry.current = null
-      if (mode === 'redeem') {
+      if (!isTransfer) {
         setGenerated(result.flatMap((row) => (row.code ? [row.code] : [])))
       }
       form.reset()
@@ -342,16 +396,21 @@ function CreditForm({
     <Card>
       <CardHeader>
         <CardTitle>
-          {mode === 'transfer'
-            ? t('Transfer to subsite user')
-            : t('Create redemption codes')}
+          {isTransfer ? t('Transfer to subsite user') : createTitle}
         </CardTitle>
+        {isBonus && (
+          <CardDescription>
+            {t(
+              'Subsite members can redeem these codes for bonus balance. Spending it on self-operated channels is currently unavailable.'
+            )}
+          </CardDescription>
+        )}
       </CardHeader>
       <CardContent className='grid gap-4'>
         <Form {...form}>
           <form onSubmit={form.handleSubmit((values) => submit.mutate(values))}>
             <fieldset className='grid gap-3' disabled={submit.isPending}>
-              {platformFundingEnabled ? (
+              {platformFundingEnabled && !isBonus && (
                 <FormField
                   control={form.control}
                   name='source'
@@ -388,12 +447,13 @@ function CreditForm({
                     </FormItem>
                   )}
                 />
-              ) : (
+              )}
+              {!isBonus && !platformFundingEnabled && (
                 <p className='text-muted-foreground text-sm'>
                   {t('Funds come from available commission.')}
                 </p>
               )}
-              {mode === 'transfer' && (
+              {isTransfer && (
                 <TextField
                   control={form.control}
                   name='target_user_id'
@@ -410,7 +470,7 @@ function CreditForm({
                 label={`${t('Amount')} (${getCurrencyLabel()})`}
                 required
               />
-              {mode === 'redeem' && (
+              {!isTransfer && (
                 <>
                   <TextField
                     control={form.control}
@@ -434,7 +494,7 @@ function CreditForm({
               )}
               <div>
                 <Button type='submit'>
-                  {mode === 'transfer' ? t('Transfer') : t('Generate')}
+                  {isTransfer ? t('Transfer') : t('Generate')}
                 </Button>
               </div>
             </fieldset>

@@ -26,8 +26,10 @@ type SubsiteWallet struct {
 	SiteID    int `json:"site_id" gorm:"primaryKey;autoIncrement:false"`
 	UserID    int `json:"user_id" gorm:"primaryKey;autoIncrement:false"`
 	Available int `json:"available" gorm:"type:bigint;not null"`
-	Held      int `json:"held" gorm:"type:bigint;not null"`
-	Disputed  int `json:"disputed" gorm:"-"`
+	// 赠金独立于普通钱包，分销消费、团队转账和退款只能使用普通余额。
+	BonusAvailable int `json:"bonus_available" gorm:"type:bigint;not null;default:0"`
+	Held           int `json:"held" gorm:"type:bigint;not null"`
+	Disputed       int `json:"disputed" gorm:"-"`
 }
 
 func (wallet SubsiteWallet) Spendable() int {
