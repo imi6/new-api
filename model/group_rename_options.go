@@ -35,17 +35,20 @@ var groupRatioOptionAliases = [][2]string{
 
 // loadGroupRenameOptionValues 返回分组配置的当前值：以数据库为准，没保存过的用内存默认值。
 // 两个别名键在历史数据里不一致时以旧键为准，迁移会把两者写成一致。
-func loadGroupRenameOptionValues(tx *gorm.DB) (map[string]string, error) {
-	values := make(map[string]string, len(GroupRenameOptionKeys))
+func loadGroupRenameOptionValues(tx *gorm.DB, keys ...string) (map[string]string, error) {
+	if len(keys) == 0 {
+		keys = GroupRenameOptionKeys
+	}
+	values := make(map[string]string, len(keys))
 	common.OptionMapRWMutex.RLock()
-	for _, key := range GroupRenameOptionKeys {
+	for _, key := range keys {
 		if value, ok := common.OptionMap[key]; ok {
 			values[key] = value
 		}
 	}
 	common.OptionMapRWMutex.RUnlock()
 	var stored []Option
-	if err := tx.Where(map[string]any{"key": GroupRenameOptionKeys}).Find(&stored).Error; err != nil {
+	if err := tx.Where(map[string]any{"key": keys}).Find(&stored).Error; err != nil {
 		return nil, err
 	}
 	persisted := make(map[string]bool, len(stored))
@@ -54,6 +57,9 @@ func loadGroupRenameOptionValues(tx *gorm.DB) (map[string]string, error) {
 		persisted[option.Key] = true
 	}
 	for _, pair := range groupRatioOptionAliases {
+		if !slices.Contains(keys, pair[0]) {
+			continue
+		}
 		if persisted[pair[0]] || !persisted[pair[1]] {
 			values[pair[1]] = values[pair[0]]
 		} else {

@@ -47,7 +47,7 @@ func GetStatus(c *gin.Context) {
 	cs := console_setting.GetConsoleSetting()
 	passkeySetting := system_setting.PasskeySettingsSnapshot()
 	site := middleware.CurrentSubsite(c)
-	canRegister := site != nil && middleware.SubsiteRegistrationAvailable(c)
+	registration := getPasswordRegistrationSettings(site)
 	var subsiteRewards *model.SubsiteRewardPolicy
 	subsiteBotAvailable := false
 	if site != nil && middleware.SubsiteCommerceAvailable(c) {
@@ -67,7 +67,7 @@ func GetStatus(c *gin.Context) {
 	data := gin.H{
 		"version":                     common.Version,
 		"start_time":                  common.StartTime,
-		"email_verification":          common.EmailVerificationEnabled,
+		"email_verification":          registration.requireEmail,
 		"github_oauth":                common.GitHubOAuthEnabled,
 		"github_client_id":            common.GitHubClientId,
 		"discord_oauth":               system_setting.GetDiscordSettings().Enabled,
@@ -104,9 +104,9 @@ func GetStatus(c *gin.Context) {
 		"chats":                         setting.Chats,
 		"demo_site_enabled":             operation_setting.DemoSiteEnabled,
 		"self_use_mode_enabled":         operation_setting.SelfUseModeEnabled,
-		"register_enabled":              common.RegisterEnabled,
+		"register_enabled":              registration.registerEnabled,
 		"password_login_enabled":        common.PasswordLoginEnabled,
-		"password_register_enabled":     common.PasswordRegisterEnabled,
+		"password_register_enabled":     registration.passwordEnabled,
 		"default_use_auto_group":        setting.DefaultUseAutoGroup,
 
 		"password_login_encryption_enabled": common.PasswordLoginEncryptionEnabled,
@@ -136,7 +136,7 @@ func GetStatus(c *gin.Context) {
 		"passkey_allow_insecure":      passkeySetting.AllowInsecureOrigin,
 		"passkey_user_verification":   passkeySetting.UserVerification,
 		"passkey_attachment":          passkeySetting.AttachmentPreference,
-		"setup":                       constant.Setup,
+		"setup":                       site != nil || constant.Setup,
 		"user_agreement_enabled":      legalSetting.UserAgreement != "",
 		"privacy_policy_enabled":      legalSetting.PrivacyPolicy != "",
 		"checkin_enabled":             operation_setting.GetCheckinSetting().Enabled,
@@ -210,7 +210,7 @@ func GetStatus(c *gin.Context) {
 		data["turnstile_check"], data["turnstile_site_key"] = service.SubsiteTurnstileSettings(site)
 		data["captcha_provider"] = service.SubsiteCaptchaProvider(site)
 		data["captcha_prefix"] = site.CaptchaPrefix
-		for _, key := range []string{"github_oauth", "discord_oauth", "linuxdo_oauth", "telegram_oauth", "wechat_login", "oidc_enabled", "passkey_login", "register_enabled", "password_register_enabled", "checkin_enabled", "invoice_enabled"} {
+		for _, key := range []string{"github_oauth", "discord_oauth", "linuxdo_oauth", "telegram_oauth", "wechat_login", "oidc_enabled", "passkey_login", "checkin_enabled", "invoice_enabled"} {
 			data[key] = false
 		}
 		data["github_oauth"] = subsiteOAuthAvailable(site, "github")
@@ -219,7 +219,7 @@ func GetStatus(c *gin.Context) {
 		data["linuxdo_oauth"] = subsiteOAuthAvailable(site, "linuxdo")
 		data["wechat_oauth"] = subsiteOAuthAvailable(site, "wechat")
 		data["dingtalk_oauth"] = subsiteOAuthAvailable(site, "dingtalk")
-		data["oauth_register_enabled"] = common.RegisterEnabled && (data["github_oauth"] == true || data["google_oauth"] == true ||
+		data["oauth_register_enabled"] = registration.registerEnabled && (data["github_oauth"] == true || data["google_oauth"] == true ||
 			data["oidc_enabled"] == true || data["linuxdo_oauth"] == true || data["wechat_oauth"] == true || data["dingtalk_oauth"] == true)
 		if subsiteRewards != nil {
 			data["checkin_enabled"] = subsiteRewards.Checkin.Enabled
@@ -240,8 +240,7 @@ func GetStatus(c *gin.Context) {
 		delete(data, "custom_oauth_providers")
 		delete(data, "api_info")
 		delete(data, "announcements")
-		data["register_enabled"] = canRegister
-		data["password_register_enabled"] = data["register_enabled"]
+		data["register_enabled"] = registration.passwordEnabled
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -253,10 +252,20 @@ func GetStatus(c *gin.Context) {
 }
 
 func GetNotice(c *gin.Context) {
+	serveMainSiteContent(c, "Notice")
+}
+
+// 旧版通知和自定义首页都属于主站，分站公告由 /api/announcements 按站点分发。
+func serveMainSiteContent(c *gin.Context, option string) {
+	if middleware.CurrentSubsite(c) != nil {
+		c.Header("Cache-Control", "no-store")
+		common.ApiSuccess(c, "")
+		return
+	}
 	common.OptionMapRWMutex.RLock()
-	notice := common.OptionMap["Notice"]
+	content := common.OptionMap[option]
 	common.OptionMapRWMutex.RUnlock()
-	serveRevalidatedJSON(c, notice)
+	serveRevalidatedJSON(c, content)
 }
 
 func GetAbout(c *gin.Context) {
@@ -298,18 +307,22 @@ func GetMidjourney(c *gin.Context) {
 }
 
 func GetHomePageContent(c *gin.Context) {
-	common.OptionMapRWMutex.RLock()
-	homePageContent := common.OptionMap["HomePageContent"]
-	common.OptionMapRWMutex.RUnlock()
-	serveRevalidatedJSON(c, homePageContent)
+	serveMainSiteContent(c, "HomePageContent")
 }
 
 func SendEmailVerification(c *gin.Context) {
 	setAuthNoStore(c)
 	c.Header("Referrer-Policy", "no-referrer")
-	if middleware.CurrentSubsite(c) != nil && !middleware.SubsiteRegistrationAvailable(c) {
-		common.ApiErrorT(c, "New user registration has been disabled by administrator")
-		return
+	if site := middleware.CurrentSubsite(c); site != nil {
+		registration := getPasswordRegistrationSettings(site)
+		if !registration.passwordEnabled {
+			common.ApiErrorT(c, "New user registration has been disabled by administrator")
+			return
+		}
+		if !registration.requireEmail {
+			common.ApiSuccess(c, nil)
+			return
+		}
 	}
 	email, err := service.ValidateAccountEmail(c.Query("email"))
 	if err != nil {
