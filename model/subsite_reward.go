@@ -29,6 +29,8 @@ type SubsiteRewardPolicy struct {
 	ConsumeRebateBPS        int               `json:"consume_rebate_bps" gorm:"not null;default:0"`
 	ConsumeRebateDailyLimit int               `json:"consume_rebate_daily_limit" gorm:"type:bigint;not null;default:0"`
 	ConsumeRebateTotalLimit int               `json:"consume_rebate_total_limit" gorm:"type:bigint;not null;default:0"`
+	ReferralPaused          *bool             `json:"-"`
+	ReferralRateBPS         *int              `json:"-"`
 	Version                 int64             `json:"version" gorm:"type:bigint;not null"`
 }
 
@@ -122,6 +124,7 @@ func SaveSubsiteRewardPolicy(siteID, actor int, policy SubsiteRewardPolicy) erro
 			return ErrSubsiteConflict
 		}
 		policy.SiteID, policy.Version = siteID, current.Version+1
+		policy.ReferralPaused, policy.ReferralRateBPS = current.ReferralPaused, current.ReferralRateBPS
 		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&policy).Error; err != nil {
 			return err
 		}

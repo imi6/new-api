@@ -41,6 +41,7 @@ type OAuthProvidersProps = {
   redirectTo?: string
   turnstile?: string
   onTurnstileSubmitted?: () => void
+  affiliateCode?: string
 }
 
 type ProviderButton = {
@@ -60,6 +61,7 @@ export function OAuthProviders({
   redirectTo,
   turnstile,
   onTurnstileSubmitted,
+  affiliateCode,
 }: OAuthProvidersProps) {
   const { t } = useTranslation()
   const {
@@ -75,7 +77,13 @@ export function OAuthProviders({
     handleLinuxDOLogin,
     handleTelegramLogin,
     handleCustomOAuthLogin,
-  } = useOAuthLogin(status, redirectTo, turnstile, onTurnstileSubmitted)
+  } = useOAuthLogin(
+    status,
+    redirectTo,
+    turnstile,
+    onTurnstileSubmitted,
+    affiliateCode
+  )
 
   const providerButtons: ProviderButton[] = []
 

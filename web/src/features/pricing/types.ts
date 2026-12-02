@@ -146,6 +146,7 @@ export type PricingData = {
   supported_endpoint: Record<string, string>
   auto_groups: string[]
   model_order?: ModelOrder
+  model_plaza_description?: string
 }
 
 export type TokenUnit = 'M' | 'K'

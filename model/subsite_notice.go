@@ -32,7 +32,7 @@ func RecordSubsiteNoticeTx(tx *gorm.DB, siteID, recipientID, subjectID int, acti
 	notice := SubsiteNotice{SiteID: siteID, RecipientID: recipientID, SubjectID: subjectID, Action: action,
 		EventKey: fmt.Sprintf("%s:%d:%d", action, subjectID, revision)}
 	switch action {
-	case "domain_recheck_failed", "domain_recheck_disabled", "quote_disabled", "site_closed":
+	case "application_approved", "domain_recheck_failed", "domain_recheck_disabled", "quote_disabled", "site_closed":
 		notice.MailNextAt = time.Now().Unix()
 	}
 	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "event_key"}}, DoNothing: true}).Create(&notice).Error
