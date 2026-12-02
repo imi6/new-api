@@ -92,6 +92,7 @@ export function MySubsite() {
   } | null>(null)
   const attempt = useRef<{
     userId: number | undefined
+    previousApplicationId: number | undefined
     input: string
     id: string
   } | null>(null)
@@ -108,10 +109,10 @@ export function MySubsite() {
     enabled: site.isSuccess && !site.data.site,
   })
   const canRequest =
+    site.isSuccess &&
+    !site.data.site &&
     application.isSuccess &&
-    !site.data?.site &&
-    (!application.data ||
-      ['rejected', 'closed', 'withdrawn'].includes(application.data.status))
+    application.data?.status !== 'pending'
   const offer = useQuery({
     queryKey: subsiteKeys.applicationOffer(userId),
     queryFn: ({ signal }) => subsites.applicationOffer(signal),
@@ -254,10 +255,13 @@ export function MySubsite() {
                       const payload = JSON.stringify(input)
                       if (
                         attempt.current?.userId !== userId ||
+                        attempt.current?.previousApplicationId !==
+                          current?.id ||
                         attempt.current?.input !== payload
                       ) {
                         attempt.current = {
                           userId,
+                          previousApplicationId: current?.id,
                           input: payload,
                           id: crypto.randomUUID(),
                         }
@@ -303,14 +307,13 @@ export function MySubsite() {
                   }
                 )}
               </p>
+              {offer.data?.automatic_approval && (
+                <p>{t('Eligible applications can be approved immediately.')}</p>
+              )}
               <p>
-                {offer.data?.automatic_approval
-                  ? t(
-                      'Eligible applications can be approved immediately. The fee will not be returned after approval.'
-                    )
-                  : t(
-                      'The application fee will not be returned after approval.'
-                    )}
+                {t(
+                  'If an administrator deletes the subsite or revokes its opening, the application fee is refunded to your platform balance.'
+                )}
               </p>
             </div>
           }
