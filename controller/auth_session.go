@@ -38,10 +38,18 @@ func RefreshAuth(c *gin.Context) {
 			"access_token":      bundle.AccessToken,
 			"token_type":        bundle.TokenType,
 			"access_expires_at": bundle.AccessExpiresAt,
-			"user":              buildSelfUserData(user),
+			"user":              buildSessionUserData(c, user),
 			"session":           bundle.Session,
 		},
 	})
+}
+
+func buildSessionUserData(c *gin.Context, user *model.User) map[string]any {
+	if user.HomeSiteID == 0 || middleware.CurrentSubsiteID(c) != 0 {
+		return buildSelfUserData(user, false)
+	}
+	accepted, err := model.HasAcceptedSubsiteTakeover(c.Request.Context(), user.HomeSiteID, user.Id)
+	return buildSelfUserData(user, err != nil || !accepted)
 }
 
 func AuthLogout(c *gin.Context) {
