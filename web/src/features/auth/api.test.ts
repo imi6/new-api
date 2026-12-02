@@ -71,6 +71,51 @@ test('分站 GitHub 登录使用服务端签发的授权地址并传递人机验
   expect(consumeOAuthLoginRedirect('subsite-github-state')).toBe('/dashboard')
 })
 
+test.each([
+  ['github', 'handleGitHubLogin'],
+  ['google', 'handleGoogleLogin'],
+  ['linuxdo', 'handleLinuxDOLogin'],
+  ['oidc', 'handleOIDCLogin'],
+  ['wechat', 'handleWeChatLogin'],
+  ['dingtalk', 'handleDingTalkLogin'],
+] as const)(
+  '分站 %s 登录携带可编辑的邀请码并支持关闭归因',
+  async (provider, action) => {
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue(window.sessionStorage)
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/user/auth/logout') return { data: { success: true } }
+      return {
+        data: {
+          success: true,
+          data: {
+            flow_token: 'referral-state',
+            authorization_url: 'https://oauth.example.com/auth',
+          },
+        },
+      }
+    })
+    vi.spyOn(window, 'open').mockReturnValue(null)
+    for (const enabled of [true, false]) {
+      const { result, unmount } = renderHook(() =>
+        useOAuthLogin(
+          { subsite_id: 7, subsite_referrals_enabled: enabled },
+          undefined,
+          undefined,
+          undefined,
+          ' EDITED-CODE '
+        )
+      )
+      await act(() => result.current[action]())
+      expect(post).toHaveBeenLastCalledWith(
+        '/api/oauth/state',
+        expect.objectContaining({ provider, aff: enabled ? 'EDITED-CODE' : undefined }),
+        expect.anything()
+      )
+      unmount()
+    }
+  }
+)
+
 test.each(['github', 'google'] as const)(
   '分站 %s 授权请求失败后刷新已提交的人机验证',
   async (provider) => {

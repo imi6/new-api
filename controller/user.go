@@ -267,14 +267,12 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Username already exists or has been deleted")
 		return
 	}
-	affCode := user.AffCode // this code is the inviter's code, not the user's own code
-	inviterId, _ := model.GetUserIdByAffCodeForSite(affCode, siteID)
+	affCode := strings.TrimSpace(user.AffCode) // 此处接收的是邀请人的代码。
 	cleanUser := model.User{
 		Username:    user.Username,
 		HomeSiteID:  siteID,
 		Password:    user.Password,
 		DisplayName: user.Username,
-		InviterId:   inviterId,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
 	}
 	if common.EmailVerificationEnabled {
@@ -285,12 +283,20 @@ func Register(c *gin.Context) {
 			return
 		}
 	}
-	if err := cleanUser.Insert(inviterId); err != nil {
-		if errors.Is(err, model.ErrEmailAlreadyTaken) {
+	var insertErr error
+	if siteID > 0 {
+		insertErr = cleanUser.InsertSubsiteRegistrant(c.Request.Context(), affCode)
+	} else {
+		inviterID, _ := model.GetUserIdByAffCode(affCode)
+		cleanUser.InviterId = inviterID
+		insertErr = cleanUser.Insert(inviterID)
+	}
+	if insertErr != nil {
+		if errors.Is(insertErr, model.ErrEmailAlreadyTaken) {
 			common.ApiErrorT(c, "Email address is already in use")
 			return
 		}
-		common.ApiError(c, err)
+		common.ApiError(c, insertErr)
 		return
 	}
 

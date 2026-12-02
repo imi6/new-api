@@ -33,6 +33,7 @@ import {
   buildLinuxDOOAuthUrl,
 } from '../lib/oauth'
 import { rememberOAuthLoginRedirect } from '../lib/oauth-callback-mode'
+import { getAffiliateCode } from '../lib/storage'
 import type { SystemStatus, CustomOAuthProviderInfo } from '../types'
 
 /**
@@ -42,13 +43,23 @@ export function useOAuthLogin(
   status: SystemStatus | null,
   redirectTo?: string,
   turnstile?: string,
-  onTurnstileSubmitted?: () => void
+  onTurnstileSubmitted?: () => void,
+  affiliateCode?: string
 ) {
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
   const [githubButtonText, setGithubButtonText] = useState('')
   const [githubButtonDisabled, setGithubButtonDisabled] = useState(false)
   const githubTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+  const subsiteAffiliate = status?.subsite_referrals_enabled
+    ? (
+        affiliateCode ??
+        new URLSearchParams(window.location.search).get('aff') ??
+        getAffiliateCode()
+      )
+        .trim()
+        .slice(0, 32)
+    : ''
 
   useEffect(() => {
     setGithubButtonText(t('Continue with GitHub'))
@@ -98,7 +109,8 @@ export function useOAuthLogin(
         undefined,
         undefined,
         undefined,
-        turnstile
+        turnstile,
+        status.subsite_id ? subsiteAffiliate : undefined
       )
       if (status.subsite_id && !authorizationUrl) {
         throw new AuthOperationError('Failed to initialize OAuth')
@@ -156,7 +168,8 @@ export function useOAuthLogin(
         undefined,
         undefined,
         undefined,
-        turnstile
+        turnstile,
+        subsiteAffiliate
       )
       if (!authorizationUrl) {
         throw new AuthOperationError('Failed to initialize OAuth')

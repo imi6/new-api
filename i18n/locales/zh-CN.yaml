@@ -1,6 +1,9 @@
 # Chinese (Simplified) translations
 # 中文（简体）翻译文件
 
+subsite.mail.approved_subject: "分站申请已通过"
+subsite.mail.approved_body: "你为「{{.Site}}」提交的开站申请 #{{.Application}} 已通过。请在主站打开「我的分站」，继续配置域名和销售分组。"
+
 # Errors returned to AI clients
 common.database_error: "数据库出错，请联系管理员"
 auth.user_banned: "用户已被封禁"
