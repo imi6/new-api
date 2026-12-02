@@ -70,6 +70,55 @@ func TestSubsiteDetailsIncludeCNAMETarget(t *testing.T) {
 	}
 }
 
+func TestAdminSubsiteActivationRequirements(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteGroup{}, &model.SubsiteAudit{}))
+	for i, tc := range []struct {
+		domainActive, groupAuthorized bool
+		messageKey                    string
+	}{
+		{false, false, "Enable at least one domain and authorize and enable at least one group before activating this subsite."},
+		{true, false, "Authorize and enable at least one group before activating this subsite."},
+		{false, true, "Enable at least one domain before activating this subsite."},
+		{true, true, ""},
+	} {
+		slug := fmt.Sprintf("activate-%d", i)
+		site := model.Subsite{Slug: slug, OwnerID: i + 1, Status: model.SubsitePending}
+		require.NoError(t, db.Create(&site).Error)
+		domain := model.SubsiteDomain{Host: slug + ".example.org", SiteID: site.ID, Status: model.SubsitePending}
+		if tc.domainActive {
+			domain.Status = model.SubsiteActive
+		}
+		require.NoError(t, db.Create(&domain).Error)
+		require.NoError(t, db.Create(&model.SubsiteGroup{SiteID: site.ID, GroupName: "default", Authorized: tc.groupAuthorized, Enabled: true, BaseRatio: 1}).Error)
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Request = httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"status":"active"}`))
+		c.Set("id", 1)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}}
+		AdminUpdateSubsite(c)
+		var result struct {
+			Success    bool   `json:"success"`
+			MessageKey string `json:"message_key"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.NoError(t, db.First(&site, site.ID).Error)
+		if tc.messageKey == "" {
+			assert.Equal(t, http.StatusOK, response.Code)
+			assert.True(t, result.Success)
+			assert.Equal(t, model.SubsiteActive, site.Status)
+		} else {
+			assert.Equal(t, http.StatusConflict, response.Code)
+			assert.False(t, result.Success)
+			assert.Equal(t, tc.messageKey, result.MessageKey)
+			assert.Equal(t, model.SubsitePending, site.Status)
+		}
+	}
+}
+
 func TestOwnerCommissionEntriesKeepOriginalBeneficiaryAndSubsite(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	previousDB := model.DB
