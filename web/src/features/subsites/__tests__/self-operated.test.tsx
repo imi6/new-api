@@ -28,6 +28,12 @@ import { api } from '@/lib/api'
 import { SubsiteSelfOperated } from '../components/self-operated'
 import type { SupplyAccount, SupplyGroup } from '../supply-api'
 
+vi.mock('@/features/channels/components/channel-type-badge', () => ({
+  ChannelTypeLogo: ({ type }: { type: number }) => (
+    <span data-testid={`platform-logo-${type}`} />
+  ),
+}))
+
 const group: SupplyGroup = {
   id: 2,
   name: 'Restricted group',
@@ -81,6 +87,57 @@ function renderSupply(
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it('searches for a platform with its logo and saves the selected platform on a new group', async () => {
+  vi.stubGlobal('crypto', webcrypto)
+  const user = userEvent.setup()
+  renderSupply()
+  const post = vi.spyOn(api, 'post').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data:
+        path === '/api/verify'
+          ? {
+              proof_token: 'group-proof',
+              method: '2fa',
+              scope: 'subsite.action',
+              expires_at: Math.floor(Date.now() / 1000) + 60,
+            }
+          : {},
+    },
+  }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Create self-operated group' })
+  )
+  const editor = within(
+    await screen.findByRole('dialog', { name: 'Create self-operated group' })
+  )
+  await user.type(editor.getByLabelText('Group name'), 'DeepSeek group')
+  const platform = editor.getByRole('combobox', { name: 'Platform' })
+  await user.click(platform)
+  await user.type(platform, 'deep')
+  const option = await screen.findByRole('option', { name: 'DeepSeek' })
+  expect(within(option).getByTestId('platform-logo-43')).toBeInTheDocument()
+  expect(screen.queryByRole('option', { name: 'Gemini' })).toBeNull()
+  await user.click(option)
+  expect(platform).toHaveValue('DeepSeek')
+  expect(editor.getByTestId('platform-logo-43')).toBeInTheDocument()
+  await user.click(editor.getByRole('button', { name: 'Save changes' }))
+  await user.type(
+    await screen.findByLabelText(/Authenticator code/, { selector: 'input' }),
+    '123456'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/subsites/7/owner/supply/groups',
+      expect.stringContaining('"platform":"43"'),
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Security-Proof': 'group-proof' }),
+      })
+    )
+  )
 })
 
 it('finds groups by description and displays the saved description as plain text in the list and editor', async () => {
@@ -170,7 +227,9 @@ it('keeps moderated resources read-only for owners and requires a new key when e
   )
   const key = form.getByLabelText('API Key')
   expect(form.getByLabelText('Platform')).toBeDisabled()
-  expect(form.getByText('Restricted group · Disabled by platform')).toBeVisible()
+  expect(
+    form.getByText('Restricted group · Disabled by platform')
+  ).toBeVisible()
   expect(key).toHaveValue('')
   expect(key).not.toBeRequired()
   const url = form.getByLabelText('API Base URL')
@@ -229,7 +288,9 @@ it('preserves links to restricted accounts and reloads the selection after a con
     throw Object.assign(new Error('Conflict'), {
       response: {
         status: 409,
-        data: { message: 'The data has changed. Please refresh and try again.' },
+        data: {
+          message: 'The data has changed. Please refresh and try again.',
+        },
       },
     })
   })
