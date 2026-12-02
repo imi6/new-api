@@ -525,6 +525,7 @@
     "Affinity cache settings": "セッションキャッシュ設定",
     "After clicking the button, you'll be asked to authorize the bot": "ボタンをクリックすると、ボットの認証を求められます",
     "After confirming this step, verify the original payment order and send the refund through its payment provider.": "確認後、元の決済注文を照合し、同じ決済サービスで返金してください。",
+    "After confirming your password, verify with your authenticator or passkey.": "パスワードを確認した後、認証アプリまたはパスキーで本人確認を完了してください。",
     "After conversion": "変換後",
     "After conversion, expression reservation and rounding rules apply. Effective unit prices are preserved; individual rounded charges may differ.": "変換後は式の事前引き落としと丸め規則が適用されます。有効な単価は維持されますが、個々の丸め後の料金は異なる場合があります。",
     "After deleting it, the built-in plugin of the same name takes over.": "削除すると、同じ名前の組み込みプラグインが引き継ぎます。",
