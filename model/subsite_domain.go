@@ -63,11 +63,11 @@ func ListDueSubsiteDomains(ctx context.Context, now int64) ([]SubsiteDomain, err
 // NextSubsiteDomainActivationRetry 独立于在用域名的复查配额，每轮至多处理一个首次登记的域名。
 func NextSubsiteDomainActivationRetry(ctx context.Context, now time.Time) (*SubsiteDomain, error) {
 	db := DB.WithContext(ctx)
-	sites := db.Model(&Subsite{}).Select("id").Where("status = ?", SubsiteActive)
+	eligibleSites := db.Model(&Subsite{}).Select("id").Where("status IN ?", []string{SubsitePending, SubsiteActive})
 	var domain SubsiteDomain
-	result := db.Where("status = ? AND platform = ? AND recheck_at > 0 AND recheck_at <= ?", SubsitePending, false, now.Unix()).
-		Where("auth_revision = ? AND verified_at > ? AND cname_ready_at > 0 AND site_id IN (?)",
-			SubsiteDomainInitialAuthRevision, now.Add(-SubsiteDomainActivationWindow).Unix(), sites).
+	// 首次绑定从登记即开始复查，沿用旧记录的到期时间，也能接手从未排期的域名。
+	result := db.Where("status = ? AND platform = ? AND auth_revision = ? AND recheck_at <= ?", SubsitePending, false, SubsiteDomainInitialAuthRevision, now.Unix()).
+		Where("txt_name <> '' AND txt_value <> '' AND site_id IN (?)", eligibleSites).
 		Order("recheck_at, id").Limit(1).Find(&domain)
 	if result.Error != nil || result.RowsAffected == 0 {
 		return nil, result.Error
@@ -79,6 +79,24 @@ func LockSubsiteDomain(tx *gorm.DB, siteID, domainID int) (*SubsiteDomain, error
 	var domain SubsiteDomain
 	err := lockForUpdate(tx).Where("id = ? AND site_id = ?", domainID, siteID).Take(&domain).Error
 	return &domain, err
+}
+
+// ActivateSubsiteForVerifiedDomainTx 仅用于已完整验证自定义域名的事务，调用方持有分站锁。
+func ActivateSubsiteForVerifiedDomainTx(tx *gorm.DB, site *Subsite, domainID, actor int) error {
+	if site.Status == SubsiteActive {
+		return EnsureSubsitePlatformGroupsTx(tx, site)
+	}
+	if site.Status != SubsitePending {
+		return nil
+	}
+	if err := EnsureSubsitePlatformGroupsTx(tx, site); err != nil {
+		return err
+	}
+	result := tx.Model(site).Where("status = ?", SubsitePending).Update("status", SubsiteActive)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return result.Error
+	}
+	return tx.Create(&SubsiteAudit{SiteID: site.ID, ActorID: actor, Action: "site_auto_active", SubjectID: domainID}).Error
 }
 
 // PreferredSubsiteDomain 返回已启用的主域，失效时优先回退到平台子域。
@@ -136,6 +154,9 @@ func AddSubsiteDomainTx(tx *gorm.DB, domain *SubsiteDomain, now time.Time) error
 	}
 	// 先取得 host 的唯一索引，再读取冷却记录。并发删除提交后才能插入同名绑定。
 	candidate := *domain
+	if !candidate.Platform && candidate.Status == SubsitePending {
+		candidate.RecheckAt = now.Unix()
+	}
 	if err := tx.Create(&candidate).Error; err != nil {
 		return err
 	}
@@ -253,16 +274,25 @@ func RecordSubsiteDomainRecheck(ctx context.Context, domain SubsiteDomain, ready
 	}
 	changed := false
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&SubsiteDomain{}).Where("id = ? AND status = ? AND platform = ? AND auth_revision = ? AND recheck_at = ?",
-			domain.ID, SubsiteActive, false, domain.AuthRevision, domain.RecheckAt).Updates(updates)
+		site, err := LockSubsite(tx, domain.SiteID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if ready && site.Status == SubsitePending {
+			updates["verified_at"], updates["cname_ready_at"], updates["https_ready_at"] = now, now, now
+		}
+		result := tx.Model(&SubsiteDomain{}).Where("id = ? AND site_id = ? AND status = ? AND platform = ? AND auth_revision = ? AND recheck_at = ?",
+			domain.ID, site.ID, SubsiteActive, false, domain.AuthRevision, domain.RecheckAt).Updates(updates)
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error
 		}
+		if ready {
+			return ActivateSubsiteForVerifiedDomainTx(tx, site, domain.ID, subsiteSystemActorID)
+		}
 		if disable || failedSince != 0 && domain.FailedSince == 0 {
-			var site Subsite
-			if err := tx.Select("owner_id").First(&site, domain.SiteID).Error; err != nil {
-				return err
-			}
 			action := "domain_recheck_failed"
 			if disable {
 				action = "domain_recheck_disabled"
