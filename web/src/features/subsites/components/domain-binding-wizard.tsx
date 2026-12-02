@@ -90,13 +90,6 @@ export function DomainBindingWizard(props: WizardProps) {
   else if (props.check) routingState = t('Pending')
   let step = 1
   if (domain) step = active || (dnsReady && !reviewDNS) ? 3 : 2
-  const readyForPlatform = Boolean(
-    domain &&
-    !active &&
-    props.check?.routing_ready &&
-    domain.https_ready_at > 0 &&
-    dnsReady
-  )
   const labels = [t('Enter domain'), t('Configure DNS'), t('Verify HTTPS')]
   const verifyLabel = step === 2 ? t('Verify DNS') : t('Verify HTTPS')
   const checks: [string, string][] = []
@@ -124,7 +117,7 @@ export function DomainBindingWizard(props: WizardProps) {
         >
           {labels.map((label, index) => {
             const number = index + 1
-            const current = number === step
+            const current = number === step && (!active || failedRecheck)
             const done = !failedRecheck && (number < step || active)
             return (
               <li
@@ -243,13 +236,6 @@ export function DomainBindingWizard(props: WizardProps) {
                   </li>
                 ))}
               </ul>
-            )}
-            {step === 3 && readyForPlatform && (
-              <p className='text-muted-foreground text-sm'>
-                {t(
-                  'DNS and HTTPS are ready. The platform can now activate this domain.'
-                )}
-              </p>
             )}
             {props.hint}
             {props.wantsPrimary && !primary && (

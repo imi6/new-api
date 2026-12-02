@@ -23,11 +23,12 @@ import { useStatus } from '@/hooks/use-status'
 
 import { AuthLayout } from '../auth-layout'
 import { TermsFooter } from '../components/terms-footer'
+import { canShowSignUp } from '../lib/registration'
 import { SignUpForm } from './components/sign-up-form'
 
 export function SignUp() {
   const { t } = useTranslation()
-  const { status } = useStatus()
+  const { status, loading } = useStatus()
 
   return (
     <AuthLayout>
@@ -48,7 +49,17 @@ export function SignUp() {
           </p>
         </div>
 
-        <SignUpForm />
+        {status && (!status.subsite_id || canShowSignUp(status)) ? (
+          <SignUpForm />
+        ) : (
+          <p className='text-muted-foreground text-sm' role='status'>
+            {loading && t('Loading...')}
+            {!loading && !status && t('Failed to load settings')}
+            {!loading &&
+              status &&
+              t('New user registration has been disabled by administrator')}
+          </p>
+        )}
 
         <TermsFooter
           variant='sign-up'
