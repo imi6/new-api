@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo } from 'react'
 
 import type { NavGroup, NavItem } from '@/components/layout/types'
+import { isSubsiteAfterSalesPage } from '@/features/auth/lib/auth-redirect'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -317,10 +318,18 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
       navGroups
         .map((group) => ({
           ...group,
-          items: filterNavItems(group.items, adminConfig, userConfig),
+          items: filterNavItems(
+            auth.user?.subsite_after_sales_only
+              ? group.items.filter(
+                  (item) => item.url && isSubsiteAfterSalesPage(item.url)
+                )
+              : group.items,
+            adminConfig,
+            userConfig
+          ),
         }))
         .filter((group) => group.items.length > 0), // Only show navigation groups with visible items
-    [navGroups, adminConfig, userConfig]
+    [navGroups, adminConfig, userConfig, auth.user?.subsite_after_sales_only]
   )
 
   return filteredNavGroups
