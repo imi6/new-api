@@ -107,23 +107,24 @@ type SubsiteApplication struct {
 }
 
 type SubsiteDomain struct {
-	ID                   int    `json:"id" gorm:"primaryKey"`
-	SiteID               int    `json:"site_id" gorm:"not null;index"`
-	Host                 string `json:"host" gorm:"size:253;not null;uniqueIndex"`
-	Status               string `json:"status" gorm:"size:16;not null;index:idx_subsite_domain_recheck,priority:1"`
-	TXTName              string `json:"txt_name"`
-	TXTValue             string `json:"txt_value"`
-	DNSZoneHint          string `json:"dns_zone_hint,omitempty" gorm:"-"`
-	VerifiedAt           int64  `json:"verified_at"`
-	CNAMEReadyAt         int64  `json:"cname_ready_at" gorm:"column:cname_ready_at"`
-	HTTPSReadyAt         int64  `json:"https_ready_at" gorm:"column:https_ready_at"`
-	Platform             bool   `json:"platform" gorm:"index:idx_subsite_domain_recheck,priority:2"`
-	RecheckAt            int64  `json:"-" gorm:"not null;default:0;index:idx_subsite_domain_recheck,priority:3"`
-	ActivationRetryUntil int64  `json:"activation_retry_until,omitempty" gorm:"-"`
-	FailedSince          int64  `json:"failed_since,omitempty" gorm:"not null;default:0"`
-	AuthRevision         int64  `json:"-" gorm:"not null;default:1"`
-	RetiredHost          string `json:"retired_host,omitempty" gorm:"size:253"`
-	RetiredAt            int64  `json:"retired_at"`
+	ID                       int    `json:"id" gorm:"primaryKey"`
+	SiteID                   int    `json:"site_id" gorm:"not null;index"`
+	Host                     string `json:"host" gorm:"size:253;not null;uniqueIndex"`
+	Status                   string `json:"status" gorm:"size:16;not null;index:idx_subsite_domain_recheck,priority:1"`
+	TXTName                  string `json:"txt_name"`
+	TXTValue                 string `json:"txt_value"`
+	DNSZoneHint              string `json:"dns_zone_hint,omitempty" gorm:"-"`
+	VerifiedAt               int64  `json:"verified_at"`
+	CNAMEReadyAt             int64  `json:"cname_ready_at" gorm:"column:cname_ready_at"`
+	HTTPSReadyAt             int64  `json:"https_ready_at" gorm:"column:https_ready_at"`
+	Platform                 bool   `json:"platform" gorm:"index:idx_subsite_domain_recheck,priority:2"`
+	RecheckAt                int64  `json:"-" gorm:"not null;default:0;index:idx_subsite_domain_recheck,priority:3"`
+	ActivationRetryUntil     int64  `json:"activation_retry_until,omitempty" gorm:"-"`
+	ActivationRecheckPending bool   `json:"activation_recheck_pending,omitempty" gorm:"-"`
+	FailedSince              int64  `json:"failed_since,omitempty" gorm:"not null;default:0"`
+	AuthRevision             int64  `json:"-" gorm:"not null;default:1"`
+	RetiredHost              string `json:"retired_host,omitempty" gorm:"size:253"`
+	RetiredAt                int64  `json:"retired_at"`
 }
 
 type SubsiteGroup struct {
@@ -486,10 +487,13 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 	now := time.Now().Unix()
 	for i := range detail.Domains {
 		domain := &detail.Domains[i]
+		if domain.Platform || site.Status != SubsitePending && site.Status != SubsiteActive {
+			continue
+		}
+		initial := domain.Status == SubsitePending && domain.AuthRevision == SubsiteDomainInitialAuthRevision
+		domain.ActivationRecheckPending = initial || site.Status == SubsitePending && domain.Status == SubsiteActive
 		until := domain.VerifiedAt + int64(SubsiteDomainActivationWindow/time.Second)
-		if site.Status == SubsiteActive && domain.Status == SubsitePending && !domain.Platform &&
-			domain.AuthRevision == SubsiteDomainInitialAuthRevision && domain.VerifiedAt > 0 && domain.CNAMEReadyAt > 0 &&
-			domain.RecheckAt > 0 && domain.RecheckAt < until && now < until {
+		if initial && domain.VerifiedAt > 0 && domain.CNAMEReadyAt > 0 && domain.RecheckAt > 0 && domain.RecheckAt <= until && now < until {
 			domain.ActivationRetryUntil = until
 		}
 	}
