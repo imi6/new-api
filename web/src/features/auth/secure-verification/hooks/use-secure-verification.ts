@@ -25,6 +25,7 @@ import type { PasskeyDomains } from '../../passkey/assertion'
 import {
   checkVerificationMethods,
   getLoginVerificationRequirements,
+  precheckVerificationPassword,
   verify,
   verifyLogin,
 } from '../api'
@@ -36,6 +37,7 @@ import type {
   SecureVerificationState,
   SecurityProof,
   VerificationInput,
+  VerificationMethod,
   VerificationRequirements,
 } from '../types'
 
@@ -43,9 +45,46 @@ type VerificationAction =
   | { type: 'reset' }
   | { type: 'loading'; request: VerificationRequest }
   | { type: 'loaded'; requirements: VerificationRequirements }
+  | { type: 'password-checked' }
   | { type: 'input'; input: VerificationInput }
   | { type: 'submit' }
   | { type: 'error'; error: string }
+
+function preferredVerificationInput(
+  requirements: VerificationRequirements
+): VerificationInput | null {
+  const methods = requirements.methods.filter((option) => option.available)
+  const preferred =
+    methods.find((option) => option.method === 'passkey') ?? methods[0]
+  switch (preferred?.method) {
+    case '2fa':
+      return { method: '2fa', code: '' }
+    case 'password':
+      return { method: 'password', password: '' }
+    case 'passkey':
+      return { method: 'passkey' }
+    case 'oauth':
+      return {
+        method: 'oauth',
+        provider: requirements.oauth_providers[0]?.slug ?? '',
+      }
+    default:
+      return null
+  }
+}
+
+function methodAvailable(
+  requirements: VerificationRequirements,
+  method: VerificationMethod
+) {
+  return (
+    (method === 'password' &&
+      requirements.password_precheck_available === true) ||
+    requirements.methods.some(
+      (option) => option.method === method && option.available
+    )
+  )
+}
 
 function verificationReducer(
   state: SecureVerificationState,
@@ -58,42 +97,28 @@ function verificationReducer(
       return { phase: 'loading', request: action.request }
     case 'loaded': {
       if (state.phase !== 'loading') return state
-      const methods = action.requirements.methods.filter(
-        (option) => option.available
-      )
-      const preferred =
-        methods.find((option) => option.method === 'passkey') ?? methods[0]
-      let input: VerificationInput | null = null
-      switch (preferred?.method) {
-        case '2fa':
-          input = { method: '2fa', code: '' }
-          break
-        case 'password':
-          input = { method: 'password', password: '' }
-          break
-        case 'passkey':
-          input = { method: 'passkey' }
-          break
-        case 'oauth':
-          input = {
-            method: 'oauth',
-            provider: action.requirements.oauth_providers[0]?.slug ?? '',
-          }
-          break
-      }
       return {
         phase: 'ready',
         request: state.request,
         requirements: action.requirements,
-        input,
+        input: preferredVerificationInput(action.requirements),
       }
     }
+    case 'password-checked':
+      if (state.phase !== 'verifying') return state
+      return {
+        ...state,
+        phase: 'ready',
+        requirements: {
+          ...state.requirements,
+          password_precheck_available: false,
+        },
+        input: preferredVerificationInput(state.requirements),
+      }
     case 'input':
       if (
         state.phase !== 'ready' ||
-        !state.requirements.methods.some(
-          (option) => option.method === action.input.method && option.available
-        )
+        !methodAvailable(state.requirements, action.input.method)
       ) {
         return state
       }
@@ -283,10 +308,7 @@ export function useSecureVerification() {
       if (!current || current.submitting || state.phase !== 'ready') return
       const input = override ?? state.input
       if (!input) return
-      const available = state.requirements.methods.some(
-        (option) => option.method === input.method && option.available
-      )
-      if (!available) return
+      if (!methodAvailable(state.requirements, input.method)) return
       current.submitting = true
       if (override) dispatch({ type: 'input', input })
       dispatch({ type: 'submit' })
@@ -302,6 +324,20 @@ export function useSecureVerification() {
           )
           if (pending.current !== current) return
           current.resolve(bundle)
+        } else if (
+          input.method === 'password' &&
+          state.requirements.password_precheck_available
+        ) {
+          await precheckVerificationPassword(
+            input.password,
+            current.request,
+            state.requirements.password_encryption_enabled,
+            current.controller.signal
+          )
+          if (pending.current === current) {
+            dispatch({ type: 'password-checked' })
+          }
+          return
         } else {
           const proof = await verify(
             input,
