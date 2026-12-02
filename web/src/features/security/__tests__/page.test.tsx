@@ -84,7 +84,22 @@ beforeEach(() => {
       }
     }
     if (url === '/api/user/self') {
-      return { data: { success: true, data: profile } }
+      return {
+        data: { success: true, data: useAuthStore.getState().auth.user },
+      }
+    }
+    if (url === '/api/user/self/subsite-takeover') {
+      return {
+        data: { success: true, data: { allowed: false, accepted_at: 0 } },
+      }
+    }
+    if (url === '/api/user/self/telegram-bot') {
+      return {
+        data: {
+          success: true,
+          data: { available: false, status: 'unconnected' },
+        },
+      }
     }
     if (url === '/api/user/passkey') {
       return { data: { success: true, data: { enabled: false } } }
@@ -111,12 +126,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderPage(path = '/security') {
+async function renderPage(path = '/security', checkinEnabled = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(['status'], {
-    checkin_enabled: false,
+    checkin_enabled: checkinEnabled,
     wechat_login: true,
     github_oauth: true,
     oidc_enabled: true,
@@ -156,6 +171,58 @@ async function renderPage(path = '/security') {
 }
 
 describe('security page migration', () => {
+  it('shows the allowed security controls for a subsite user awaiting platform takeover', async () => {
+    useAuthStore.getState().auth.setUser({
+      ...profile,
+      home_site_id: 7,
+      subsite_after_sales_only: true,
+    })
+    await renderPage()
+
+    const bindings = await screen.findByRole('list', {
+      name: 'Account Bindings',
+    })
+    expect(within(bindings).getByText('Email')).toBeVisible()
+    expect(within(bindings).queryByText('GitHub')).not.toBeInTheDocument()
+    expect(within(bindings).queryByText('Gitea')).not.toBeInTheDocument()
+    expect(await screen.findByText('No active login sessions')).toBeVisible()
+    expect(await screen.findByText('Two-Factor Authentication')).toBeVisible()
+    expect(screen.queryByText('Access tokens')).not.toBeInTheDocument()
+    expect(screen.queryByText('Passkey Login')).not.toBeInTheDocument()
+    const requests = vi.mocked(api.get).mock.calls.map(([url]) => url)
+    expect(requests).not.toContain('/api/user/access_tokens')
+    expect(requests).not.toContain('/api/user/passkey')
+    expect(requests).not.toContain('/api/user/oauth/bindings')
+  })
+
+  it('keeps language preferences available without requesting check-in on a restricted profile', async () => {
+    useAuthStore.getState().auth.setUser({
+      ...profile,
+      home_site_id: 7,
+      subsite_after_sales_only: true,
+    })
+    await renderPage('/profile', true)
+
+    expect(await screen.findByText('Alice')).toBeVisible()
+    expect(screen.getByText('Interface Language')).toBeVisible()
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'To top up or manage API keys, visit the subsite where you registered.'
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Save Settings' })
+    ).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith(
+        '/api/user/self/subsite-takeover',
+        expect.anything()
+      )
+    )
+    const requests = vi.mocked(api.get).mock.calls.map(([url]) => url)
+    expect(requests.some((url) => url.startsWith('/api/user/checkin'))).toBe(
+      false
+    )
+  })
+
   it('places account management on the left and verification and privacy on the right', async () => {
     await renderPage()
     const login = await screen.findByRole('region', {
