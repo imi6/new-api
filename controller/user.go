@@ -203,7 +203,7 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 			"token_type":        bundle.TokenType,
 			"access_expires_at": bundle.AccessExpiresAt,
 			"session":           bundle.Session,
-			"user":              buildSelfUserData(user),
+			"user":              buildSessionUserData(c, user),
 		},
 	})
 }
@@ -525,24 +525,26 @@ func GetSelf(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	responseData := buildSelfUserData(user)
+	var accepted bool
 	if user.HomeSiteID != 0 {
-		accepted, err := model.HasAcceptedSubsiteTakeover(c.Request.Context(), user.HomeSiteID, user.Id)
+		accepted, err = model.HasAcceptedSubsiteTakeover(c.Request.Context(), user.HomeSiteID, user.Id)
 		if err != nil {
 			common.ApiError(c, err)
 			return
 		}
-		if !accepted || middleware.CurrentSubsiteID(c) != 0 {
-			wallet, err := model.GetSubsiteWallet(user.HomeSiteID, user.Id)
-			if err != nil {
-				common.ApiError(c, err)
-				return
-			}
-			responseData["quota"] = wallet.Spendable()
-			responseData["subsite_bonus_quota"] = wallet.BonusAvailable
-			responseData["held_quota"] = wallet.Held
-			responseData["disputed_quota"] = wallet.Disputed
+	}
+	onMainSite := middleware.CurrentSubsiteID(c) == 0
+	responseData := buildSelfUserData(user, user.HomeSiteID != 0 && onMainSite && !accepted)
+	if user.HomeSiteID != 0 && (!accepted || !onMainSite) {
+		wallet, err := model.GetSubsiteWallet(user.HomeSiteID, user.Id)
+		if err != nil {
+			common.ApiError(c, err)
+			return
 		}
+		responseData["quota"] = wallet.Spendable()
+		responseData["subsite_bonus_quota"] = wallet.BonusAvailable
+		responseData["held_quota"] = wallet.Held
+		responseData["disputed_quota"] = wallet.Disputed
 	}
 	// The authenticated role is loaded from GetUserCache. It should equal the
 	// row role, but use it for capabilities so GetSelf and login/refresh remain
@@ -562,7 +564,7 @@ func GetSelf(c *gin.Context) {
 // buildSelfUserData is the single safe dashboard-user DTO used by GetSelf,
 // login and refresh. It intentionally excludes password, management PAT and
 // administrator-only remarks.
-func buildSelfUserData(user *model.User) map[string]any {
+func buildSelfUserData(user *model.User, afterSalesOnly bool) map[string]any {
 	userSetting := user.GetSetting()
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
@@ -592,8 +594,10 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"linux_do_id":       user.LinuxDOId,
 		"setting":           user.Setting,
 		"stripe_customer":   user.StripeCustomer,
-		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
-		"permissions":       permissions,
+
+		"sidebar_modules":          userSetting.SidebarModules, // 正确提取sidebar_modules字段
+		"permissions":              permissions,
+		"subsite_after_sales_only": afterSalesOnly,
 	}
 }
 

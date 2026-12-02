@@ -16,13 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useTranslation } from 'react-i18next'
+
 import { Main } from '@/components/layout'
 import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { SubsiteTakeoverCard } from '@/features/subsites/components/takeover'
 import { useStatus } from '@/hooks/use-status'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CheckinCalendarCard } from './components/checkin-calendar-card'
@@ -33,16 +37,18 @@ import { SidebarModulesCard } from './components/sidebar-modules-card'
 import { useProfile } from './hooks'
 
 export function Profile() {
+  const { t } = useTranslation()
   const { profile, loading, refreshProfile } = useProfile()
   const { status } = useStatus()
-  const permissions = useAuthStore((s) => s.auth.user?.permissions)
+  const user = useAuthStore((s) => s.auth.user)
+  const afterSalesOnly = user?.subsite_after_sales_only === true
 
   const checkinEnabled = status?.checkin_enabled === true
   const turnstileEnabled = !!(
     status?.turnstile_check && status?.turnstile_site_key
   )
   const turnstileSiteKey = status?.turnstile_site_key || ''
-  const canConfigureSidebar = permissions?.sidebar_settings !== false
+  const canConfigureSidebar = user?.permissions?.sidebar_settings !== false
   // Older cached status payloads lack these fields; the site default is on.
   const quotaRemindEnabled = status?.quota_remind_enabled !== false
   const quotaRemindThreshold = status?.quota_remind_threshold ?? 0
@@ -56,8 +62,23 @@ export function Profile() {
           </CardStaggerItem>
 
           <CardStaggerItem>
-            <div className='grid gap-4 sm:gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.46fr)] xl:items-start'>
+            <div
+              className={cn(
+                'grid gap-4 sm:gap-5 xl:items-start',
+                !afterSalesOnly &&
+                  'xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.46fr)]'
+              )}
+            >
               <div className='space-y-4 sm:space-y-6'>
+                {afterSalesOnly && (
+                  <Alert role='note'>
+                    <AlertDescription>
+                      {t(
+                        'On the main site, you can view orders and usage, contact support, and manage account security. To top up or manage API keys, visit the subsite where you registered.'
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                )}
                 {status &&
                   (status.subsite_id ?? 0) === 0 &&
                   profile &&
@@ -67,29 +88,33 @@ export function Profile() {
                       onAccepted={() => void refreshProfile()}
                     />
                   )}
-                <ProfileSettingsCard
-                  profile={profile}
-                  loading={loading}
-                  onProfileUpdate={refreshProfile}
-                  quotaRemindEnabled={quotaRemindEnabled}
-                  quotaRemindThreshold={quotaRemindThreshold}
-                />
+                {!afterSalesOnly && (
+                  <ProfileSettingsCard
+                    profile={profile}
+                    loading={loading}
+                    onProfileUpdate={refreshProfile}
+                    quotaRemindEnabled={quotaRemindEnabled}
+                    quotaRemindThreshold={quotaRemindThreshold}
+                  />
+                )}
                 <LanguagePreferencesCard
                   profile={profile}
                   onProfileUpdate={refreshProfile}
                 />
               </div>
 
-              <div className='space-y-4 sm:space-y-6 xl:sticky xl:top-6'>
-                {checkinEnabled && (
-                  <CheckinCalendarCard
-                    checkinEnabled={checkinEnabled}
-                    turnstileEnabled={turnstileEnabled}
-                    turnstileSiteKey={turnstileSiteKey}
-                  />
-                )}
-                {canConfigureSidebar && <SidebarModulesCard />}
-              </div>
+              {!afterSalesOnly && (
+                <div className='space-y-4 sm:space-y-6 xl:sticky xl:top-6'>
+                  {checkinEnabled && (
+                    <CheckinCalendarCard
+                      checkinEnabled={checkinEnabled}
+                      turnstileEnabled={turnstileEnabled}
+                      turnstileSiteKey={turnstileSiteKey}
+                    />
+                  )}
+                  {canConfigureSidebar && <SidebarModulesCard />}
+                </div>
+              )}
             </div>
           </CardStaggerItem>
         </CardStaggerContainer>
