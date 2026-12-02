@@ -141,6 +141,7 @@ export type SubsiteDomain = {
   retired_host?: string
   failed_since?: number
   activation_retry_until?: number
+  activation_recheck_pending?: boolean
 }
 export type SubsiteDomainReadiness = {
   activation_retry_until?: number
@@ -194,12 +195,17 @@ export type SubsiteDetail = {
 type SubsiteResponse<T> = { success: boolean; data: T; message?: string }
 
 export function domainActivationPollInterval(detail?: SubsiteDetail) {
-  return detail?.domains?.some(
-    (domain) =>
-      domain.status === 'pending' &&
-      (domain.activation_retry_until ?? 0) * 1000 > Date.now()
-  )
-    ? 15_000
+  if (
+    detail?.domains?.some(
+      (domain) =>
+        domain.status === 'pending' &&
+        (domain.activation_retry_until ?? 0) * 1000 > Date.now()
+    )
+  ) {
+    return 15_000
+  }
+  return detail?.domains?.some((domain) => domain.activation_recheck_pending)
+    ? 60_000
     : false
 }
 

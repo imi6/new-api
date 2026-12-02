@@ -22,8 +22,7 @@ var turnstileHTTPClient = &http.Client{
 
 func TurnstileCheck() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 分站注册在发送注册邮件前校验人机验证。
-		if (CurrentSubsite(c) != nil && c.FullPath() == "/api/user/register") || VerifyTurnstileRequest(c, c.Query("turnstile")) {
+		if VerifyTurnstileRequest(c, c.Query("turnstile")) {
 			c.Next()
 		}
 	}

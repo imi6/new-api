@@ -244,7 +244,9 @@ export function SubsiteManagement() {
         <Dialog
           open={selectedSite !== null}
           onOpenChange={(open) => {
-            if (!open) setSelectedSite(null)
+            if (open) return
+            setSelectedSite(null)
+            void sites.refetch()
           }}
           title={selectedSite?.name}
           contentClassName='sm:max-w-3xl'
