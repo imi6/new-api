@@ -19,22 +19,30 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute } from '@tanstack/react-router'
 
 import { SupportTickets } from '@/features/support-tickets'
+import {
+  domainTicketSchema,
+  type DomainTicket,
+} from '@/features/support-tickets/types'
 
 export const Route = createFileRoute('/_authenticated/support-tickets/')({
   validateSearch: (
     search: Record<string, unknown>
-  ): { category?: 'invoice' } =>
-    search.category === 'invoice' ? { category: 'invoice' } : {},
+  ): { category?: 'invoice'; domain?: DomainTicket } => {
+    if (search.category === 'invoice') return { category: 'invoice' }
+    const domain = domainTicketSchema.safeParse(search.domain)
+    return domain.success ? { domain: domain.data } : {}
+  },
   component: SupportTicketsPage,
 })
 
 function SupportTicketsPage() {
-  const { category } = Route.useSearch()
+  const { category, domain } = Route.useSearch()
   const navigate = Route.useNavigate()
   return (
     <SupportTickets
       invoiceRequested={category === 'invoice'}
-      onInvoiceRequestClose={() => void navigate({ search: {}, replace: true })}
+      domainReport={domain}
+      onRequestClose={() => void navigate({ search: {}, replace: true })}
     />
   )
 }

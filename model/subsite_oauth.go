@@ -129,13 +129,11 @@ func ResolveSubsiteOAuthUser(tx *gorm.DB, siteID int, provider, settingsVersion,
 	newUser.HomeSiteID = siteID
 	newUser.Role = common.RoleCommonUser
 	newUser.Status = common.UserStatusEnabled
-	if affiliate != "" {
-		inviterID, err := getUserIdByAffCodeForSite(tx, affiliate, siteID)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
-		newUser.InviterId = inviterID
+	inviterID, err := resolveSubsiteInviterTx(tx, &site, affiliate)
+	if err != nil {
+		return nil, err
 	}
+	newUser.InviterId = inviterID
 	if err := newUser.InsertWithTx(tx, 0); err != nil {
 		return nil, err
 	}

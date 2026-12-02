@@ -179,6 +179,11 @@ function OwnerTransferDialog({
                 </div>
               ))}
             </dl>
+            {Boolean(summary.supply_credentials) && (
+              <p className='text-muted-foreground text-sm'>
+                {t('Transferring ownership clears saved upstream API keys. The new owner must supply their own keys.')}
+              </p>
+            )}
             {!summary.can_transfer && (
               <p className='text-muted-foreground text-sm'>
                 {t(
