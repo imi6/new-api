@@ -398,7 +398,7 @@ export function DomainDnsFaq(props: { claimEnabled?: boolean }) {
             )
           : t('Add the TXT record shown to verify ownership.'),
         t(
-          'On an active subsite, the domain activates automatically when all checks pass.'
+          'New custom domains go live on active or pending subsites after all four checks pass. A pending subsite opens automatically at the same time.'
         ),
       ].join(' '),
     },

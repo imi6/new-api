@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
@@ -25,18 +26,15 @@ type SetupRequest struct {
 }
 
 func GetSetup(c *gin.Context) {
-	setup := Setup{
-		Status: constant.Setup,
+	setup := Setup{Status: constant.Setup}
+	if middleware.CurrentSubsite(c) != nil {
+		// 平台初始化向导只在主站运行，分站前端只需要知道可以跳过向导。
+		c.Header("Cache-Control", "no-store")
+		setup.Status = true
+	} else if !setup.Status {
+		setup.RootInit = model.RootUserExists()
+		setup.DatabaseType = string(common.MainDatabaseType())
 	}
-	if constant.Setup {
-		c.JSON(200, gin.H{
-			"success": true,
-			"data":    setup,
-		})
-		return
-	}
-	setup.RootInit = model.RootUserExists()
-	setup.DatabaseType = string(common.MainDatabaseType())
 	c.JSON(200, gin.H{
 		"success": true,
 		"data":    setup,

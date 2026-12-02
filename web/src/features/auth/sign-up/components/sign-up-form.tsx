@@ -126,7 +126,8 @@ export function SignUpForm({
     status?.data?.oauth_register_enabled ??
     true
   const hasWeChatLogin = Boolean(status?.wechat_login)
-  const turnstileRequiredForRegistration = !status?.subsite_id
+  const turnstileRequiredForRegistration =
+    !status?.subsite_id || !emailVerificationRequired
 
   const wechatQrCodeUrl = useMemo(() => {
     return (
