@@ -2,12 +2,10 @@ import { api } from '@/lib/api'
 
 import { ownerPath, proofConfig, read, type SubsiteProof } from './api'
 
-export type SupplyPlatform = 'openai' | 'anthropic' | 'gemini'
-
 export type SupplyGroupInput = {
   name: string
   description?: string
-  platform: SupplyPlatform
+  platform: string
   billing_mode: 'balance_only' | 'bonus_only'
   ratio: number
   enabled: boolean
@@ -21,7 +19,7 @@ export type SupplyGroup = SupplyGroupInput & {
 
 export type SupplyAccountInput = {
   name: string
-  platform: SupplyPlatform
+  platform: string
   base_url: string
   api_key: string
   group_ids: number[]
