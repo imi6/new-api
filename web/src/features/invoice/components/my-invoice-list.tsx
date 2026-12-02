@@ -60,7 +60,7 @@ const PAGE_SIZE = 10
 const ALL = 'all'
 
 interface MyInvoiceListProps {
-  onChanged: () => void
+  onChanged?: () => void
 }
 
 export function MyInvoiceList(props: MyInvoiceListProps) {
@@ -102,7 +102,7 @@ export function MyInvoiceList(props: MyInvoiceListProps) {
       }
       if (withBalance) {
         toast.success(t('The tax was paid with your balance'))
-        props.onChanged()
+        props.onChanged?.()
         return
       }
       if (!res.data?.url) {
@@ -131,7 +131,7 @@ export function MyInvoiceList(props: MyInvoiceListProps) {
       }
       toast.success(t('Application cancelled'))
       setCancelTarget(null)
-      props.onChanged()
+      props.onChanged?.()
     } catch (error) {
       handleServerError(error, t('Failed to cancel the application'))
     } finally {
@@ -246,7 +246,7 @@ export function MyInvoiceList(props: MyInvoiceListProps) {
                     >
                       {t('Details')}
                     </Button>
-                    {invoice.status === 'pending_payment' && (
+                    {props.onChanged && invoice.status === 'pending_payment' && (
                       <>
                         <Button
                           variant='outline'

@@ -50,9 +50,12 @@ export function InvoiceCenter(props: InvoiceCenterProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const email = useAuthStore((s) => s.auth.user?.email ?? '')
-  const config = useInvoiceConfig()
-  const summary = useInvoiceSummary()
-  const orders = useInvoiceableOrders()
+  const afterSalesOnly = useAuthStore(
+    (state) => state.auth.user?.subsite_after_sales_only === true
+  )
+  const config = useInvoiceConfig(!afterSalesOnly)
+  const summary = useInvoiceSummary(!afterSalesOnly)
+  const orders = useInvoiceableOrders(!afterSalesOnly)
   const refresh = useRefreshInvoices()
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [refreshing, setRefreshing] = useState(false)
@@ -65,13 +68,13 @@ export function InvoiceCenter(props: InvoiceCenterProps) {
 
   // The tax callback may land a moment after the browser returns.
   useEffect(() => {
-    if (props.pay !== 'return') return
+    if (afterSalesOnly || props.pay !== 'return') return
     toast.info(
       t('Payment received. The application status updates once confirmed.')
     )
     void refresh()
     void navigate({ to: '/invoice', search: {}, replace: true })
-  }, [props.pay, refresh, navigate, t])
+  }, [afterSalesOnly, props.pay, refresh, navigate, t])
 
   // Drop selections that are no longer invoiceable after a refetch.
   useEffect(() => {
@@ -113,6 +116,7 @@ export function InvoiceCenter(props: InvoiceCenterProps) {
   }
 
   const renderContent = () => {
+    if (afterSalesOnly) return <MyInvoiceList />
     if (config.isLoading) {
       return (
         <div className='flex flex-col gap-4'>

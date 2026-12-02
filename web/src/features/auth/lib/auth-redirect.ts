@@ -20,6 +20,22 @@ import type { AuthUser } from '@/stores/auth-store'
 
 const allowedRedirectProtocols = new Set(['http:', 'https:'])
 
+const subsiteAfterSalesPages = new Set([
+  '/profile',
+  '/security',
+  '/support-tickets',
+  '/wallet',
+  '/invoice',
+  '/referral',
+  '/usage-logs',
+  '/usage-logs/common',
+  '/system-announcements',
+])
+
+export function isSubsiteAfterSalesPage(pathname: string): boolean {
+  return subsiteAfterSalesPages.has(pathname.replace(/\/+$/, ''))
+}
+
 export function getSavedLanguage(user: AuthUser): string | undefined {
   if (typeof user.language === 'string') {
     return user.language
