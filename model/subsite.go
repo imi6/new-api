@@ -86,6 +86,8 @@ type Subsite struct {
 	MailPassword             string  `json:"-" gorm:"type:text"`
 	CreatedAt                int64   `json:"created_at"`
 	UpdatedAt                int64   `json:"updated_at"`
+
+	DeletedAt gorm.DeletedAt `json:"-"`
 }
 
 type SubsiteApplication struct {
@@ -286,6 +288,9 @@ func SubmitSubsiteApplication(ctx context.Context, application *SubsiteApplicati
 		}
 		if offer.ChargeQuota > 0 && (!acceptFee || offer.ChargeQuota != feeQuota) {
 			return ErrSubsiteConflict
+		}
+		if err := checkSubsiteApplicationAddress(tx, application.Slug, platformHost); err != nil {
+			return err
 		}
 		application.Status = SubsitePending
 		if err := tx.Create(application).Error; err != nil {

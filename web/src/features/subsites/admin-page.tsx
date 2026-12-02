@@ -249,7 +249,30 @@ export function SubsiteManagement() {
           title={selectedSite?.name}
           contentClassName='sm:max-w-3xl'
         >
-          {selectedSite && <AdminSiteDetail id={selectedSite.id} />}
+          {selectedSite && (
+            <AdminSiteDetail
+              id={selectedSite.id}
+              onRemoved={() => {
+                setSelectedSite(null)
+                void queryClient.invalidateQueries({
+                  queryKey: subsiteKeys.all,
+                  refetchType: 'none',
+                })
+                if (
+                  sites.data?.items.length === 1 &&
+                  sitePagination.pageIndex > 0
+                ) {
+                  setSitePagination((current) => ({
+                    ...current,
+                    pageIndex: current.pageIndex - 1,
+                  }))
+                } else {
+                  void sites.refetch()
+                }
+                void applications.refetch()
+              }}
+            />
+          )}
         </Dialog>
         <Dialog
           open={selectedApplication !== null}
