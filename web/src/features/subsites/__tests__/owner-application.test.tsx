@@ -66,6 +66,7 @@ function renderApplication(
   options: {
     application?: SubsiteApplication
     balanceQuota?: number
+    ownsSite?: boolean
   } = {}
 ) {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
@@ -76,7 +77,14 @@ function renderApplication(
     let data: unknown
     switch (path) {
       case '/api/subsites/owner':
-        data = { site: null }
+        data = {
+          site: options.ownsSite
+            ? { id: 7, name: 'Example subsite', status: 'pending' }
+            : null,
+        }
+        break
+      case '/api/subsites/7/owner/overview':
+        data = null
         break
       case applicationPath:
         data = options.application ?? null
@@ -131,6 +139,21 @@ it('uses the standard console content width on the My subsite page', async () =>
     'Subsite application under review'
   )
   expect(application.closest('.max-w-7xl')).toHaveClass('mx-auto', 'w-full')
+})
+
+it('lets the owner navigation wrap to its full height without an internal scrollbar', async () => {
+  renderApplication(paidOffer, { ownsSite: true })
+
+  const navigation = await screen.findByRole('tablist')
+  expect(navigation).toHaveClass(
+    'w-full',
+    'flex-wrap',
+    'group-data-horizontal/tabs:h-auto'
+  )
+  expect(navigation).not.toHaveClass('overflow-x-auto')
+  for (const tab of within(navigation).getAllByRole('tab')) {
+    expect(tab).toHaveClass('h-8', 'flex-none')
+  }
 })
 
 it('groups verified recharge under the free threshold and displays the configured fee when the charge is waived', async () => {
