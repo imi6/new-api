@@ -422,7 +422,7 @@ export async function deleteDisabledChannels(): Promise<{
 }
 
 /**
- * Get channel key (requires 2FA verification)
+ * 使用本次安全验证取得的凭证读取指定渠道的密钥。
  */
 export async function getChannelKey(
   id: number,

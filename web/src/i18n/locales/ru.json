@@ -525,6 +525,7 @@
     "Affinity cache settings": "Настройки кеша привязки",
     "After clicking the button, you'll be asked to authorize the bot": "После нажатия кнопки вам будет предложено авторизовать бота",
     "After confirming this step, verify the original payment order and send the refund through its payment provider.": "После подтверждения проверьте исходный заказ и выполните возврат через исходного платёжного провайдера.",
+    "After confirming your password, verify with your authenticator or passkey.": "После подтверждения пароля подтвердите свою личность с помощью приложения-аутентификатора или ключа доступа.",
     "After conversion": "После преобразования",
     "After conversion, expression reservation and rounding rules apply. Effective unit prices are preserved; individual rounded charges may differ.": "После преобразования действуют правила резервирования и округления выражений. Текущие цены за единицу сохраняются, но округлённые суммы отдельных списаний могут отличаться.",
     "After deleting it, the built-in plugin of the same name takes over.": "После удаления работу продолжит встроенный плагин с тем же именем.",
