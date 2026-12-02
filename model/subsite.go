@@ -367,6 +367,7 @@ func createSubsite(tx *gorm.DB, site *Subsite, actor int, platformHost string) e
 	site.Status = SubsitePending
 	site.SettlementDays = 7
 	site.CommissionBPS = 10000
+	site.WithdrawalsEnabled = true
 	site.MaxMarkup = 3
 	if err := tx.Create(site).Error; err != nil {
 		return err
