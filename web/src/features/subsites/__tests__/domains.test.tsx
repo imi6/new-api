@@ -101,6 +101,24 @@ function renderDomains(
   }
 }
 
+it('shows the empty list and leaves the setup wizard when the last domain is retired', async () => {
+  const user = userEvent.setup()
+  const { updateDomain } = renderDomains('edge.example.net')
+  await user.click(screen.getByRole('button', { name: 'Continue setup' }))
+  expect(screen.getByRole('button', { name: 'Verify DNS' })).toBeVisible()
+
+  updateDomain({ ...domain, status: 'retired', retired_host: domain.host })
+
+  expect(
+    within(screen.getByRole('table')).getByText('No domains configured')
+  ).toBeVisible()
+  expect(screen.queryByText(domain.host)).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Verify DNS' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Custom domain' })).toBeVisible()
+})
+
 it('offers a domain-specific CNAME with TXT available as an alternative', async () => {
   const user = userEvent.setup()
   renderDomains('edge.example.net', domain, true)

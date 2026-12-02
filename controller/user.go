@@ -512,6 +512,7 @@ func GetSelf(c *gin.Context) {
 				return
 			}
 			responseData["quota"] = wallet.Spendable()
+			responseData["subsite_bonus_quota"] = wallet.BonusAvailable
 			responseData["held_quota"] = wallet.Held
 			responseData["disputed_quota"] = wallet.Disputed
 		}
@@ -1361,8 +1362,9 @@ func TopUp(c *gin.Context) {
 		return
 	}
 	var quota int
+	var kind string
 	if siteID := middleware.CurrentSubsiteID(c); siteID != 0 {
-		quota, err = model.RedeemSubsiteCode(siteID, id, strings.TrimSpace(req.Key))
+		quota, kind, err = model.RedeemSubsiteCodeWithKind(siteID, id, strings.TrimSpace(req.Key))
 	} else {
 		quota, err = model.Redeem(req.Key, id)
 	}
@@ -1372,11 +1374,15 @@ func TopUp(c *gin.Context) {
 		logger.LogError(c, common.LogText("failed to redeem code for user %d: %s", id, err.Error()))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
+	result := gin.H{
 		"success": true,
 		"message": "",
 		"data":    quota,
-	})
+	}
+	if kind == model.SubsiteRedeemKindBonus {
+		result["kind"] = kind
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 type UpdateUserSettingRequest struct {

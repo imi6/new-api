@@ -343,7 +343,7 @@ func subsiteDetail(c *gin.Context, siteID, ownerID int) {
 	}
 	for i := range detail.Domains {
 		domain := &detail.Domains[i]
-		if !domain.Platform && domain.Status != model.SubsiteDomainRetired {
+		if !domain.Platform {
 			domain.DNSZoneHint, _ = publicsuffix.EffectiveTLDPlusOne(domain.Host)
 		}
 	}
