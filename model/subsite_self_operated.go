@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
 )
 
@@ -139,10 +141,31 @@ func mutateSubsiteSupply(ctx context.Context, siteID, actorID int, admin bool, a
 	})
 }
 
+// 三个早期平台沿用原有标识，以保留账号挂载关系和加密密钥的关联信息。
+// 其余平台使用主站分组定价中可选的渠道类型编号。
+func validSubsiteSupplyPlatform(platform string) bool {
+	switch platform {
+	case "openai", "anthropic", "gemini":
+		return true
+	}
+	channelType, err := strconv.Atoi(platform)
+	if err != nil || strconv.Itoa(channelType) != platform {
+		return false
+	}
+	switch channelType {
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeAnthropic, constant.ChannelTypeGemini,
+		constant.ChannelTypeUnknown, constant.ChannelTypeTaskPlugin,
+		constant.ChannelTypeOpenAIMax, constant.ChannelTypeAILS, constant.ChannelTypeAIProxy, constant.ChannelTypePaLM,
+		constant.ChannelTypeAPI2GPT, constant.ChannelTypeAIGC2D, constant.ChannelTypeAIProxyLibrary:
+		return false
+	}
+	_, known := constant.ChannelTypeNames[channelType]
+	return known
+}
+
 // 使用规范名称的摘要建立唯一索引，使三个数据库的大小写和重音排序规则不影响名称判重。
 func subsiteSupplyNameKey(tx *gorm.DB, resource any, siteID, id int, name, platform string) (string, error) {
-	if name == "" || utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, unicode.IsControl) ||
-		(platform != "openai" && platform != "anthropic" && platform != "gemini") {
+	if name == "" || utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, unicode.IsControl) || !validSubsiteSupplyPlatform(platform) {
 		return "", ErrSubsiteInvalid
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ToLower(name))))
