@@ -29,6 +29,8 @@ func TestSubsiteDetailsIncludeCNAMETarget(t *testing.T) {
 	require.NoError(t, db.Create(&site).Error)
 	domain := model.SubsiteDomain{SiteID: site.ID, Host: "shop.example.org", Status: model.SubsitePending}
 	require.NoError(t, db.Create(&domain).Error)
+	// 兼容升级前已删除的绑定，站长和平台管理员的详情都只返回当前绑定。
+	require.NoError(t, db.Create(&model.SubsiteDomain{SiteID: site.ID, Host: "old.example.org", Status: model.SubsiteDomainRetired}).Error)
 
 	for _, tc := range []struct {
 		name, configured, expected string
