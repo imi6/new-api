@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -2032,6 +2033,38 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	group.Authorized = true
 	save(true, group)
 	assertQuotes(map[string]float64{"vip": 1})
+
+	t.Run("verified domain preserves owner delisting and platform revocation", func(t *testing.T) {
+		const raw = `{"default":3,"vip":2,"svip":0.4,"auto":1,"free":0}`
+		previous := ratio_setting.GroupRatio2JSONString()
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(raw))
+		t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previous)) })
+
+		tx := db.Begin()
+		require.NoError(t, tx.Error)
+		defer tx.Rollback()
+		locked, err := LockSubsite(tx, site.ID)
+		require.NoError(t, err)
+		require.NoError(t, tx.Save(&Option{Key: "GroupRatio", Value: raw}).Error)
+		other.Authorized = false
+		require.NoError(t, UpdateSubsiteGroups(tx, locked, []SubsiteGroup{other}, true))
+		for range 2 {
+			require.NoError(t, EnsureSubsitePlatformGroupsTx(tx, locked))
+		}
+		quotes, err := getSubsiteQuotes(tx, site.ID, 0)
+		require.NoError(t, err)
+		require.Len(t, quotes, 1)
+		assert.Equal(t, 0.4, quotes["svip"].UserRatio)
+		assert.Equal(t, 0.4, quotes["svip"].FloorRatio)
+		var listings []SubsiteGroup
+		require.NoError(t, tx.Where("site_id = ?", site.ID).Order("group_name").Find(&listings).Error)
+		require.Len(t, listings, 3)
+		assert.Equal(t, "default", listings[0].GroupName)
+		assert.False(t, listings[0].Enabled)
+		assert.Equal(t, 2.0, listings[0].RetailRatio)
+		assert.Equal(t, "vip", listings[2].GroupName)
+		assert.False(t, listings[2].Authorized)
+	})
 }
 
 func verifySubsiteOwnershipAndQuoteImpact(t *testing.T, db *gorm.DB) {

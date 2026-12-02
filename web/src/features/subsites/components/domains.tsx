@@ -41,7 +41,6 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import type { DomainTicket } from '@/features/support-tickets/types'
-import { formatDateTimeStr } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -402,8 +401,10 @@ function DomainPage(props: DomainPageProps & { userId?: number }) {
                   if (
                     (readiness.dns_verified ?? readiness.txt_verified) &&
                     readiness.cname_ready
-                  )
+                  ) {
                     onReady()
+                    verify.mutate(domain.id)
+                  }
                 },
               })
             }
@@ -582,15 +583,16 @@ function DomainCheckHint(props: {
       'A domain recheck failed. Confirm its DNS records, certificate, and proxy settings.'
     )
   }
-  return hint || retrying ? (
+  const awaitingActivation = props.domain.activation_recheck_pending || retrying
+  return hint || awaitingActivation ? (
     <Alert>
       <AlertDescription>
         {hint}
-        {retrying && (
+        {awaitingActivation && (
           <p>
-            {t('Activation is retried automatically until {{time}}.', {
-              time: formatDateTimeStr(new Date(retryUntil)),
-            })}
+            {t(
+              'New custom domains go live on active or pending subsites after all four checks pass. A pending subsite opens automatically at the same time.'
+            )}
           </p>
         )}
         {props.reportSiteId && checks.length > 0 && (
