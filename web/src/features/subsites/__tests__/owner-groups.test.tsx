@@ -67,144 +67,159 @@ function renderGroups(readOnly = false, entries = groups) {
   )
 }
 
-it('applies a common multiplier and enablement only to selected rows before saving once', async () => {
+it('shows both prices and the exact markup for a group found by ID or display name', async () => {
   const user = userEvent.setup()
-  const put = vi.spyOn(api, 'put').mockResolvedValue({
-    data: { success: true, data: null },
-  })
-  renderGroups()
+  renderGroups(false, [
+    {
+      ...groups[0],
+      id: 10,
+      group_name: 'Kiro',
+      platform: '14',
+      display_name: 'Coding',
+      base_ratio: 0.05,
+      retail_ratio: 0.055,
+    },
+    { ...groups[1], id: 21 },
+  ])
 
-  const selectAll = screen.getByRole('checkbox', { name: 'Select all' })
-  await user.click(selectAll)
-  expect(selectAll).toBeChecked()
-  expect(screen.getByText('Invalid group settings')).toBeInTheDocument()
+  const search = screen.getByPlaceholderText(/search.*group.*id/i)
+  await user.type(search, '#10')
+  const row = screen.getByRole('row', { name: /Kiro/ })
+  for (const value of [
+    '#10',
+    'Coding',
+    'Anthropic',
+    '0.05x',
+    '0.055x',
+    '+0.0050x',
+  ]) {
+    expect(within(row).getByText(value)).toBeVisible()
+  }
+  expect(within(row).getByText(/0\.15x/)).toBeVisible()
+  expect(screen.queryByRole('row', { name: /beta/ })).toBeNull()
+  await user.clear(search)
+  await user.type(search, 'coding')
+  expect(screen.getByRole('row', { name: /Kiro/ })).toBeVisible()
+})
 
+it('applies the percentage only to selected rows and caps each price at its own limit', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  renderGroups(false, [
+    { ...groups[0], base_ratio: 0.05, retail_ratio: 0.05 },
+    groups[1],
+    { ...groups[2], base_ratio: 45000, retail_ratio: 45000, enabled: false },
+  ])
+
+  await user.click(screen.getByRole('checkbox', { name: 'Select alpha' }))
   await user.click(screen.getByRole('checkbox', { name: 'Select gamma' }))
-  expect(selectAll).toBePartiallyChecked()
-  expect(screen.getByText('Allowed range: 1.5 to 3')).toBeInTheDocument()
-
-  const multiplier = screen.getByRole('spinbutton', {
-    name: 'Retail multiplier',
-    description: 'Allowed range: 1.5 to 3',
+  const percent = screen.getByRole('spinbutton', {
+    name: 'Markup on platform floor (%)',
   })
-  const apply = screen.getByRole('button', { name: 'Apply to draft' })
-  await user.type(multiplier, '4')
-  expect(apply).toBeDisabled()
-  await user.clear(multiplier)
-  await user.type(multiplier, '2.25')
-  expect(apply).toBeEnabled()
-  await user.click(apply)
-
-  const switches = screen.getAllByRole('switch', { name: 'Enabled' })
-  await user.click(screen.getByRole('button', { name: 'Disable' }))
-  expect(switches[0]).not.toBeChecked()
-  expect(switches[1]).not.toBeChecked()
-  expect(switches[2]).toBeChecked()
-
-  await user.click(screen.getByRole('button', { name: 'Enable' }))
-  expect(switches[0]).toBeChecked()
-  expect(switches[1]).toBeChecked()
-  await user.click(screen.getByRole('button', { name: 'Disable' }))
+  await user.clear(percent)
+  await user.type(percent, '300')
+  await user.click(screen.getByRole('button', { name: 'Apply to 2 groups' }))
+  const confirm = await screen.findByRole('alertdialog')
   expect(put).not.toHaveBeenCalled()
-
-  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await user.click(
+    within(confirm).getByRole('button', { name: 'Save changes' })
+  )
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
   expect(put).toHaveBeenCalledWith('/api/subsites/7/owner/groups', {
     groups: [
-      {
+      expect.objectContaining({
         group_name: 'alpha',
-        display_name: '',
-        description: '',
-        enabled: false,
-        retail_ratio: 2.25,
+        retail_ratio: 0.15,
+        enabled: true,
         revision: 10,
-      },
-      {
-        group_name: 'beta',
-        display_name: '',
-        description: '',
+      }),
+      expect.objectContaining({
+        group_name: 'gamma',
+        retail_ratio: 100000,
         enabled: false,
-        retail_ratio: 2.25,
-        revision: 20,
-      },
+        revision: 30,
+      }),
     ],
   })
-  await waitFor(() => expect(selectAll).not.toBeChecked())
 })
 
-it('keeps group pricing read-only when editing is unavailable', () => {
-  renderGroups(true)
-
-  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
-})
-
-it('limits bulk selection to the filtered groups and saves just the edited quotes', async () => {
+it('confirms publishing at the floor and sends only the chosen hidden group', async () => {
   const user = userEvent.setup()
-  const put = vi.spyOn(api, 'put').mockResolvedValue({
-    data: { success: true, data: null },
-  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
   renderGroups(false, [
     { ...groups[0], enabled: false, configured: true },
-    { ...groups[1], enabled: true, configured: false },
-    groups[2],
+    groups[1],
   ])
-
-  const filter = screen.getByRole('combobox', { name: 'Group visibility' })
-  await user.click(filter)
-  expect(
-    await screen.findByRole('option', { name: 'Visible (2)' })
-  ).toBeVisible()
-  await user.click(screen.getByRole('option', { name: 'Hidden (1)' }))
-  expect(screen.getByRole('checkbox', { name: 'Select alpha' })).toBeVisible()
-  expect(screen.queryByRole('checkbox', { name: 'Select beta' })).toBeNull()
-  expect(screen.queryByRole('checkbox', { name: 'Select gamma' })).toBeNull()
-
-  await user.click(
-    screen.getByRole('checkbox', { name: 'Select filtered groups' })
-  )
-  await user.click(screen.getByRole('button', { name: 'Enable' }))
-  await user.click(screen.getByRole('button', { name: 'Save changes' }))
-  const review = await screen.findByRole('alertdialog', {
+  await user.click(screen.getByRole('button', { name: /^Hidden.*1/ }))
+  expect(screen.queryByRole('row', { name: /beta/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Show alpha' }))
+  const confirm = await screen.findByRole('alertdialog', {
     name: 'Review prices',
   })
-  expect(within(review).getByText('alpha')).toBeVisible()
-  expect(within(review).queryByText('beta')).toBeNull()
   expect(put).not.toHaveBeenCalled()
-  await user.click(within(review).getByRole('button', { name: 'Save changes' }))
+  await user.click(
+    within(confirm).getByRole('button', { name: 'Save changes' })
+  )
   await waitFor(() =>
     expect(put).toHaveBeenCalledWith('/api/subsites/7/owner/groups', {
       groups: [
-        {
+        expect.objectContaining({
           group_name: 'alpha',
-          display_name: '',
-          description: '',
           enabled: true,
           retail_ratio: 1,
           revision: 10,
-        },
+        }),
       ],
     })
   )
 })
 
-it('clears a previous selection when changing the search scope', async () => {
+it('keeps prices searchable without offering write actions in read-only mode', async () => {
   const user = userEvent.setup()
-  renderGroups()
+  renderGroups(true)
+  await user.type(screen.getByPlaceholderText(/search.*group.*id/i), 'beta')
+  expect(screen.getByRole('row', { name: /beta/ })).toBeVisible()
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: /apply to|edit beta|hide beta/i })
+  ).toBeNull()
+})
 
-  await user.click(screen.getByRole('checkbox', { name: 'Select alpha' }))
-  await user.type(
-    screen.getByRole('textbox', {
-      name: 'Search groups by name or description',
-    }),
-    'beta'
+it('accepts the displayed ceiling in the editor and saves the original revision', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  renderGroups(false, [{ ...groups[0], base_ratio: 0.7, retail_ratio: 1 }])
+  await user.click(screen.getByRole('button', { name: 'Edit alpha' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Edit group: alpha',
+  })
+  const price = within(dialog).getByRole('spinbutton', {
+    name: 'Retail multiplier',
+  })
+  const save = within(dialog).getByRole('button', { name: 'Save changes' })
+  await user.clear(price)
+  await user.type(price, '2.2')
+  await user.click(save)
+  await waitFor(() => expect(price).toHaveAttribute('aria-invalid', 'true'))
+  expect(put).not.toHaveBeenCalled()
+  await user.clear(price)
+  await user.type(price, '2.1')
+  await user.click(save)
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/subsites/7/owner/groups', {
+      groups: [
+        expect.objectContaining({
+          group_name: 'alpha',
+          retail_ratio: 0.7 * 3,
+          revision: 10,
+        }),
+      ],
+    })
   )
-  expect(
-    screen.getByRole('checkbox', { name: 'Select beta' })
-  ).not.toBeChecked()
-  expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull()
-  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
-  expect(
-    screen.getByRole('checkbox', { name: 'Select alpha' })
-  ).not.toBeChecked()
 })
