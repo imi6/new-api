@@ -246,6 +246,8 @@ export type SubsiteNotice = Pick<
 > & {
   site_id: number
 }
+export type SubsiteCodeKind = 'standard' | 'bonus'
+type RedeemCodeParams = PageParams & { kind: SubsiteCodeKind }
 export type SubsiteRedeemCode = {
   id: number
   operation_id: number
@@ -254,6 +256,7 @@ export type SubsiteRedeemCode = {
   expires_at: number
   status: string
   used_by: number
+  used_at?: number
   remark?: string
 }
 export type SubsiteSecurityMode = 'inherit' | 'off' | 'custom'
@@ -589,7 +592,7 @@ export const subsiteKeys = {
     ['subsites', 'commission-entries', id, params] as const,
   audit: (id: number, admin: boolean, params: PageParams) =>
     ['subsites', 'audit', id, admin, params] as const,
-  redeemCodes: (id: number, params: PageParams) =>
+  redeemCodes: (id: number, params: RedeemCodeParams) =>
     ['subsites', 'redeem-codes', id, params] as const,
 }
 
@@ -1093,7 +1096,7 @@ export const subsites = {
     read(
       api.post(`${ownerPath(id)}/transfers`, proof.body, proofConfig(proof))
     ),
-  redeemCodes: (id: number, params: PageParams, signal: AbortSignal) =>
+  redeemCodes: (id: number, params: RedeemCodeParams, signal: AbortSignal) =>
     read<SubsitePage<SubsiteRedeemCode>>(
       api.get(`${ownerPath(id)}/redeem-codes`, { params, signal })
     ),

@@ -635,7 +635,7 @@ func TestSubsiteApplicationReviewPasswordVerification(t *testing.T) {
 
 func TestSubsiteDomainDeletePasswordVerification(t *testing.T) {
 	admin, _, owner := setupAdminUserTest(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteAudit{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteDomainCooldown{}, &model.SubsiteAudit{}))
 	previousPasswordLogin := common.PasswordLoginEnabled
 	common.PasswordLoginEnabled = true
 	t.Cleanup(func() { common.PasswordLoginEnabled = previousPasswordLogin })
@@ -704,17 +704,16 @@ func TestSubsiteDomainDeletePasswordVerification(t *testing.T) {
 	wrongDomain := fmt.Sprintf("/api/subsites/%d/owner/domains/%d", site.ID, domains[1].ID)
 	assert.Equal(t, "SECURITY_PROOF_CONTEXT_MISMATCH", request(http.MethodDelete, wrongDomain, ownerToken, proof, body).Code)
 	assert.Equal(t, "SECURITY_PROOF_INVALID", request(http.MethodDelete, ownerPath, otherSession, proof, body).Code)
-	retired := request(http.MethodDelete, ownerPath, ownerToken, proof, body)
-	require.True(t, retired.Success, retired.Message)
+	deleted := request(http.MethodDelete, ownerPath, ownerToken, proof, body)
+	require.True(t, deleted.Success, deleted.Message)
 	assert.Equal(t, "SECURITY_PROOF_CONSUMED", request(http.MethodDelete, ownerPath, ownerToken, proof, body).Code)
 
 	adminAction := fmt.Sprintf("domain_delete/%d", domains[1].ID)
 	adminProof := issueProof(adminToken, adminAction, "enrollment-password")
-	retired = request(http.MethodDelete, adminPath, adminToken, adminProof, body)
-	require.True(t, retired.Success, retired.Message)
+	deleted = request(http.MethodDelete, adminPath, adminToken, adminProof, body)
+	require.True(t, deleted.Success, deleted.Message)
 	for _, domain := range domains {
-		require.NoError(t, model.DB.First(&domain).Error)
-		assert.Equal(t, model.SubsiteDomainRetired, domain.Status)
+		assert.ErrorIs(t, model.DB.First(&model.SubsiteDomain{}, domain.ID).Error, gorm.ErrRecordNotFound)
 	}
 	common.PasswordLoginEnabled = false
 	assert.Equal(t, "SECURITY_METHOD_UNAVAILABLE", verify(ownerToken, scope, ownerAction, "managed-password", site.ID).Code)
