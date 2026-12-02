@@ -29,6 +29,8 @@ type SubsiteDomainCooldown struct {
 	ReuseAfter int64  `gorm:"not null;index"`
 }
 
+var ErrSubsiteAddressReserved = errors.New("subsite address is temporarily reserved")
+
 func subsiteDomainHostHash(host string) string {
 	digest := sha256.Sum256([]byte(host))
 	return hex.EncodeToString(digest[:])
@@ -90,6 +92,33 @@ func PreferredSubsiteDomain(tx *gorm.DB, site *Subsite) (*SubsiteDomain, error) 
 	return &domain, err
 }
 
+// 申请可能先扣费再人工审批，已删除域名的冷却期应在首次扣费前检查。
+func checkSubsiteApplicationAddress(tx *gorm.DB, slug, platformHost string) error {
+	if platformHost == "" {
+		return nil
+	}
+	host, ok := NormalizeSubsiteHost(slug + "." + platformHost)
+	if !ok {
+		return ErrSubsiteInvalid
+	}
+	var domain SubsiteDomain
+	if err := lockForUpdate(tx).Select("status", "retired_at").Where("host = ?", host).Limit(1).Find(&domain).Error; err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	if domain.Status == SubsiteDomainRetired && now < legacySubsiteDomainReuseAfter(domain.RetiredAt) {
+		return ErrSubsiteAddressReserved
+	}
+	var cooldown SubsiteDomainCooldown
+	if err := lockForUpdate(tx).Select("reuse_after").Where("host_hash = ?", subsiteDomainHostHash(host)).Limit(1).Find(&cooldown).Error; err != nil {
+		return err
+	}
+	if now < cooldown.ReuseAfter {
+		return ErrSubsiteAddressReserved
+	}
+	return nil
+}
+
 func AddSubsiteDomainTx(tx *gorm.DB, domain *SubsiteDomain, now time.Time) error {
 	var previous SubsiteDomain
 	err := lockForUpdate(tx).Where("host = ?", domain.Host).Take(&previous).Error
@@ -97,7 +126,7 @@ func AddSubsiteDomainTx(tx *gorm.DB, domain *SubsiteDomain, now time.Time) error
 		return err
 	}
 	if err == nil {
-		if previous.Status != SubsiteDomainRetired || previous.RetiredAt <= 0 || now.Unix()-previous.RetiredAt < int64(subsiteDomainReuseDelay/time.Second) {
+		if previous.Status != SubsiteDomainRetired || now.Unix() < legacySubsiteDomainReuseAfter(previous.RetiredAt) {
 			return ErrSubsiteConflict
 		}
 		// 兼容尚未迁移的旧绑定。到期后连同旧验证记录一起移除。
@@ -155,6 +184,27 @@ func reserveDeletedSubsiteHost(tx *gorm.DB, host string, reuseAfter int64) error
 	return tx.Model(&cooldown).Where("reuse_after < ?", reuseAfter).Update("reuse_after", reuseAfter).Error
 }
 
+func reserveLegacyRetiredSubsiteHost(tx *gorm.DB, domain *SubsiteDomain, now int64) error {
+	// 域名已复用时，旧版会将历史行的主机改为保留的 .invalid 占位名。
+	if domain.Host == "retired-"+strconv.Itoa(domain.ID)+".invalid" {
+		return nil
+	}
+	reuseAfter := legacySubsiteDomainReuseAfter(domain.RetiredAt)
+	if reuseAfter <= now {
+		return nil
+	}
+	return reserveDeletedSubsiteHost(tx, domain.Host, reuseAfter)
+}
+
+func legacySubsiteDomainReuseAfter(retiredAt int64) int64 {
+	// 旧版对缺少退役时间的域名一直禁止重绑。
+	delay := int64(subsiteDomainReuseDelay / time.Second)
+	if retiredAt <= 0 || retiredAt > math.MaxInt64-delay {
+		return math.MaxInt64
+	}
+	return retiredAt + delay
+}
+
 // 旧版把删除记录留在绑定表。每批先保留剩余隔离期，再删除旧记录。
 func migrateRetiredSubsiteDomains(db *gorm.DB, now int64) error {
 	for {
@@ -164,20 +214,8 @@ func migrateRetiredSubsiteDomains(db *gorm.DB, now int64) error {
 				return err
 			}
 			for _, domain := range domains {
-				// 域名已复用时，旧版会将历史行的主机改为保留的 .invalid 占位名。
-				if domain.Host == "retired-"+strconv.Itoa(domain.ID)+".invalid" {
-					continue
-				}
-				// 旧版对缺少退役时间的域名一直禁止重绑。
-				reuseAfter := int64(math.MaxInt64)
-				delay := int64(subsiteDomainReuseDelay / time.Second)
-				if domain.RetiredAt > 0 && domain.RetiredAt <= math.MaxInt64-delay {
-					reuseAfter = domain.RetiredAt + delay
-				}
-				if reuseAfter > now {
-					if err := reserveDeletedSubsiteHost(tx, domain.Host, reuseAfter); err != nil {
-						return err
-					}
+				if err := reserveLegacyRetiredSubsiteHost(tx, &domain, now); err != nil {
+					return err
 				}
 			}
 			if len(domains) == 0 {

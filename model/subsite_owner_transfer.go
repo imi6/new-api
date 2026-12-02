@@ -141,7 +141,12 @@ func readSubsiteOwnerTransferStatus(tx *gorm.DB, site *Subsite) (*SubsiteOwnerTr
 	}
 	result.AvailableCommissionUnits = max(0, balance)
 	result.DebtUnits = max(0, -balance)
-	result.CanTransfer = (site.Status == SubsiteSuspended || site.Status == SubsitePending) && balance == 0 && result.OpenHolds == 0 && result.PendingOrders == 0 &&
-		result.PendingRefunds == 0 && result.OpenTickets == 0 && result.ActiveCodes == 0 && result.OpenWithdrawals == 0 && result.PendingDisputes == 0 && result.PendingCommissions == 0
+	result.CanTransfer = (site.Status == SubsiteSuspended || site.Status == SubsitePending) && !result.hasOutstandingBusiness()
 	return result, nil
+}
+
+func (s *SubsiteOwnerTransferStatus) hasOutstandingBusiness() bool {
+	return s.OpenHolds != 0 || s.PendingOrders != 0 || s.PendingRefunds != 0 || s.OpenTickets != 0 ||
+		s.ActiveCodes != 0 || s.OpenWithdrawals != 0 || s.PendingDisputes != 0 || s.PendingCommissions != 0 ||
+		s.AvailableCommissionUnits != 0 || s.DebtUnits != 0
 }
