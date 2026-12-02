@@ -97,18 +97,26 @@ export const domainSchema = z.object({
   host: z.string().trim().min(1, 'Required').max(253),
 })
 
-export const subsiteGroupsSchema = z.object({
-  groups: z.array(
-    z.object({
-      group_name: z.string(),
-      display_name: z.string().trim().max(128),
-      description: z.string().trim().max(512),
-      enabled: z.boolean(),
-      retail_ratio: z.number().positive().max(100000),
-      sort_order: z.number().int().optional(),
-      revision: z.number().int().nonnegative().optional(),
-    })
-  ),
+const utf8 = new TextEncoder()
+
+export const ownerGroupSchema = z.object({
+  display_name: z
+    .string()
+    .trim()
+    .refine(
+      (value) => utf8.encode(value).length <= 128,
+      'Display names can use up to 128 UTF-8 bytes.'
+    ),
+  description: z
+    .string()
+    .trim()
+    .refine(
+      (value) => utf8.encode(value).length <= 512,
+      'Group descriptions can use up to 512 UTF-8 bytes.'
+    ),
+  enabled: z.boolean(),
+  retail_ratio: z.number().positive().max(100000),
+  sort_order: z.number().int().optional(),
 })
 
 export const reviewSchema = z.object({

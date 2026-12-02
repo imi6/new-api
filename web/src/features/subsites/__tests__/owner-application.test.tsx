@@ -229,7 +229,7 @@ it('asks the user to confirm the quoted deduction before submitting a paid appli
   })
   expect(dialog).toHaveTextContent('deducts $188 from your platform balance')
   expect(dialog).toHaveTextContent(
-    'The application fee will not be returned after approval.'
+    'If an administrator deletes the subsite or revokes its opening, the application fee is refunded to your platform balance.'
   )
   expect(post).not.toHaveBeenCalled()
   await user.click(within(dialog).getByRole('button', { name: 'Continue' }))
@@ -356,3 +356,27 @@ it('omits any fee claim for legacy applications without a fee record', async () 
   expect(screen.queryByText('Application fee waived')).not.toBeInTheDocument()
   expect(screen.queryByText('Application fee reserved')).not.toBeInTheDocument()
 })
+
+it.each(['revoked', 'approved'])(
+  'allows reapplication when there is no owned site and the last application is %s',
+  async (status) => {
+    renderApplication(paidOffer, {
+      application: {
+        ...pendingApplication,
+        status,
+        fee: {
+          charged_quota: 12_500_000,
+          status: status === 'revoked' ? 'refunded' : 'paid',
+        },
+      },
+    })
+
+    expect(
+      await screen.findByRole('textbox', { name: 'Site Name' })
+    ).toBeVisible()
+    if (status === 'revoked') {
+      expect(screen.getByText('Refunded')).toBeVisible()
+      expect(screen.getByText('$25')).toBeVisible()
+    }
+  }
+)

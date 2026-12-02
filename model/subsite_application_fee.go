@@ -199,9 +199,105 @@ func settleSubsiteOpeningFeeTx(tx *gorm.DB, application *SubsiteApplication, app
 		fee.Status = "paid"
 		return 0, tx.Model(&fee).Update("status", fee.Status).Error
 	}
+	return refundSubsiteOpeningFeeTx(tx, application, &fee)
+}
+
+func refundSubsiteOpeningFeeTx(tx *gorm.DB, application *SubsiteApplication, fee *SubsiteOpeningFee) (int, error) {
+	if fee.UserID != application.UserID || fee.ChargedQuota <= 0 || fee.UnpaidQuota < 0 ||
+		fee.UnpaidQuota > fee.ChargedQuota || fee.RefundedAt != 0 {
+		return 0, ErrSubsiteConflict
+	}
+	refundedAt := common.GetTimestamp()
+	result := tx.Model(fee).Where("status = ?", fee.Status).
+		Updates(map[string]any{"status": "refunded", "refunded_at": refundedAt})
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return 0, ErrSubsiteConflict
+	}
 	if err := creditTopUpQuota(tx, fee.UserID, fee.ChargedQuota, fee.ChargedQuota-fee.UnpaidQuota, nil); err != nil {
 		return 0, err
 	}
-	fee.Status, fee.RefundedAt = "refunded", common.GetTimestamp()
-	return fee.ChargedQuota, tx.Model(&fee).Updates(map[string]any{"status": fee.Status, "refunded_at": fee.RefundedAt}).Error
+	fee.Status, fee.RefundedAt = "refunded", refundedAt
+	return fee.ChargedQuota, nil
+}
+
+// FindSubsiteOpeningApproval 从审批审计或通知追溯原申请。直建站没有申请，旧审计可能没有收件人。
+func FindSubsiteOpeningApproval(tx *gorm.DB, siteID int) (applicationID, recipientID int, err error) {
+	if siteID <= 0 {
+		return 0, 0, ErrSubsiteInvalid
+	}
+	var audits []int
+	if err := tx.Model(&SubsiteAudit{}).Where("site_id = ? AND action = ?", siteID, "application_approved").
+		Limit(2).Pluck("subject_id", &audits).Error; err != nil {
+		return 0, 0, err
+	}
+	if len(audits) > 1 || len(audits) == 1 && audits[0] <= 0 {
+		return 0, 0, ErrSubsiteConflict
+	}
+	if len(audits) == 1 {
+		applicationID = audits[0]
+	}
+	var notices []SubsiteNotice
+	if err := tx.Select("subject_id", "recipient_id").Where("site_id = ? AND action = ?", siteID, "application_approved").
+		Limit(2).Find(&notices).Error; err != nil {
+		return 0, 0, err
+	}
+	if len(notices) == 0 {
+		return applicationID, 0, nil
+	}
+	notice := notices[0]
+	if len(notices) != 1 || notice.RecipientID <= 0 || notice.SubjectID <= 0 || applicationID != 0 && applicationID != notice.SubjectID {
+		return 0, 0, ErrSubsiteConflict
+	}
+	return notice.SubjectID, notice.RecipientID, nil
+}
+
+// revokeSubsiteOpeningTx 在撤销事务中关闭原申请，分站转让后仍将费用退给原付款人。
+func revokeSubsiteOpeningTx(tx *gorm.DB, site *Subsite) (applicantID, refundedQuota int, err error) {
+	applicationID, recipientID, err := FindSubsiteOpeningApproval(tx, site.ID)
+	if err != nil || applicationID == 0 {
+		return 0, 0, err
+	}
+	var application SubsiteApplication
+	if err := lockForUpdate(tx).First(&application, applicationID).Error; err != nil {
+		return 0, 0, err
+	}
+	if application.Status != "approved" || application.UserID <= 0 || recipientID != 0 && recipientID != application.UserID {
+		return 0, 0, ErrSubsiteConflict
+	}
+	if err := loadSubsiteOpeningFee(lockForUpdate(tx), &application); err != nil {
+		return 0, 0, err
+	}
+	if fee := application.Fee; fee != nil {
+		if fee.UserID != application.UserID {
+			return 0, 0, ErrSubsiteConflict
+		}
+		switch fee.Status {
+		case "paid":
+			refundedQuota, err = refundSubsiteOpeningFeeTx(tx, &application, fee)
+			if err != nil {
+				return 0, 0, err
+			}
+		case "waived":
+			if fee.ChargedQuota != 0 || fee.UnpaidQuota != 0 {
+				return 0, 0, ErrSubsiteConflict
+			}
+		case "refunded":
+			if fee.RefundedAt <= 0 {
+				return 0, 0, ErrSubsiteConflict
+			}
+		default:
+			return 0, 0, ErrSubsiteConflict
+		}
+	}
+	result := tx.Model(&application).Where("status = ?", "approved").Update("status", "revoked")
+	if result.Error != nil {
+		return 0, 0, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return 0, 0, ErrSubsiteConflict
+	}
+	return application.UserID, refundedQuota, nil
 }
