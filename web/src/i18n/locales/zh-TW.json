@@ -525,6 +525,7 @@
     "Affinity cache settings": "工作階段快取設定",
     "After clicking the button, you'll be asked to authorize the bot": "點擊按鈕後，您將被要求授權機器人",
     "After confirming this step, verify the original payment order and send the refund through its payment provider.": "確認後核對原付款訂單，並透過原付款管道辦理退款。",
+    "After confirming your password, verify with your authenticator or passkey.": "確認密碼後，請使用驗證器或通行金鑰完成驗證。",
     "After conversion": "轉換後",
     "After conversion, expression reservation and rounding rules apply. Effective unit prices are preserved; individual rounded charges may differ.": "轉換後採用計費運算式的預扣與捨入規則。保留目前生效單價，單筆捨入後的費用可能不同。",
     "After deleting it, the built-in plugin of the same name takes over.": "刪除後，由同名的內建外掛接替。",
