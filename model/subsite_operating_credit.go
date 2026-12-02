@@ -13,6 +13,11 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	SubsiteRedeemKindBonus = "bonus"
+	subsiteBonusCodePrefix = "bonus-"
+)
+
 type SubsiteOperatingCredit struct {
 	ID         int64  `json:"id" gorm:"primaryKey"`
 	SiteID     int    `json:"site_id" gorm:"not null;uniqueIndex:uq_subsite_operating_credit,priority:1;index"`
@@ -34,11 +39,13 @@ type SubsiteRedeemCode struct {
 	OperationID int64  `json:"operation_id" gorm:"not null;index"`
 	CodeHash    string `json:"-" gorm:"size:64;not null;uniqueIndex"`
 	Code        string `json:"code,omitempty" gorm:"-"`
+	Kind        string `json:"kind,omitempty" gorm:"size:16"`
 	Quota       int    `json:"quota" gorm:"type:bigint;not null"`
 	CostUnits   int64  `json:"cost_units" gorm:"type:bigint;not null"`
 	ExpiresAt   int64  `json:"expires_at" gorm:"index:idx_subsite_code_expiry,priority:2"`
 	Status      string `json:"status" gorm:"size:16;not null;index:idx_subsite_code_expiry,priority:1"`
 	UsedBy      int    `json:"used_by"`
+	UsedAt      int64  `json:"used_at,omitempty" gorm:"type:bigint;not null;default:0"`
 	Remark      string `json:"remark,omitempty" gorm:"size:200"`
 }
 
@@ -50,7 +57,12 @@ func (code *SubsiteRedeemCode) setCode(value string) {
 func subsiteRedeemCodeValue(operation *SubsiteOperatingCredit, index int) string {
 	// 由固定密钥重建响应，数据库只保存完整兑换码的哈希。
 	input := fmt.Sprintf("new-api/subsite/redeem/v1:%d:%d:%d:%s:%d", operation.SiteID, operation.OwnerID, operation.ID, operation.Reference, index)
-	return common.GenerateHMAC(input)[:32]
+	value := common.GenerateHMAC(input)[:32]
+	if operation.Source == SubsiteRedeemKindBonus {
+		// 旧版只接受 32 位普通码，滚动升级期间也不会把赠金计入普通钱包。
+		return subsiteBonusCodePrefix + value
+	}
+	return value
 }
 
 func SubsitePlatformFundingAvailable() bool {
@@ -67,6 +79,17 @@ func TransferSubsiteOperatingQuota(siteID, ownerID, targetUserID, quota int, sou
 }
 
 func CreateSubsiteRedeemCodes(siteID, ownerID, quota, count int, expiresAt int64, source, reference, remark string) ([]SubsiteRedeemCode, error) {
+	if source != "platform" && source != "commission" {
+		return nil, ErrSubsiteInvalidFinance
+	}
+	return createSubsiteCodeBatch(siteID, ownerID, quota, count, expiresAt, source, reference, remark)
+}
+
+func CreateSubsiteBonusCodes(siteID, ownerID, quota, count int, expiresAt int64, reference, remark string) ([]SubsiteRedeemCode, error) {
+	return createSubsiteCodeBatch(siteID, ownerID, quota, count, expiresAt, SubsiteRedeemKindBonus, reference, remark)
+}
+
+func createSubsiteCodeBatch(siteID, ownerID, quota, count int, expiresAt int64, source, reference, remark string) ([]SubsiteRedeemCode, error) {
 	remark = strings.TrimSpace(remark)
 	if expiresAt < 0 || utf8.RuneCountInString(remark) > 200 {
 		return nil, ErrSubsiteInvalidFinance
@@ -89,8 +112,11 @@ func subsitePlatformQuotaDebitTx(tx *gorm.DB, userID, quota int) error {
 
 func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteRedeemCode, error) {
 	if operation.SiteID <= 0 || operation.OwnerID <= 0 || operation.Count < 1 || operation.Count > 300 ||
-		operation.Quota <= 0 || operation.Quota > common.MaxWalletQuota/operation.Count || !validSubsiteFinancialReference(operation.Reference) ||
-		(operation.Source != "platform" && operation.Source != "commission") {
+		operation.Quota <= 0 || operation.Quota > common.MaxWalletQuota/operation.Count || !validSubsiteFinancialReference(operation.Reference) {
+		return nil, ErrSubsiteInvalidFinance
+	}
+	if operation.Source != "platform" && operation.Source != "commission" &&
+		(operation.Source != SubsiteRedeemKindBonus || operation.UserID != 0) {
 		return nil, ErrSubsiteInvalidFinance
 	}
 	totalQuota := operation.Count * operation.Quota
@@ -166,7 +192,7 @@ func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteR
 				return err
 			}
 			platformDebited = true
-		} else {
+		} else if operation.Source == "commission" {
 			units, err = SubsiteQuotaToMoneyUnits(totalQuota)
 			if err != nil || units == 0 {
 				return ErrSubsiteInvalidFinance
@@ -189,16 +215,21 @@ func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteR
 			return tx.Create(&SubsiteAudit{SiteID: site.ID, ActorID: operation.OwnerID, Action: "operating_transfer", SubjectID: int(operation.ID)}).Error
 		}
 		codes = make([]SubsiteRedeemCode, operation.Count)
+		kind := ""
+		action := "redeem_create"
+		if operation.Source == SubsiteRedeemKindBonus {
+			kind, action = SubsiteRedeemKindBonus, "bonus_create"
+		}
 		for i := range codes {
 			code := &codes[i]
-			*code = SubsiteRedeemCode{SiteID: site.ID, OperationID: operation.ID, Code: subsiteRedeemCodeValue(operation, i), Status: "unused", Quota: operation.Quota, ExpiresAt: operation.ExpiresAt, Remark: operation.Remark}
+			*code = SubsiteRedeemCode{SiteID: site.ID, OperationID: operation.ID, Code: subsiteRedeemCodeValue(operation, i), Status: "unused", Kind: kind, Quota: operation.Quota, ExpiresAt: operation.ExpiresAt, Remark: operation.Remark}
 			code.setCode(code.Code)
 			code.CostUnits = subsiteProportion(units, int64(i+1), int64(operation.Count)) - subsiteProportion(units, int64(i), int64(operation.Count))
 		}
 		if err := tx.CreateInBatches(&codes, 50).Error; err != nil {
 			return err
 		}
-		return tx.Create(&SubsiteAudit{SiteID: site.ID, ActorID: operation.OwnerID, Action: "redeem_create", SubjectID: int(operation.ID)}).Error
+		return tx.Create(&SubsiteAudit{SiteID: site.ID, ActorID: operation.OwnerID, Action: action, SubjectID: int(operation.ID)}).Error
 	})
 	if err == nil && platformDebited {
 		if err := cacheDecrUserQuota(operation.OwnerID, int64(totalQuota)); err != nil {
@@ -228,8 +259,14 @@ func creditSubsiteNonPaymentWalletTx(tx *gorm.DB, siteID, userID, quota int, sou
 }
 
 func RedeemSubsiteCode(siteID, userID int, code string) (int, error) {
-	if siteID <= 0 || userID <= 0 || len(code) != 32 {
-		return 0, ErrSubsiteInvalidFinance
+	quota, _, err := RedeemSubsiteCodeWithKind(siteID, userID, code)
+	return quota, err
+}
+
+func RedeemSubsiteCodeWithKind(siteID, userID int, code string) (int, string, error) {
+	value, bonus := strings.CutPrefix(code, subsiteBonusCodePrefix)
+	if siteID <= 0 || userID <= 0 || len(value) != 32 {
+		return 0, "", ErrSubsiteInvalidFinance
 	}
 	var redeem SubsiteRedeemCode
 	redeem.setCode(code)
@@ -245,18 +282,35 @@ func RedeemSubsiteCode(siteID, userID int, code string) (int, error) {
 		if err := lockForUpdate(tx).Where("site_id = ? AND code_hash = ?", siteID, codeHash).First(&redeem).Error; err != nil {
 			return err
 		}
+		if (bonus && redeem.Kind != SubsiteRedeemKindBonus) || (!bonus && redeem.Kind != "") || redeem.Quota <= 0 || redeem.Quota > common.MaxWalletQuota {
+			return ErrSubsiteInvalidFinance
+		}
 		if redeem.Status == "used" && redeem.UsedBy == userID {
 			return nil
 		}
 		if redeem.Status != "unused" || redeem.ExpiresAt > 0 && redeem.ExpiresAt <= common.GetTimestamp() {
 			return ErrSubsiteFinanceConflict
 		}
-		if err := creditSubsiteOperatingWalletTx(tx, siteID, userID, redeem.Quota, fmt.Sprintf("redeem:%d", redeem.ID)); err != nil {
+		if bonus {
+			wallet, err := lockSubsiteWallet(tx, siteID, userID, true)
+			if err != nil {
+				return err
+			}
+			if redeem.Quota > common.MaxWalletQuota-wallet.BonusAvailable {
+				return ErrWalletQuotaLimitExceeded
+			}
+			if err := tx.Model(wallet).Update("bonus_available", wallet.BonusAvailable+redeem.Quota).Error; err != nil {
+				return err
+			}
+		} else if err := creditSubsiteOperatingWalletTx(tx, siteID, userID, redeem.Quota, fmt.Sprintf("redeem:%d", redeem.ID)); err != nil {
 			return err
 		}
-		return tx.Model(&redeem).Updates(map[string]any{"status": "used", "used_by": userID}).Error
+		return tx.Model(&redeem).Updates(map[string]any{"status": "used", "used_by": userID, "used_at": common.GetTimestamp()}).Error
 	})
-	return redeem.Quota, err
+	if err != nil {
+		return 0, "", err
+	}
+	return redeem.Quota, redeem.Kind, nil
 }
 
 func RevokeSubsiteRedeemCode(siteID, ownerID int, codeID int64) error {
@@ -313,7 +367,11 @@ func closeUnusedSubsiteCode(siteID, ownerID int, codeID int64, expired bool) err
 		if err != nil || expired {
 			return err
 		}
-		return tx.Create(&SubsiteAudit{SiteID: site.ID, ActorID: ownerID, Action: "redeem_revoke", SubjectID: int(redeem.ID)}).Error
+		action := "redeem_revoke"
+		if redeem.Kind == SubsiteRedeemKindBonus {
+			action = "bonus_revoke"
+		}
+		return tx.Create(&SubsiteAudit{SiteID: site.ID, ActorID: ownerID, Action: action, SubjectID: int(redeem.ID)}).Error
 	})
 	if err == nil && restoredQuota != 0 {
 		syncCreditUserQuotaCache(restoreOwnerID, restoredQuota, "subsite redeem code released")
@@ -326,16 +384,23 @@ func releaseSubsiteRedeemCodeTx(tx *gorm.DB, redeem *SubsiteRedeemCode, status s
 	if err = tx.First(&operation, redeem.OperationID).Error; err != nil {
 		return 0, 0, err
 	}
-	if operation.SiteID != redeem.SiteID {
+	if operation.SiteID != redeem.SiteID || (redeem.Kind == SubsiteRedeemKindBonus) != (operation.Source == SubsiteRedeemKindBonus) {
 		return 0, 0, ErrSubsiteFinanceConflict
 	}
-	if operation.Source == "platform" {
+	switch operation.Source {
+	case "platform":
 		if err = creditTopUpQuota(tx, operation.OwnerID, redeem.Quota, redeem.Quota, nil); err != nil {
 			return 0, 0, err
 		}
 		quota, userID = redeem.Quota, operation.OwnerID
-	} else if err = restoreSubsiteCommissionTx(tx, operation.TransferID, redeem.CostUnits); err != nil {
-		return 0, 0, err
+	case "commission":
+		if err = restoreSubsiteCommissionTx(tx, operation.TransferID, redeem.CostUnits); err != nil {
+			return 0, 0, err
+		}
+	case SubsiteRedeemKindBonus:
+		// 赠金发码没有出资扣款，撤销、过期和关站仅改变码状态。
+	default:
+		return 0, 0, ErrSubsiteFinanceConflict
 	}
 	err = tx.Model(redeem).Update("status", status).Error
 	return quota, userID, err
