@@ -525,6 +525,7 @@
     "Affinity cache settings": "Cache d’affinité",
     "After clicking the button, you'll be asked to authorize the bot": "Après avoir cliqué sur le bouton, il vous sera demandé d'autoriser le bot",
     "After confirming this step, verify the original payment order and send the refund through its payment provider.": "Après confirmation, vérifiez la commande initiale et effectuez le remboursement auprès du prestataire de paiement d’origine.",
+    "After confirming your password, verify with your authenticator or passkey.": "Après avoir confirmé votre mot de passe, validez votre identité avec votre application d’authentification ou votre clé d’accès.",
     "After conversion": "Après conversion",
     "After conversion, expression reservation and rounding rules apply. Effective unit prices are preserved; individual rounded charges may differ.": "Après conversion, les règles de réservation et d’arrondi des expressions s’appliquent. Les prix unitaires effectifs sont conservés, mais les montants arrondis peuvent différer.",
     "After deleting it, the built-in plugin of the same name takes over.": "Après la suppression, le plugin intégré du même nom prend le relais.",

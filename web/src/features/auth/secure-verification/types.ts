@@ -126,6 +126,7 @@ export interface VerificationRequirements {
   methods: { method: VerificationMethod; available: boolean; reason?: string }[]
   oauth_providers: { slug: string; name: string }[]
   password_encryption_enabled: boolean
+  password_precheck_available?: boolean
 }
 
 export type VerificationInput =
