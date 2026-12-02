@@ -28,6 +28,8 @@ export function SubsiteStatusBadge(props: { status: string }) {
       return <Badge>{t('Active')}</Badge>
     case 'approved':
       return <Badge>{t('Approved')}</Badge>
+    case 'revoked':
+      return <Badge variant='outline'>{t('Revoked')}</Badge>
     case 'closed':
       return <Badge variant='outline'>{t('Closed')}</Badge>
     case 'retired':

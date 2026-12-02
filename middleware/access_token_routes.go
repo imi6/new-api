@@ -118,6 +118,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/admin/subsites/applications/:id":                                accessTokenSessionRule,
 	"PUT /api/admin/subsites/application-fee":                                  accessTokenSessionRule,
 	"PATCH /api/admin/subsites/:id":                                            accessTokenSessionRule,
+	"DELETE /api/admin/subsites/:id":                                           accessTokenSessionRule,
+	"POST /api/admin/subsites/:id/revoke-opening":                              accessTokenSessionRule,
 	"PUT /api/admin/subsites/:id/groups":                                       accessTokenSessionRule,
 	"PUT /api/admin/subsites/:id/domains/:domainId":                            accessTokenSessionRule,
 	"PUT /api/admin/subsites/:id/domains/:domainId/primary":                    accessTokenSessionRule,
