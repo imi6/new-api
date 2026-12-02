@@ -49,6 +49,8 @@ export function SubsiteAuditPanel({
     application_rejected: t('Reject application'),
     application_closed: t('Close application'),
     site_create: t('Create subsite'),
+    site_delete: t('Delete subsite'),
+    opening_revoke: t('Revoke opening and allow reapplication'),
     brand_update: t('Branding'),
     policy_update: t('Subsite policy'),
     groups_update: t('Group pricing'),
