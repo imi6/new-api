@@ -375,6 +375,7 @@ func setDashboardAuthContext(c *gin.Context, user *model.UserBase, identity serv
 	c.Set("username", user.Username)
 	c.Set("role", user.Role)
 	c.Set("id", user.Id)
+	c.Set(dashboardHomeSiteIDKey, user.HomeSiteID)
 	c.Set("group", user.Group)
 	c.Set("user_group", user.Group)
 	c.Set("use_access_token", useAccessToken)
@@ -383,6 +384,22 @@ func setDashboardAuthContext(c *gin.Context, user *model.UserBase, identity serv
 	c.Set("session_version", identity.SessionVersion)
 	c.Set(authIdentityContextKey, identity)
 	user.WriteContext(c)
+}
+
+const dashboardHomeSiteIDKey = "dashboard_home_site_id"
+
+// SelfAfterSalesSiteID 返回本人售后记录所属的站点。主站接管生效后使用主站范围。
+func SelfAfterSalesSiteID(c *gin.Context) (int, error) {
+	siteID := CurrentSubsiteID(c)
+	homeSiteID := c.GetInt(dashboardHomeSiteIDKey)
+	if siteID != 0 || homeSiteID == 0 {
+		return siteID, nil
+	}
+	accepted, err := model.HasAcceptedSubsiteTakeover(c.Request.Context(), homeSiteID, c.GetInt("id"))
+	if err != nil || accepted {
+		return 0, err
+	}
+	return homeSiteID, nil
 }
 
 // abortWithWebMessage answers a web console request; the web console

@@ -26,6 +26,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
@@ -83,7 +84,7 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		db, _ = newAuditTestDatabase(t, database, dsn)
 	}
 	common.SetDatabaseTypes(databaseType, databaseType)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserIDReservation{}, &model.UserSession{}, &model.AuthFlow{}, &model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteAudit{}, &model.SubsiteNotice{}, &model.SubsiteOAuthIdentity{}, &model.SubsiteTakeover{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.Log{}, &model.AuditLog{}, &model.Token{}, &model.SubsiteRewardPolicy{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserIDReservation{}, &model.UserSession{}, &model.AuthFlow{}, &model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteAudit{}, &model.SubsiteNotice{}, &model.SubsiteOAuthIdentity{}, &model.SubsiteTakeover{}, &model.SubsiteWallet{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.Log{}, &model.AuditLog{}, &model.Token{}, &model.SubsiteRewardPolicy{}))
 	model.DB, model.LOG_DB = db, db
 	common.RedisEnabled, common.SessionCookieSecure = false, true
 	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled, common.PasswordLoginEnabled = true, true, true, true
@@ -120,7 +121,11 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 	router.GET("/api/oauth/subsite/callback/:provider", FinishInheritedSubsiteOAuth)
 	router.GET("/api/oauth/wechat", WeChatAuth)
 	router.GET("/api/oauth/:provider", HandleOAuth)
-	router.GET("/api/user/self", middleware.UserAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/api/user/self", middleware.UserAuth(), GetSelf)
+	router.GET("/api/log/self", middleware.UserAuth(), GetUserLogs)
+	router.GET("/api/log/self/export", middleware.UserAuth(), ExportUserLogs)
+	router.GET("/api/log/self/stat", middleware.UserAuth(), GetLogsSelfStat)
+	router.GET("/api/subscription/self", middleware.UserAuth(), GetSubscriptionSelf)
 	router.GET("/api/user/topup/self", middleware.UserAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	router.POST("/api/user/pay", middleware.UserAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	request := func(method, host, path, body, bearer string, options func(*http.Request)) *httptest.ResponseRecorder {
@@ -439,7 +444,7 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 	})
 
 	login := `{"username":"site_user","password":"Passphrase-for-test"}`
-	logIn := func(host string) (string, *http.Cookie) {
+	logIn := func(host string, wantAfterSalesOnly bool) (string, *http.Cookie) {
 		t.Helper()
 		response := request(http.MethodPost, host, "/api/user/login", login, "", nil)
 		var result struct {
@@ -451,6 +456,7 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 		require.True(t, result.Success, response.Body.String())
 		require.NotEmpty(t, result.Data.AccessToken)
+		assert.Equal(t, strconv.FormatBool(wantAfterSalesOnly), gjson.GetBytes(response.Body.Bytes(), "data.user.subsite_after_sales_only").Raw)
 		for _, cookie := range response.Result().Cookies() {
 			if cookie.Name == "__Host-new_api_refresh" {
 				assert.True(t, cookie.Secure)
@@ -463,15 +469,21 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		t.Fatal("未签发刷新 Cookie")
 		return "", nil
 	}
-	access, cookie := logIn("site.example.com")
-	assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "site.example.com", "/api/user/self", "", access, nil).Code)
+	access, cookie := logIn("site.example.com", false)
+	profile := request(http.MethodGet, "site.example.com", "/api/user/self", "", access, nil)
+	require.Equal(t, http.StatusOK, profile.Code)
+	assert.Equal(t, gjson.False, gjson.GetBytes(profile.Body.Bytes(), "data.subsite_after_sales_only").Type)
 	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "alias.example.com", "/api/user/self", "", access, nil).Code)
 	assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "main.example.com", "/api/user/self", "", access, nil).Code)
 	assert.Equal(t, http.StatusUnauthorized, request(http.MethodPost, "alias.example.com", "/api/user/auth/refresh", "", "", func(req *http.Request) { req.AddCookie(cookie) }).Code)
 	assert.Equal(t, http.StatusOK, request(http.MethodPost, "site.example.com", "/api/user/auth/refresh", "", "", func(req *http.Request) { req.AddCookie(cookie) }).Code)
 	assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodPost, "site.example.com", "/api/user/pay", "", access, nil).Code)
-	mainAccess, _ := logIn("main.example.com")
-	assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "main.example.com", "/api/user/self", "", mainAccess, nil).Code)
+	mainAccess, mainCookie := logIn("main.example.com", true)
+	profile = request(http.MethodGet, "main.example.com", "/api/user/self", "", mainAccess, nil)
+	require.Equal(t, http.StatusOK, profile.Code)
+	assert.Equal(t, gjson.True, gjson.GetBytes(profile.Body.Bytes(), "data.subsite_after_sales_only").Type)
+	refresh := request(http.MethodPost, "main.example.com", "/api/user/auth/refresh", "", "", func(req *http.Request) { req.AddCookie(mainCookie) })
+	assert.Equal(t, gjson.True, gjson.GetBytes(refresh.Body.Bytes(), "data.user.subsite_after_sales_only").Type)
 	assert.Equal(t, http.StatusForbidden, request(http.MethodPost, "main.example.com", "/api/user/pay", "", mainAccess, nil).Code)
 
 	resetToken, err := model.CreateSubsitePasswordReset(ctx, &user)
@@ -590,7 +602,7 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		// 重置后的凭证属于当前域名版本，停用后即使重新开通也不应使用。
 		bundle, err := service.CreateRequestLoginSession(ctx, user.Id, 0, "password", "", "")
 		require.NoError(t, err)
-		assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "site.example.com", "/api/user/self", "", bundle.AccessToken, nil).Code)
+		assert.Equal(t, http.StatusOK, request(http.MethodGet, "site.example.com", "/api/user/self", "", bundle.AccessToken, nil).Code)
 		staleTime := time.Now().Unix()
 		disabled, err := model.RecordSubsiteDomainRecheck(ctx, *domain, false, staleTime)
 		require.NoError(t, err)
@@ -615,17 +627,57 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 	})
 
 	t.Run("platform takeover grants commerce on the platform and retains after-sales access on the original site", func(t *testing.T) {
+		require.NoError(t, db.AutoMigrate(&model.UserSubscription{}))
+		const modelName = "after-sales-scope"
+		now := time.Now().Unix()
+		for _, row := range []struct {
+			userID, siteID, quota int
+			requestID             string
+		}{
+			{user.Id, site.ID, 13, "own-subsite"},
+			{user.Id, 0, 37, "own-platform"},
+			{user.Id + 1, site.ID, 94, "other-user"},
+		} {
+			require.NoError(t, db.Create(&model.Log{UserId: row.userID, SiteID: row.siteID, CreatedAt: now, Type: model.LogTypeConsume, ModelName: modelName, RequestId: row.requestID, Quota: row.quota}).Error)
+			require.NoError(t, db.Create(&model.UserSubscription{UserId: row.userID, SiteID: row.siteID, Status: "active", EndTime: now + 3600}).Error)
+		}
+		checkRecords := func(host, access, wantRequestID string, wantSiteID, wantQuota int) {
+			t.Helper()
+			const query = "?model_name=" + modelName
+			list := request(http.MethodGet, host, "/api/log/self"+query, "", access, nil).Body.Bytes()
+			assert.EqualValues(t, 1, gjson.GetBytes(list, "data.total").Int())
+			assert.Equal(t, wantRequestID, gjson.GetBytes(list, "data.items.0.request_id").String())
+			stat := request(http.MethodGet, host, "/api/log/self/stat"+query, "", access, nil).Body.Bytes()
+			assert.EqualValues(t, wantQuota, gjson.GetBytes(stat, "data.quota").Int())
+			export := request(http.MethodGet, host, "/api/log/self/export"+query, "", access, nil).Body.String()
+			lines := strings.Split(strings.TrimSpace(export), "\n")
+			require.Len(t, lines, 2)
+			assert.Equal(t, wantRequestID, gjson.Get(lines[0], "request_id").String())
+			assert.EqualValues(t, 1, gjson.Get(lines[1], "data.count").Int())
+			subscriptions := request(http.MethodGet, host, "/api/subscription/self", "", access, nil).Body.Bytes()
+			assert.EqualValues(t, 1, gjson.GetBytes(subscriptions, "data.all_subscriptions.#").Int())
+			assert.EqualValues(t, wantSiteID, gjson.GetBytes(subscriptions, "data.all_subscriptions.0.subscription.site_id").Int())
+		}
 		mainCtx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: "main.example.com"})
 		mainSession, err := service.CreateRequestLoginSession(mainCtx, user.Id, 0, "password", "", "")
 		require.NoError(t, err)
+		checkRecords("main.example.com", mainSession.AccessToken, "own-subsite", site.ID, 13)
 		assert.Equal(t, http.StatusForbidden, request(http.MethodPost, "main.example.com", "/api/user/pay", "", mainSession.AccessToken, nil).Code)
 		require.NoError(t, db.Model(site).Update("status", model.SubsiteClosed).Error)
 		require.NoError(t, db.Create(&model.SubsiteTakeover{SiteID: site.ID, UserID: user.Id, AcceptedAt: time.Now().Unix()}).Error)
+		checkRecords("main.example.com", mainSession.AccessToken, "own-platform", 0, 37)
+		profile := request(http.MethodGet, "main.example.com", "/api/user/self", "", mainSession.AccessToken, nil)
+		assert.Equal(t, gjson.False, gjson.GetBytes(profile.Body.Bytes(), "data.subsite_after_sales_only").Type)
+		refresh := request(http.MethodPost, "main.example.com", "/api/user/auth/refresh", "", "", func(req *http.Request) {
+			req.AddCookie(&http.Cookie{Name: "__Host-new_api_refresh", Value: mainSession.RefreshToken})
+		})
+		assert.Equal(t, gjson.False, gjson.GetBytes(refresh.Body.Bytes(), "data.user.subsite_after_sales_only").Type)
 		assert.Equal(t, http.StatusNoContent, request(http.MethodPost, "main.example.com", "/api/user/pay", "", mainSession.AccessToken, nil).Code)
 		require.NoError(t, db.First(domain, domain.ID).Error)
 		localCtx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: "site.example.com", Site: site, Domain: domain})
 		localSession, err := service.CreateRequestLoginSession(localCtx, user.Id, 0, "password", "", "")
 		require.NoError(t, err)
+		checkRecords("site.example.com", localSession.AccessToken, "own-subsite", site.ID, 13)
 		assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "site.example.com", "/api/user/topup/self", "", localSession.AccessToken, nil).Code)
 		assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodPost, "site.example.com", "/api/user/pay", "", localSession.AccessToken, nil).Code)
 	})
