@@ -370,7 +370,8 @@ func createSubsite(tx *gorm.DB, site *Subsite, actor int, platformHost string) e
 		if !ok {
 			return ErrSubsiteInvalid
 		}
-		if err := tx.Create(&SubsiteDomain{SiteID: site.ID, Host: host, Status: SubsitePending, Platform: true}).Error; err != nil {
+		domain := SubsiteDomain{SiteID: site.ID, Host: host, Status: SubsitePending, Platform: true}
+		if err := AddSubsiteDomainTx(tx, &domain, time.Now()); err != nil {
 			return err
 		}
 	}
@@ -474,7 +475,7 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 	}
 	detail.Site = &site
 	detail.PlatformFundingEnabled = SubsitePlatformFundingAvailable()
-	if err := DB.WithContext(ctx).Where("site_id = ?", site.ID).Order("id").Find(&detail.Domains).Error; err != nil {
+	if err := DB.WithContext(ctx).Where("site_id = ? AND status <> ?", site.ID, SubsiteDomainRetired).Order("id").Find(&detail.Domains).Error; err != nil {
 		return nil, err
 	}
 	now := time.Now().Unix()
