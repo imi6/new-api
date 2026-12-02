@@ -16,6 +16,26 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { z } from 'zod'
+
+export const domainTicketSchema = z.object({
+  siteId: z.number().int().positive(),
+  host: z.hostname().max(253),
+  checks: z
+    .array(
+      z.enum([
+        'Domain ownership',
+        'DNS routing',
+        'HTTPS',
+        'Domain routing',
+        'Domain recheck failed',
+      ])
+    )
+    .min(1)
+    .max(4),
+})
+export type DomainTicket = z.infer<typeof domainTicketSchema>
+
 export const TICKET_CATEGORIES = [
   'api_error',
   'topup',

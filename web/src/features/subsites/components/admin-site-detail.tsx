@@ -41,6 +41,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 
 import {
+  domainActivationPollInterval,
   subsites,
   subsiteKeys,
   type Subsite,
@@ -57,6 +58,7 @@ import { SubsiteOwnerTransferPanel } from './owner-transfer'
 import { SubsitePaymentDisputes } from './payment-disputes'
 import { SubsiteRecoveryPanel } from './recovery'
 import { SubsiteRewardPanel } from './rewards'
+import { SubsiteSelfOperated } from './self-operated'
 import { SubsiteStatusBadge } from './status-badge'
 import { SubsiteSubscriptionOfferPanel } from './subscription-offers'
 import { SubsiteSubscriptionOrdersPanel } from './subscription-orders'
@@ -75,6 +77,7 @@ export function AdminSiteDetail(props: { id: number }) {
   const siteQuery = useQuery({
     queryKey: subsiteKeys.adminSite(props.id),
     queryFn: ({ signal }) => subsites.adminDetail(props.id, signal),
+    refetchInterval: ({ state }) => domainActivationPollInterval(state.data),
   })
   const detail = siteQuery.data
   if (siteQuery.isPending) return <LoadingState />
@@ -87,6 +90,7 @@ export function AdminSiteDetail(props: { id: number }) {
     <Tabs key={site.id} defaultValue='settings'>
       <TabsList className='max-w-full justify-start overflow-x-auto'>
         <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
+        <TabsTrigger value='supply'>{t('Self-operated channels')}</TabsTrigger>
         <TabsTrigger value='finance'>{t('Finance')}</TabsTrigger>
         <TabsTrigger value='closure'>{t('Closure reconciliation')}</TabsTrigger>
         <TabsTrigger value='audit'>{t('Audit Logs')}</TabsTrigger>
@@ -103,6 +107,13 @@ export function AdminSiteDetail(props: { id: number }) {
         <AdminSubsiteGroups site={site} groups={detail.groups ?? []} />
         <SubsiteRecoveryPanel siteId={site.id} />
         <SubsiteRewardPanel site={site} />
+      </TabsContent>
+      <TabsContent value='supply'>
+        <SubsiteSelfOperated
+          siteId={site.id}
+          admin
+          readOnly={site.status === 'suspended' || site.status === 'closed'}
+        />
       </TabsContent>
       <TabsContent value='finance' className='grid gap-4'>
         <AdminSubsiteFinance siteId={site.id} />

@@ -74,6 +74,7 @@ interface TicketComposerProps {
   platformReport?: boolean
   allowImageOnly?: boolean
   initialCategory?: TicketCategory
+  initialContent?: string
   disabled?: boolean
   submit: (payload: TicketSubmission) => Promise<unknown>
   onSuccess: () => void | Promise<void>
@@ -110,7 +111,10 @@ export function TicketComposer(props: TicketComposerProps) {
   })
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
-    defaultValues: { category: props.initialCategory ?? 'other', content: '' },
+    defaultValues: {
+      category: props.initialCategory ?? 'other',
+      content: props.initialContent ?? '',
+    },
   })
   const content = form.watch('content')
   const category = form.watch('category')

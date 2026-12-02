@@ -31,6 +31,39 @@ type SubsiteOverview struct {
 	Last30Days                 SubsiteOverviewPeriod `json:"last_30_days"`
 }
 
+type SubsiteMemberWalletStats struct {
+	UserID          int   `json:"-"`
+	AvailableQuota  int64 `json:"available_quota"`
+	SpentQuota      int64 `json:"spent_quota"`
+	SettledRequests int64 `json:"settled_requests"`
+	LastSettledAt   int64 `json:"last_settled_at"`
+}
+
+// ListOwnedSubsiteMemberWalletStats 只汇总当前页成员的个人钱包，余额、争议冻结和结算记录取自同一次主库读取。
+func ListOwnedSubsiteMemberWalletStats(ctx context.Context, siteID, ownerID int, userIDs []int) ([]SubsiteMemberWalletStats, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	db := DB.WithContext(ctx)
+	owned := db.Model(&Subsite{}).Select("id").Where("id = ? AND owner_id = ?", siteID, ownerID)
+	members := db.Model(&User{}).Select("id").Where("home_site_id IN (?) AND id IN ?", owned, userIDs)
+	disputed := db.Model(&SubsiteRechargeBatch{}).Select("user_id, SUM(available) AS quota").
+		Where("site_id = ? AND user_id IN ? AND disputed_at > 0 AND available > 0", siteID, userIDs).Group("user_id")
+	usage := subsiteWalletHoldsWithCorrections(db, siteID).
+		Select("h.user_id, SUM(COALESCE(c.remaining_quota, h.quota)) AS spent, COUNT(*) AS requests, MAX(h.finished_at) AS last_settled_at").
+		Where("h.user_id IN ? AND h.team_id = 0 AND h.status = ?", userIDs, "settled").Group("h.user_id")
+	var rows []SubsiteMemberWalletStats
+	err := db.Table("(?) AS m", members).
+		Joins("LEFT JOIN "+db.NamingStrategy.TableName("SubsiteWallet")+" AS w ON w.user_id = m.id AND w.site_id = ?", siteID).
+		Joins("LEFT JOIN (?) AS d ON d.user_id = m.id", disputed).
+		Joins("LEFT JOIN (?) AS u ON u.user_id = m.id", usage).
+		Select(`m.id AS user_id,
+			CASE WHEN w.available > COALESCE(d.quota, 0) THEN w.available - COALESCE(d.quota, 0) ELSE 0 END AS available_quota,
+			COALESCE(u.spent, 0) AS spent_quota, COALESCE(u.requests, 0) AS settled_requests,
+			COALESCE(u.last_settled_at, 0) AS last_settled_at`).Scan(&rows).Error
+	return rows, err
+}
+
 func GetOwnedSubsiteOverview(ctx context.Context, siteID, ownerID int) (*SubsiteOverview, error) {
 	db := DB.WithContext(ctx)
 	var site Subsite
