@@ -777,16 +777,23 @@ func verifySubsiteDomain(c *gin.Context, checkDomain func(context.Context, model
 			return err
 		}
 		if current.Host != domain.Host || current.TXTName != domain.TXTName || current.TXTValue != domain.TXTValue ||
-			current.Platform != domain.Platform || current.AuthRevision != domain.AuthRevision || current.Status != domain.Status {
+			current.Platform != domain.Platform || current.AuthRevision != domain.AuthRevision {
+			return model.ErrSubsiteConflict
+		}
+		if current.Status != domain.Status {
+			if domain.Status == model.SubsitePending && current.Status == model.SubsiteActive && readiness.FullyVerified() {
+				// 后台已在探测期间启用同一绑定，本次验证也可以成功返回。
+				return nil
+			}
 			return model.ErrSubsiteConflict
 		}
 		// 管理员恢复停用域名时也会暂时置为待启用，仅首次登记的域名允许自助启用。
-		initial := site.Status == model.SubsiteActive && current.Status == model.SubsitePending && current.AuthRevision == model.SubsiteDomainInitialAuthRevision
-		activate := initial && readiness.DNSVerified && readiness.CNAMEReady && readiness.HTTPSReady && readiness.RoutingReady
+		initial := (site.Status == model.SubsitePending || site.Status == model.SubsiteActive) && current.Status == model.SubsitePending && current.AuthRevision == model.SubsiteDomainInitialAuthRevision
+		activate := initial && readiness.FullyVerified()
 		now := time.Now()
 		updates := subsiteDomainCheckFields(readiness, activate, now)
 		if initial && !activate {
-			updates["recheck_at"] = int64(0)
+			updates["recheck_at"] = now.Add(model.SubsiteDomainActivationWindow).Unix()
 			if readiness.DNSVerified && readiness.CNAMEReady {
 				updates["recheck_at"] = now.Add(time.Minute).Unix()
 				readiness.ActivationRetryUntil = now.Add(model.SubsiteDomainActivationWindow).Unix()
@@ -796,7 +803,12 @@ func verifySubsiteDomain(c *gin.Context, checkDomain func(context.Context, model
 			return err
 		}
 		if activate {
-			return tx.Create(&model.SubsiteAudit{SiteID: id, ActorID: actor, Action: "domain_active", SubjectID: current.ID}).Error
+			if err := tx.Create(&model.SubsiteAudit{SiteID: id, ActorID: actor, Action: "domain_active", SubjectID: current.ID}).Error; err != nil {
+				return err
+			}
+		}
+		if readiness.FullyVerified() && (activate || current.Status == model.SubsiteActive) {
+			return model.ActivateSubsiteForVerifiedDomainTx(tx, site, current.ID, actor)
 		}
 		return nil
 	})
@@ -906,7 +918,7 @@ func AdminUpdateSubsiteDomain(c *gin.Context) {
 				verified.Status = model.SubsitePending
 			}
 			readiness := service.CheckSubsiteDomainForActivation(c.Request.Context(), verified)
-			if !readiness.RoutingReady {
+			if !readiness.FullyVerified() {
 				subsiteError(c, model.ErrSubsiteConflict)
 				return
 			}
@@ -936,7 +948,13 @@ func AdminUpdateSubsiteDomain(c *gin.Context) {
 		if req.Status == model.SubsiteDomainDisabled {
 			updates["auth_revision"] = gorm.Expr("auth_revision + ?", 1)
 		}
-		return tx.Model(domain).Updates(updates).Error
+		if err := tx.Model(domain).Updates(updates).Error; err != nil {
+			return err
+		}
+		if req.Status == model.SubsiteActive && !domain.Platform {
+			return model.ActivateSubsiteForVerifiedDomainTx(tx, site, domain.ID, c.GetInt("id"))
+		}
+		return nil
 	})
 	subsiteMutationResult(c, err)
 }

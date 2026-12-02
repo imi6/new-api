@@ -3,11 +3,16 @@ package model
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // SubsiteUserGroup 的存在表示本站用户拥有显式分组设置，可覆盖针对该组的访问和售价。
@@ -132,6 +137,48 @@ func checkSubsiteGroupRevision(proposal, stored SubsiteGroup) error {
 		return ErrSubsiteConflict
 	}
 	return nil
+}
+
+// EnsureSubsitePlatformGroupsTx 为已验证域名补齐平台分组。调用方持有分站锁，已有记录保留人工设置。
+func EnsureSubsitePlatformGroupsTx(tx *gorm.DB, site *Subsite) error {
+	aliases, err := lockGroupRenameAliases(tx)
+	if err != nil {
+		return err
+	}
+	options, err := loadGroupRenameOptionValues(tx, "GroupRatio", "group_ratio_setting.group_ratio")
+	if err != nil {
+		return err
+	}
+	var ratios map[string]float64
+	if raw := options["GroupRatio"]; raw != "" {
+		if err := common.UnmarshalJsonStr(raw, &ratios); err != nil {
+			return err
+		}
+	} else {
+		ratios = ratio_setting.GetGroupRatioCopy()
+	}
+	var existing []string
+	if err := tx.Model(&SubsiteGroup{}).Where("site_id = ?", site.ID).Pluck("group_name", &existing).Error; err != nil {
+		return err
+	}
+	for _, name := range existing {
+		delete(ratios, aliases.LiveNameOf(name))
+	}
+	var groups []SubsiteGroup
+	for _, name := range slices.Sorted(maps.Keys(ratios)) {
+		ratio := ratios[name]
+		if name == "" || name == "auto" || aliases.ReservesName(name) || !validSubsiteRatio(ratio) ||
+			utf8.RuneCountInString(name) > 191 || strings.ContainsRune(name, 0) {
+			continue
+		}
+		group := (SubsiteGroup{}).withPlatformAuthorization(site.ID, SubsiteGroup{GroupName: name, Authorized: true, BaseRatio: ratio})
+		group.Revision = 1
+		groups = append(groups, group)
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&groups, 50).Error
 }
 
 func GetSubsiteQuotes(ctx context.Context, siteID, userID int) (map[string]SubsiteQuote, error) {
