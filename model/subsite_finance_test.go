@@ -52,7 +52,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			common.SetLogDatabaseType(database)
 			common.QuotaPerUnit, common.RedisEnabled, common.BatchUpdateEnabled = 1, false, false
 			initCol()
-			models := []any{&User{}, &Option{}, &TopUp{}, &Log{}, &Subsite{}, &SubsiteApplication{}, &SubsiteOpeningFee{}, &SubsiteAudit{}, &SubsiteNotice{}, &SubsiteDomain{}, &GroupCacheStat{}, &PerfMetric{},
+			models := []any{&User{}, &Option{}, &TopUp{}, &Log{}, &Subsite{}, &SubsiteApplication{}, &SubsiteOpeningFee{}, &SubsiteAudit{}, &SubsiteNotice{}, &SubsiteDomain{}, &SubsiteDomainCooldown{}, &GroupCacheStat{}, &PerfMetric{},
 				&SubsiteOwnerTransfer{}, &SubsiteGroup{}, &SubsiteUserGroup{}, &GroupWatch{}, &GroupWatchEvent{}, &SupportTicket{}, &Task{}, &QuotaData{},
 				&SubsiteSupplyGroup{}, &SubsiteSupplyAccount{}, &SubsiteSupplyMembership{},
 				&SubsiteWallet{}, &SubsiteRechargeBatch{}, &SubsiteWalletHold{}, &SubsiteWalletAllocation{},
@@ -138,11 +138,25 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				{SiteID: previousGroupSiteID, GroupName: "default", DisplayName: "Old listing", Authorized: true, Enabled: true, BaseRatio: 1, RetailRatio: 2, Revision: 7},
 				{SiteID: previousGroupSiteID, GroupName: "vip", Authorized: true, BaseRatio: 1, RetailRatio: 1.5, Revision: 3},
 			}).Error)
+			type previousWallet struct {
+				SiteID    int `gorm:"primaryKey;autoIncrement:false"`
+				UserID    int `gorm:"primaryKey;autoIncrement:false"`
+				Available int `gorm:"type:bigint;not null"`
+				Held      int `gorm:"type:bigint;not null"`
+			}
+			legacyWallets := db.NamingStrategy.TableName("SubsiteWallet")
+			require.NoError(t, db.Table(legacyWallets).AutoMigrate(&previousWallet{}))
+			require.NoError(t, db.Table(legacyWallets).Create(&previousWallet{SiteID: previousGroupSiteID, UserID: 1, Available: 42, Held: 9}).Error)
 			for range 2 {
 				require.NoError(t, migrateSubsiteWithdrawalProof(db))
 				require.NoError(t, db.AutoMigrate(models...))
 				require.NoError(t, dropLegacyGroupCacheIndex(db))
 			}
+			var migratedWallet SubsiteWallet
+			require.NoError(t, db.Where("site_id = ? AND user_id = ?", previousGroupSiteID, 1).First(&migratedWallet).Error)
+			assert.Equal(t, 42, migratedWallet.Available)
+			assert.Equal(t, 9, migratedWallet.Held)
+			assert.Zero(t, migratedWallet.BonusAvailable)
 			verifySubsiteGroupMetrics(t, db)
 			verifySubsiteGroupVisibility(t, db, previousGroupSiteID)
 			verifySubsiteSupplyIsolation(t, db)
@@ -210,7 +224,10 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, previous.ID, preferred.ID)
 				assert.ErrorIs(t, RetireSubsiteDomainTx(db, &override, &previous, true, now), ErrSubsiteConflict)
 				assert.ErrorIs(t, RetireSubsiteDomainTx(db, &site, &previous, false, now), ErrSubsiteConflict)
-				require.NoError(t, RetireSubsiteDomainTx(db, &site, &previous, true, now))
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					return RetireSubsiteDomainTx(tx, &site, &previous, true, now)
+				}))
+				require.ErrorIs(t, db.First(&SubsiteDomain{}, previous.ID).Error, gorm.ErrRecordNotFound)
 				_, _, err = ResolveSubsiteHost(context.Background(), previous.Host)
 				require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 				preferred, err = PreferredSubsiteDomain(db, &override)
@@ -223,10 +240,22 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 					return AddSubsiteDomainTx(tx, &replacement, now.Add(subsiteDomainReuseDelay))
 				}))
-				require.NoError(t, db.First(&previous, previous.ID).Error)
-				assert.Equal(t, replacement.Host, previous.RetiredHost)
-				assert.Empty(t, previous.TXTValue)
 				assert.NotEqual(t, replacement.ID, previous.ID)
+				// 升级两次后保留旧记录剩余的隔离时间，不重新起算。
+				legacy := SubsiteDomain{SiteID: site.ID, Host: "legacy.example.com", Status: SubsiteDomainRetired, RetiredAt: now.Add(-24 * time.Hour).Unix()}
+				require.NoError(t, db.Create(&legacy).Error)
+				for range 2 {
+					require.NoError(t, migrateRetiredSubsiteDomains(db, now.Unix()))
+				}
+				require.ErrorIs(t, db.First(&SubsiteDomain{}, legacy.ID).Error, gorm.ErrRecordNotFound)
+				candidate := SubsiteDomain{SiteID: site.ID, Host: legacy.Host, Status: SubsitePending}
+				until := time.Unix(legacy.RetiredAt, 0).Add(subsiteDomainReuseDelay)
+				require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+					return AddSubsiteDomainTx(tx, &candidate, until.Add(-time.Second))
+				}), ErrSubsiteConflict)
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					return AddSubsiteDomainTx(tx, &candidate, until)
+				}))
 			})
 			member := createRebateTestUser(t, "site-member", User{HomeSiteID: site.ID})
 			verifySubsiteSubscriptionIsolation(t, db, site, member)
@@ -454,6 +483,43 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NoError(t, ExpireSubsiteRedeemCodes())
 			require.NoError(t, db.First(&owner, owner.Id).Error)
 			assert.Equal(t, 30, owner.Quota)
+			t.Run("bonus-codes", func(t *testing.T) {
+				member := createRebateTestUser(t, "bonus-recipient", User{HomeSiteID: site.ID})
+				other := createRebateTestUser(t, "bonus-other", User{HomeSiteID: site.ID})
+				codes, err := CreateSubsiteBonusCodes(site.ID, owner.Id, 3, 3, 0, "bonus-batch", "welcome")
+				require.NoError(t, err)
+				require.Len(t, codes, 3)
+				replay, err := CreateSubsiteBonusCodes(site.ID, owner.Id, 3, 3, 0, "bonus-batch", "welcome")
+				require.NoError(t, err)
+				require.Equal(t, codes, replay)
+				_, err = CreateSubsiteRedeemCodes(site.ID, owner.Id, 3, 3, 0, "platform", "bonus-batch", "welcome")
+				require.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+				assert.ErrorIs(t, TransferSubsiteOperatingQuota(site.ID, owner.Id, member.Id, 3, SubsiteRedeemKindBonus, "bonus-transfer"), ErrSubsiteInvalidFinance)
+				_, _, err = RedeemSubsiteCodeWithKind(site.ID, owner.Id, codes[0].Code)
+				require.ErrorIs(t, err, ErrSubsiteInvalidFinance)
+				for range 2 {
+					quota, kind, err := RedeemSubsiteCodeWithKind(site.ID, member.Id, codes[0].Code)
+					require.NoError(t, err)
+					assert.Equal(t, 3, quota)
+					assert.Equal(t, SubsiteRedeemKindBonus, kind)
+				}
+				_, err = RedeemSubsiteCode(site.ID, other.Id, codes[0].Code)
+				require.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+				require.ErrorIs(t, RevokeSubsiteRedeemCode(site.ID, owner.Id, codes[0].ID), ErrSubsiteFinanceConflict)
+				require.NoError(t, RevokeSubsiteRedeemCode(site.ID, owner.Id, codes[1].ID))
+				require.NoError(t, db.Model(&SubsiteRedeemCode{}).Where("id = ?", codes[2].ID).Update("expires_at", common.GetTimestamp()-1).Error)
+				require.NoError(t, ExpireSubsiteRedeemCodes())
+				for _, code := range codes[1:] {
+					_, err = RedeemSubsiteCode(site.ID, member.Id, code.Code)
+					require.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+				}
+				wallet, err := GetSubsiteWallet(site.ID, member.Id)
+				require.NoError(t, err)
+				assert.Equal(t, 3, wallet.BonusAvailable)
+				assert.Zero(t, wallet.Spendable())
+				require.NoError(t, db.First(&owner, owner.Id).Error)
+				assert.Equal(t, 30, owner.Quota)
+			})
 			currentSettings, err := GetAffiliateCashSettings()
 			require.NoError(t, err)
 			settings, err := SaveAffiliateCashSettings(AffiliateCashSettings{WithdrawalEnabled: true, ExchangeRate: "1.5", MinimumWithdrawal: "1",
