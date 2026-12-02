@@ -65,11 +65,24 @@ func UpdateOwnedSubsiteReferrals(userRate bool) gin.HandlerFunc {
 
 func GetMySubsiteReferral(c *gin.Context) {
 	site := middleware.CurrentSubsite(c)
+	onSubsite := site != nil
 	if site == nil {
-		subsiteError(c, gorm.ErrRecordNotFound)
-		return
+		siteID, err := middleware.SelfAfterSalesSiteID(c)
+		if err != nil {
+			subsiteError(c, err)
+			return
+		}
+		if siteID <= 0 {
+			subsiteError(c, gorm.ErrRecordNotFound)
+			return
+		}
+		site = &model.Subsite{}
+		if err := model.DB.WithContext(c.Request.Context()).Select("id", "status", "mixed_rebates").First(site, siteID).Error; err != nil {
+			subsiteError(c, err)
+			return
+		}
 	}
-	summary, err := model.GetSubsiteReferralSummary(c.Request.Context(), site, c.GetInt("id"), middleware.SubsiteCommerceAvailable(c))
+	summary, err := model.GetSubsiteReferralSummary(c.Request.Context(), site, c.GetInt("id"), onSubsite && middleware.SubsiteCommerceAvailable(c))
 	if err != nil {
 		subsiteError(c, err)
 		return
@@ -78,8 +91,13 @@ func GetMySubsiteReferral(c *gin.Context) {
 }
 
 func ListMySubsiteReferralRecords(c *gin.Context) {
+	siteID, err := middleware.SelfAfterSalesSiteID(c)
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
 	page := common.GetPageQuery(c)
-	if err := model.ListMySubsiteReferralRecords(c.Request.Context(), middleware.CurrentSubsiteID(c), c.GetInt("id"), page); err != nil {
+	if err := model.ListMySubsiteReferralRecords(c.Request.Context(), siteID, c.GetInt("id"), page); err != nil {
 		subsiteError(c, err)
 		return
 	}

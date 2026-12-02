@@ -28,6 +28,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { subsiteKeys, subsites } from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
@@ -56,6 +57,14 @@ export function SubsiteTakeoverCard({
     onSuccess: (result) => {
       if (!result) return
       client.setQueryData(queryKey, result)
+      const auth = useAuthStore.getState().auth
+      if (
+        result.accepted_at > 0 &&
+        auth.user?.id === userId &&
+        auth.user.subsite_after_sales_only
+      ) {
+        auth.setUser({ ...auth.user, subsite_after_sales_only: false })
+      }
       setConfirm(false)
       onAccepted()
       toast.success(t('Platform takeover confirmed'))

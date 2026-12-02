@@ -58,7 +58,12 @@ func GetSubscriptionPlans(c *gin.Context) {
 
 func GetSubscriptionSelf(c *gin.Context) {
 	userId := c.GetInt("id")
-	if siteID := middleware.CurrentSubsiteID(c); siteID != 0 || middleware.SubsiteBoundaryEnabled(c) {
+	siteID, err := middleware.SelfAfterSalesSiteID(c)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if siteID != 0 || middleware.SubsiteBoundaryEnabled(c) {
 		allSubscriptions, err := model.GetUserSubscriptionSummariesForSite(c.Request.Context(), userId, siteID)
 		if err != nil {
 			common.ApiError(c, err)

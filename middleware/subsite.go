@@ -299,7 +299,6 @@ func subsiteDashboardAllowed(c *gin.Context, user *model.UserBase, credential da
 	method, route := c.Request.Method, c.FullPath()
 	if siteID == user.HomeSiteID {
 		return subsiteSecurityRoute(method, route) || subsiteAfterSalesRoute(method, route) ||
-			(method == http.MethodGet && route == "/api/announcements") || (method == http.MethodPost && route == "/api/announcements/read") ||
 			(SubsiteCommerceAvailable(c) && subsiteCommerceDashboardRoute(method, route))
 	}
 	if siteID != 0 {
@@ -350,15 +349,16 @@ func subsiteAfterSalesRoute(method, route string) bool {
 	switch method {
 	case http.MethodGet:
 		switch route {
-		case "/api/user/topup/self", "/api/invoice/self", "/api/invoice/self/:id", "/api/invoice/self/:id/file", "/api/user/self/subsite-referrals",
+		case "/api/user/topup/self", "/api/invoice/self", "/api/invoice/self/:id", "/api/invoice/:id/file", "/api/user/self/subsite-referrals",
 			"/api/user/self/subsite-referrals/records", "/api/subscription/self",
+			"/api/announcements",
 			"/api/log/self", "/api/log/self/stat", "/api/log/self/export",
 			"/api/support/tickets", "/api/support/tickets/reminders", "/api/support/tickets/:id", "/api/support/tickets/:id/attachments/:attachment_id":
 			return true
 		}
 	case http.MethodPost:
 		switch route {
-		case "/api/support/tickets", "/api/support/tickets/:id/messages", "/api/support/tickets/:id/read", "/api/support/tickets/:id/close":
+		case "/api/announcements/read", "/api/support/tickets", "/api/support/tickets/:id/messages", "/api/support/tickets/:id/read", "/api/support/tickets/:id/close":
 			return true
 		}
 	}

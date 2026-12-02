@@ -154,6 +154,24 @@ it('loads all groups in the administrator view', async () => {
   expect(api.get).not.toHaveBeenCalledWith('/api/user/self/groups')
 })
 
+it('filters historical groups in the after-sales view without loading commercial groups', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 5,
+    username: 'subsite-member',
+    role: 1,
+    home_site_id: 7,
+    subsite_after_sales_only: true,
+  })
+  const router = await renderFilter()
+  await userEvent.type(screen.getByRole('combobox', { name: 'Group' }), 'legacy')
+  await userEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({ group: 'legacy' })
+  )
+  expect(api.get).not.toHaveBeenCalledWith('/api/user/self/groups')
+  expect(api.get).not.toHaveBeenCalledWith('/api/group/')
+})
+
 it('confirms a keyboard choice before Enter submits the selected group', async () => {
   const router = await renderFilter()
   const input = screen.getByRole('combobox', { name: 'Group' })
