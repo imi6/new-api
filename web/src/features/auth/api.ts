@@ -178,9 +178,10 @@ export async function createOAuthAuthorization(
   signal?: AbortSignal,
   proofToken?: string,
   telegramBot?: TelegramBotPreferences,
-  turnstile?: string
+  turnstile?: string,
+  affiliateCode?: string
 ): Promise<{ state: string; authorizationUrl?: string }> {
-  const aff = intent === 'login' ? getAffiliateCode() : ''
+  const aff = intent === 'login' ? (affiliateCode ?? getAffiliateCode()) : ''
   const res = await api.post(
     '/api/oauth/state',
     {

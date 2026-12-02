@@ -82,7 +82,7 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		db, _ = newAuditTestDatabase(t, database, dsn)
 	}
 	common.SetDatabaseTypes(databaseType, databaseType)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserIDReservation{}, &model.UserSession{}, &model.AuthFlow{}, &model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteAudit{}, &model.SubsiteNotice{}, &model.SubsiteOAuthIdentity{}, &model.SubsiteTakeover{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.Log{}, &model.AuditLog{}, &model.Token{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserIDReservation{}, &model.UserSession{}, &model.AuthFlow{}, &model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteAudit{}, &model.SubsiteNotice{}, &model.SubsiteOAuthIdentity{}, &model.SubsiteTakeover{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.Log{}, &model.AuditLog{}, &model.Token{}, &model.SubsiteRewardPolicy{}))
 	model.DB, model.LOG_DB = db, db
 	common.RedisEnabled, common.SessionCookieSecure = false, true
 	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled, common.PasswordLoginEnabled = true, true, true, true
@@ -303,25 +303,41 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		assert.Contains(t, request(http.MethodPost, platformDomain.Host, "/api/user/reset", string(payload), "", nil).Body.String(), "invalid or has expired")
 	})
 	t.Run("OAuth registration keeps only the inviter from its own site", func(t *testing.T) {
+		t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+		require.NoError(t, db.Model(site).Update("mixed_rebates", true).Error)
+		require.NoError(t, model.SaveSubsiteRewardPolicy(site.ID, site.OwnerID, model.SubsiteRewardPolicy{ConsumeRebateBPS: 500, ConsumeRebateDailyLimit: 5000, ConsumeRebateTotalLimit: 5000}))
 		inviter := model.User{Username: "platform-inviter", AffCode: "MAIN", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
 		require.NoError(t, db.Transaction(inviter.CreateWithReservedID))
 		require.NoError(t, db.Model(&model.User{}).Where("id = ?", user.Id).Update("aff_code", "SITE").Error)
 		for _, trial := range []struct {
-			code string
-			want int
+			code, provider string
+			want           int
 		}{
-			{code: "MAIN", want: 0},
-			{code: "SITE", want: user.Id},
+			{code: "MAIN", provider: "github", want: 0},
+			{code: "SITE", provider: "github", want: user.Id},
+			{code: "SITE", provider: "linuxdo", want: user.Id},
 		} {
-			candidate := &model.User{Username: "oauth-" + trial.code, Email: trial.code + "@example.com"}
+			candidate := &model.User{Username: "oauth-" + trial.code + "-" + trial.provider, Email: trial.code + "-" + trial.provider + "@example.com"}
 			err := db.Transaction(func(tx *gorm.DB) error {
-				_, err := model.ResolveSubsiteOAuthUser(tx, site.ID, "github", site.OAuthConfigVersion("github"), "subject-"+trial.code, trial.code, candidate)
+				_, err := model.ResolveSubsiteOAuthUser(tx, site.ID, trial.provider, site.OAuthConfigVersion(trial.provider), "subject-"+trial.code, trial.code, candidate)
 				return err
 			})
 			require.NoError(t, err)
 			assert.Equal(t, trial.want, candidate.InviterId)
 			assert.Zero(t, candidate.Quota)
 		}
+		settings, err := model.GetOwnedSubsiteReferralSettings(context.Background(), site.ID, site.OwnerID)
+		require.NoError(t, err)
+		require.NoError(t, model.UpdateOwnedSubsiteReferral(context.Background(), site.ID, site.OwnerID, 0, model.SubsiteReferralUpdate{Enabled: new(false), Version: settings.Version}))
+		candidate := &model.User{Username: "oauth-site-paused", Email: "site-paused@example.com"}
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			_, err := model.ResolveSubsiteOAuthUser(tx, site.ID, "github", site.OAuthConfigVersion("github"), "subject-site-paused", "SITE", candidate)
+			return err
+		}))
+		assert.Zero(t, candidate.InviterId)
+		passwordUser := &model.User{Username: "password-paused", HomeSiteID: site.ID, Password: "Passphrase-for-test"}
+		require.NoError(t, passwordUser.InsertSubsiteRegistrant(context.Background(), "SITE"))
+		assert.Zero(t, passwordUser.InviterId)
 	})
 	t.Run("Linux DO registration requires a one-time platform email code on the originating domain", func(t *testing.T) {
 		const browser = "enrollment-browser"

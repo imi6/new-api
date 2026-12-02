@@ -17,6 +17,7 @@ type SubsiteApplicationFeeSettings struct {
 	MinimumPaidQuota    int    `json:"minimum_paid_quota"`
 	FeeQuota            int    `json:"fee_quota"`
 	ApplicationEnabled  *bool  `json:"application_enabled"`
+	AutomaticApproval   *bool  `json:"automatic_approval,omitempty"`
 	Version             *int64 `json:"version"`
 	DefaultMixedRebates *bool  `json:"default_mixed_rebates,omitempty"`
 }
@@ -56,6 +57,9 @@ func readSubsiteApplicationFeeSettings(tx *gorm.DB) (SubsiteApplicationFeeSettin
 	if settings.ApplicationEnabled == nil {
 		settings.ApplicationEnabled = new(true)
 	}
+	if settings.AutomaticApproval == nil {
+		settings.AutomaticApproval = new(true)
+	}
 	if settings.DefaultMixedRebates == nil {
 		settings.DefaultMixedRebates = new(false)
 	}
@@ -86,6 +90,9 @@ func SaveSubsiteApplicationFeeSettings(ctx context.Context, actor int, settings 
 		}
 		if settings.ApplicationEnabled == nil {
 			settings.ApplicationEnabled = current.ApplicationEnabled
+		}
+		if settings.AutomaticApproval == nil {
+			settings.AutomaticApproval = current.AutomaticApproval
 		}
 		if settings.DefaultMixedRebates == nil {
 			settings.DefaultMixedRebates = current.DefaultMixedRebates

@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { GroupLabelsContext } from '@/components/group-labels-context'
 import { PublicLayout } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
+import { Markdown } from '@/components/ui/markdown'
 import { apiKeyGroupPlatform } from '@/features/keys/lib/api-key-group-platforms'
 
 import {
@@ -56,6 +57,7 @@ export function Pricing() {
     endpointMap,
     autoGroups,
     modelOrder,
+    modelPlazaDescription,
     isLoading,
     priceRate,
     usdExchangeRate,
@@ -210,6 +212,15 @@ export function Pricing() {
                 )}
               </p>
             </header>
+
+            {modelPlazaDescription && (
+              <section
+                aria-label={t('Model Square pricing description')}
+                className='bg-card mb-4 rounded-lg border px-4 py-4 sm:mb-6 sm:px-6'
+              >
+                <Markdown textOnly>{modelPlazaDescription}</Markdown>
+              </section>
+            )}
 
             {/* Small screens open the same filters from the toolbar instead. */}
             <PricingSidebar
