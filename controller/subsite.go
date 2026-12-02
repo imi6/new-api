@@ -440,8 +440,13 @@ func AdminUpdateSubsite(c *gin.Context) {
 				if err := model.ListedSubsiteGroups(tx, id).Count(&groups).Error; err != nil {
 					return err
 				}
-				if domains == 0 || groups == 0 {
-					return model.ErrSubsiteConflict
+				switch {
+				case domains == 0 && groups == 0:
+					return common.NewMessage("Enable at least one domain and authorize and enable at least one group before activating this subsite.")
+				case domains == 0:
+					return common.NewMessage("Enable at least one domain before activating this subsite.")
+				case groups == 0:
+					return common.NewMessage("Authorize and enable at least one group before activating this subsite.")
 				}
 			case model.SubsiteSuspended:
 				if site.Status != model.SubsiteActive {
@@ -502,6 +507,11 @@ func AdminUpdateSubsite(c *gin.Context) {
 		}
 		return tx.Save(site).Error
 	})
+	var reason *common.Message
+	if errors.As(err, &reason) {
+		common.ApiErrorStatus(c, http.StatusConflict, reason)
+		return
+	}
 	subsiteMutationResult(c, err)
 }
 
