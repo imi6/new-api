@@ -405,6 +405,7 @@ func migrateDB() error {
 		&SubsiteApplication{},
 		&SubsiteOpeningFee{},
 		&SubsiteDomain{},
+		&SubsiteDomainCooldown{},
 		&SubsiteOAuthIdentity{},
 		&SubsiteGroup{},
 		&SubsiteSupplyGroup{},
@@ -467,6 +468,9 @@ func migrateDB() error {
 	)
 	if err != nil {
 		return err
+	}
+	if err := migrateRetiredSubsiteDomains(DB, common.GetTimestamp()); err != nil {
+		return fmt.Errorf("migrate retired subsite domains: %w", err)
 	}
 	if err := InitializeSupportTicketReminders(DB); err != nil {
 		return fmt.Errorf("initialize support ticket reminders: %w", err)
