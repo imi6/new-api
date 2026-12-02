@@ -406,6 +406,77 @@ it('discards a late proof after cancellation and prevents a duplicate submission
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 })
 
+it('continues with the enrolled factor after a successful password check and releases only its proof', async () => {
+  const operation = {
+    scope: 'channel.key.read',
+    context: { channel_id: 17 },
+  } as const
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...passwordRequirements,
+        scope: operation.scope,
+        methods: [{ method: '2fa', available: true }],
+        password_precheck_available: true,
+      },
+    },
+  })
+  const proof: SecurityProof = {
+    proof_token: 'channel-proof',
+    method: '2fa',
+    scope: operation.scope,
+    expires_at: Math.floor(Date.now() / 1000) + 300,
+  }
+  const posts = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          scope: operation.scope,
+          additional_verification_required: true,
+        },
+      },
+    })
+    .mockResolvedValueOnce({ data: { success: true, data: proof } })
+  const result = vi.fn()
+  const user = userEvent.setup()
+  render(<Harness operation={operation} onResult={result} />)
+  await user.click(screen.getByText('Protected action'))
+  await user.click(await screen.findByRole('tab', { name: 'Password' }))
+  await user.type(
+    screen.getByLabelText('Password', { selector: 'input' }),
+    'correct'
+  )
+  await user.keyboard('{Enter}')
+  await waitFor(() =>
+    expect(
+      screen.getByRole('tab', { name: 'Authenticator code' })
+    ).toHaveAttribute('aria-selected', 'true')
+  )
+  expect(posts).toHaveBeenCalledExactlyOnceWith(
+    '/api/verify',
+    {
+      ...operation,
+      method: 'password',
+      password: 'correct',
+      password_precheck: true,
+    },
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  )
+  expect(result).not.toHaveBeenCalled()
+  expect(
+    screen.queryByRole('tab', { name: 'Password' })
+  ).not.toBeInTheDocument()
+  await user.type(
+    screen.getByLabelText('Authenticator code or backup code'),
+    '123456'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  await waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith(proof))
+})
+
 it('does not reopen after a cancelled method query finishes', async () => {
   const reply = pendingResponse<{
     data: { success: boolean; data: VerificationRequirements }
@@ -435,6 +506,7 @@ it('keeps an enrolled Passkey unavailable when this browser cannot use it', asyn
       data: {
         ...passwordRequirements,
         methods: [{ method: 'passkey', available: true }],
+        password_precheck_available: true,
       },
     },
   })

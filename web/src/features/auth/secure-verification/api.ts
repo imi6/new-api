@@ -64,7 +64,15 @@ export async function checkVerificationMethods(
     ),
     isPasskeySupported(),
   ])
-  return withDeviceAvailability(requirements, passkeySupported)
+  const available = withDeviceAvailability(requirements, passkeySupported)
+  available.password_precheck_available =
+    requirements.password_precheck_available === true &&
+    available.methods.some(
+      (option) =>
+        option.available &&
+        (option.method === 'passkey' || option.method === '2fa')
+    )
+  return available
 }
 
 function withDeviceAvailability(
@@ -199,6 +207,57 @@ export async function verifyLogin(
   return result
 }
 
+async function submitVerificationPassword(
+  password: string,
+  operation: VerificationOperation,
+  passwordEncryptionEnabled: boolean,
+  signal: AbortSignal,
+  precheck: boolean
+) {
+  const fields = passwordEncryptionEnabled
+    ? await encryptPassword(password)
+    : { password }
+  signal.throwIfAborted()
+  return api.post(
+    '/api/verify',
+    {
+      method: 'password',
+      scope: operation.scope,
+      ...(operation.context ? { context: operation.context } : {}),
+      ...(precheck ? { password_precheck: true } : {}),
+      ...fields,
+    },
+    { ...authRequestOptions, signal }
+  )
+}
+
+export async function precheckVerificationPassword(
+  password: string,
+  operation: VerificationOperation,
+  passwordEncryptionEnabled: boolean,
+  signal: AbortSignal
+): Promise<void> {
+  const result = await authResult<{
+    additional_verification_required: boolean
+    scope: SecurityProofScope
+  }>(
+    submitVerificationPassword(
+      password,
+      operation,
+      passwordEncryptionEnabled,
+      signal,
+      true
+    )
+  )
+  signal.throwIfAborted()
+  if (
+    result?.additional_verification_required !== true ||
+    result.scope !== operation.scope
+  ) {
+    throw new AuthOperationError('Verification failed. Please try again.')
+  }
+}
+
 export async function verify(
   input: VerificationInput,
   operation: VerificationOperation,
@@ -238,20 +297,17 @@ export async function verify(
           )
         )
         break
-      case 'password': {
-        const passwordFields = passwordEncryptionEnabled
-          ? await encryptPassword(input.password)
-          : { password: input.password }
-        signal.throwIfAborted()
+      case 'password':
         proof = await authResult<SecurityProof>(
-          api.post(
-            '/api/verify',
-            { method: input.method, ...operationFields, ...passwordFields },
-            { ...authRequestOptions, signal }
+          submitVerificationPassword(
+            input.password,
+            operation,
+            passwordEncryptionEnabled,
+            signal,
+            false
           )
         )
         break
-      }
       case 'passkey':
         proof = await verifyPasskey(operation, signal, input.rpID, onDomains)
         break

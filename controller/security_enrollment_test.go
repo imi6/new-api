@@ -425,6 +425,44 @@ func decodeSecurityEnrollmentResponse(t *testing.T, response *httptest.ResponseR
 	return body
 }
 
+func TestSubsiteGroupAuthorizationWithPassword(t *testing.T) {
+	operator, _, _ := setupAdminUserTest(t)
+	previousPasswordLogin := common.PasswordLoginEnabled
+	common.PasswordLoginEnabled = true
+	t.Cleanup(func() { common.PasswordLoginEnabled = previousPasswordLogin })
+	_, credential := createAccessTokenTestSession(t, operator.Id, "subsite-groups")
+	router := newAccessTokenTestRouter()
+	admin := router.Group("/api/admin/subsites", middleware.RootAuth(), SubsiteBrowserSession)
+	admin.PUT("/:id/groups", SubsiteProof("groups_update", true), func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+	const body = `{"groups":[{"group_name":"Claude","authorized":true,"base_ratio":1.4}]}`
+	const path = "/api/admin/subsites/7/groups"
+	const scope = service.VerificationScopeSubsiteAction
+	methods := decodeSecurityEnrollmentResponse(t, accessTokenRequest(router, http.MethodGet, "/api/verify/methods?scope="+scope, credential, "", ""))
+	require.True(t, methods.Success, methods.Message)
+	var requirements service.VerificationRequirements
+	require.NoError(t, common.Unmarshal(methods.Data, &requirements))
+	require.Contains(t, requirements.Methods, service.VerificationMethodOption{Method: service.VerificationMethodPassword, Available: true})
+	input, err := common.Marshal(gin.H{
+		"method": service.VerificationMethodPassword, "scope": scope, "password": "enrollment-password",
+		"context": service.SubsiteActionContext{SiteID: 7, Action: "groups_update", Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(body)))},
+	})
+	require.NoError(t, err)
+	result := decodeSecurityEnrollmentResponse(t, accessTokenRequest(router, http.MethodPost, "/api/verify", credential, "", string(input)))
+	require.True(t, result.Success, result.Message)
+	var proof service.SecurityProof
+	require.NoError(t, common.Unmarshal(result.Data, &proof))
+	require.NotEmpty(t, proof.ProofToken)
+	put := func(path, body string) *httptest.ResponseRecorder {
+		return accessTokenRequest(router, http.MethodPut, path, credential, proof.ProofToken, body)
+	}
+	assert.Equal(t, "SECURITY_PROOF_CONTEXT_MISMATCH", decodeSecurityEnrollmentResponse(t, put("/api/admin/subsites/8/groups", body)).Code)
+	assert.Equal(t, "SECURITY_PROOF_CONTEXT_MISMATCH", decodeSecurityEnrollmentResponse(t, put(path, strings.Replace(body, "1.4", "1.5", 1))).Code)
+	require.Equal(t, http.StatusNoContent, put(path, body).Code)
+	assert.Equal(t, "SECURITY_PROOF_CONSUMED", decodeSecurityEnrollmentResponse(t, put(path, body)).Code)
+}
+
 func TestSubsiteApplicationFeePasswordVerification(t *testing.T) {
 	operator, identity, other := setupAdminUserTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.SubsiteAudit{}))
@@ -483,7 +521,11 @@ func TestSubsiteApplicationFeePasswordVerification(t *testing.T) {
 	assert.Equal(t, "SECURITY_VERIFICATION_FAILED", verify(credential, scope, "application_fee", "wrong-password", feeBody).Code)
 	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", verify(otherSession.AccessToken, scope, "application_fee", "managed-password", feeBody).Code)
 	assert.False(t, verify(pat, scope, "application_fee", "enrollment-password", feeBody).Success)
-	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(credential, service.VerificationScopeSubsiteAction, "admin_create", "enrollment-password", feeBody).Code)
+	createResult := verify(credential, service.VerificationScopeSubsiteAction, "admin_create", "enrollment-password", feeBody)
+	require.True(t, createResult.Success, createResult.Message)
+	var createProof service.SecurityProof
+	require.NoError(t, common.Unmarshal(createResult.Data, &createProof))
+	assert.Equal(t, http.StatusNoContent, accessTokenRequest(router, http.MethodPost, "/api/admin/subsites", credential, createProof.ProofToken, feeBody).Code)
 	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(credential, scope, "admin_create", "enrollment-password", feeBody).Code)
 
 	response := verify(credential, scope, "application_fee", "enrollment-password", feeBody)
@@ -601,7 +643,8 @@ func TestSubsiteApplicationReviewPasswordVerification(t *testing.T) {
 	assert.False(t, verify(pat, scope, approveAction, "enrollment-password", approveBody).Success)
 	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(credential, scope, "admin_create", "enrollment-password", approveBody).Code)
 	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(credential, scope, "application_review/0", "enrollment-password", approveBody).Code)
-	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(credential, service.VerificationScopeSubsiteAction, approveAction, "enrollment-password", approveBody).Code)
+	genericProof := issueProof(service.VerificationScopeSubsiteAction, approveAction, approveBody)
+	assert.Equal(t, "SECURITY_PROOF_SCOPE_MISMATCH", request(http.MethodPost, approvePath, credential, genericProof, approveBody).Code)
 	feeProof := issueProof(service.VerificationScopeSubsiteApplicationFee, "application_fee", approveBody)
 	assert.Equal(t, "SECURITY_PROOF_SCOPE_MISMATCH", request(http.MethodPost, approvePath, credential, feeProof, approveBody).Code)
 
@@ -694,7 +737,11 @@ func TestSubsiteDomainDeletePasswordVerification(t *testing.T) {
 	assert.Equal(t, "SECURITY_VERIFICATION_FAILED", verify(ownerToken, scope, ownerAction, "wrong-password", site.ID).Code)
 	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(ownerToken, scope, "domain_delete/0", "managed-password", site.ID).Code)
 	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(ownerToken, scope, ownerAction, "managed-password", 0).Code)
-	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(ownerToken, service.VerificationScopeSubsiteAction, ownerAction, "managed-password", site.ID).Code)
+	genericResult := verify(ownerToken, service.VerificationScopeSubsiteAction, ownerAction, "managed-password", site.ID)
+	require.True(t, genericResult.Success, genericResult.Message)
+	var genericProof service.SecurityProof
+	require.NoError(t, common.Unmarshal(genericResult.Data, &genericProof))
+	assert.Equal(t, "SECURITY_PROOF_SCOPE_MISMATCH", request(http.MethodDelete, ownerPath, ownerToken, genericProof.ProofToken, body).Code)
 	assert.False(t, verify(pat, scope, ownerAction, "managed-password", site.ID).Success)
 
 	proof := issueProof(ownerToken, ownerAction, "managed-password")
@@ -1160,6 +1207,90 @@ func TestSecurityEnrollmentChannelProofRejectsMismatchesBeforeConsumption(t *tes
 	assert.Positive(t, authorization.ProofID)
 	_, err = service.ConsumeOperationProof(proof.ProofToken, identity, operation)
 	assert.ErrorIs(t, err, service.ErrProofConsumed)
+}
+
+func TestChannelKeyPasswordVerification(t *testing.T) {
+	operator, identity, other := setupAdminUserTest(t)
+	previousPasswordLogin := common.PasswordLoginEnabled
+	common.PasswordLoginEnabled = true
+	t.Cleanup(func() { common.PasswordLoginEnabled = previousPasswordLogin })
+	_, otherToken := createAccessTokenTestSession(t, other.Id, "channel-key")
+	router := newAccessTokenTestRouter()
+	const body = `{"method":"password","scope":"channel.key.read","context":{"channel_id":123},"password":"enrollment-password"}`
+	forbidden := accessTokenRequest(router, http.MethodPost, "/api/verify", otherToken, "", strings.Replace(body, "enrollment-password", "managed-password", 1))
+	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", decodeSecurityEnrollmentResponse(t, forbidden).Code)
+
+	response := securityEnrollmentRequest(http.MethodPost, "/api/verify", body, "", identity, UniversalVerify)
+	result := decodeSecurityEnrollmentResponse(t, response)
+	require.True(t, result.Success, result.Message)
+	var proof service.SecurityProof
+	require.NoError(t, common.Unmarshal(result.Data, &proof))
+	require.NotEmpty(t, proof.ProofToken)
+	operation := service.VerificationOperation{Scope: service.VerificationScopeChannelKeyRead, Context: []byte(`{"channel_id":123}`)}
+	authorization, err := service.ConsumeOperationProof(proof.ProofToken, identity, operation)
+	require.NoError(t, err)
+	assert.Equal(t, "password", authorization.Method)
+
+	requirements, err := service.GetVerificationRequirements(identity, service.VerificationScopePasskeyDelete)
+	require.NoError(t, err)
+	assert.Empty(t, requirements.Methods)
+	common.PasswordLoginEnabled = false
+	response = securityEnrollmentRequest(http.MethodPost, "/api/verify", body, "", identity, UniversalVerify)
+	assert.Equal(t, "SECURITY_METHOD_UNAVAILABLE", decodeSecurityEnrollmentResponse(t, response).Code)
+	common.PasswordLoginEnabled = true
+	require.NoError(t, model.DB.Model(operator).Update("password", "").Error)
+	requirements, err = service.GetVerificationRequirements(identity, service.VerificationScopeChannelKeyRead)
+	require.NoError(t, err)
+	assert.Empty(t, requirements.Methods)
+}
+
+func TestSecurityPasswordPrecheckRequiresEnrolledFactor(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	previousPasswordLogin := common.PasswordLoginEnabled
+	common.PasswordLoginEnabled = true
+	t.Cleanup(func() { common.PasswordLoginEnabled = previousPasswordLogin })
+	twoFA := &model.TwoFA{UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}
+	require.NoError(t, model.DB.Create(twoFA).Error)
+	_, credential := createAccessTokenTestSession(t, user.Id, "password-precheck")
+	pat, _ := createScopedAccessToken(t, user.Id, 0, "account_security:write")
+	router := newAccessTokenTestRouter()
+	const scope = service.VerificationScopeTwoFADisable
+	const body = `{"method":"password","password_precheck":true,"scope":"2fa.disable","password":"enrollment-password"}`
+	verify := func(credential, body string) securityEnrollmentResponse {
+		t.Helper()
+		return decodeSecurityEnrollmentResponse(t, accessTokenRequest(router, http.MethodPost, "/api/verify", credential, "", body))
+	}
+	requirements, err := service.GetVerificationRequirements(identity, scope)
+	require.NoError(t, err)
+	require.True(t, requirements.PasswordPrecheckAvailable)
+	assert.Equal(t, "SECURITY_VERIFICATION_FAILED", verify(credential, strings.Replace(body, "enrollment-password", "wrong-password", 1)).Code)
+	assert.Equal(t, "SECURITY_CONTEXT_INVALID", verify(credential, strings.Replace(body, "2fa.disable", "channel.key.read", 1)).Code)
+	assert.Equal(t, "SECURITY_PROOF_METHOD_MISMATCH", verify(credential, strings.Replace(body, "true", "false", 1)).Code)
+	assert.False(t, verify(pat, body).Success)
+	common.PasswordLoginEncryptionEnabled = true
+	assert.Equal(t, "SECURITY_VERIFICATION_FAILED", verify(credential, body).Code)
+	common.PasswordLoginEncryptionEnabled = false
+	result := verify(credential, body)
+	require.True(t, result.Success, result.Message)
+	var data map[string]any
+	require.NoError(t, common.Unmarshal(result.Data, &data))
+	assert.Equal(t, true, data["additional_verification_required"])
+	assert.Equal(t, scope, data["scope"])
+	assert.NotContains(t, data, "proof_token")
+	disable := accessTokenRequest(router, http.MethodPost, "/api/user/2fa/disable", credential, "", "{}")
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", decodeSecurityEnrollmentResponse(t, disable).Code)
+
+	common.PasswordLoginEnabled = false
+	requirements, err = service.GetVerificationRequirements(identity, scope)
+	require.NoError(t, err)
+	assert.False(t, requirements.PasswordPrecheckAvailable)
+	assert.False(t, verify(credential, body).Success)
+	common.PasswordLoginEnabled = true
+	require.NoError(t, model.DB.Model(twoFA).Update("locked_until", time.Now().Add(time.Hour)).Error)
+	requirements, err = service.GetVerificationRequirements(identity, scope)
+	require.NoError(t, err)
+	assert.False(t, requirements.PasswordPrecheckAvailable)
+	assert.False(t, verify(credential, body).Success)
 }
 
 func TestSecurityEnrollmentProofConcurrentConsumption(t *testing.T) {
