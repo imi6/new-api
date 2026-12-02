@@ -169,12 +169,23 @@ func UniversalVerify(c *gin.Context) {
 		writeAccountStatusError(c, http.StatusUnauthorized, "The current sign-in method does not support security verification")
 		return
 	}
-	var request service.VerificationInput
+	var request struct {
+		service.VerificationInput
+		PasswordPrecheck bool `json:"password_precheck"`
+	}
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	proof, err := service.VerifySecurityInput(identity, request)
+	if request.PasswordPrecheck {
+		if err := service.PrecheckSecurityPassword(identity, request.VerificationInput); err != nil {
+			writeSecurityOperationError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"additional_verification_required": true, "scope": request.Scope})
+		return
+	}
+	proof, err := service.VerifySecurityInput(identity, request.VerificationInput)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
