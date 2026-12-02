@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -103,7 +104,12 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	router.Use(boundary)
-	router.GET("/api/status", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/api/status", GetStatus)
+	router.GET("/api/setup", GetSetup)
+	router.POST("/api/setup", PostSetup)
+	router.GET("/api/notice", GetNotice)
+	router.GET("/api/home_page_content", GetHomePageContent)
+	router.GET("/api/verification", middleware.TurnstileCheck(), SendEmailVerification)
 	router.POST("/api/user/register", Register)
 	router.POST("/api/user/login", Login)
 	router.POST("/api/user/auth/refresh", RefreshAuth)
@@ -134,12 +140,42 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		req.Header.Set("X-Forwarded-Host", "main.example.com")
 	}).Code)
 	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, "disabled.example.com", "/api/status", "", "", nil).Code)
-	assert.Equal(t, http.StatusNoContent, request(http.MethodGet, "api.example.com", "/api/status", "", "", nil).Code)
+	assert.Equal(t, http.StatusOK, request(http.MethodGet, "api.example.com", "/api/status", "", "", nil).Code)
 	proof := request(http.MethodGet, "site.example.com", "/.well-known/newapi-subsite", "", "", nil)
 	assert.Equal(t, http.StatusNoContent, proof.Code)
 	assert.Equal(t, "newapi-domain-proof", proof.Header().Get("X-NewAPI-Subsite-Verification"))
 	assert.Equal(t, "no-store", proof.Header().Get("Cache-Control"))
 	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, "unknown.example.com", "/.well-known/newapi-subsite", "", "", nil).Code)
+	t.Run("public page can start without exposing platform content or setup", func(t *testing.T) {
+		previousSetup := constant.Setup
+		constant.Setup = false
+		t.Cleanup(func() { constant.Setup = previousSetup })
+		common.OptionMapRWMutex.Lock()
+		previousOptions := common.OptionMap
+		common.OptionMap = map[string]string{"Notice": "main notice", "HomePageContent": "main homepage"}
+		common.OptionMapRWMutex.Unlock()
+		t.Cleanup(func() {
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap = previousOptions
+			common.OptionMapRWMutex.Unlock()
+		})
+
+		setup := request(http.MethodGet, "site.example.com", "/api/setup?t=1", "", "", nil)
+		require.Equal(t, http.StatusOK, setup.Code)
+		assert.JSONEq(t, `{"success":true,"data":{"status":true,"root_init":false,"database_type":""}}`, setup.Body.String())
+		assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodPost, "site.example.com", "/api/setup", "{}", "", nil).Code)
+		for path, value := range map[string]string{"/api/notice": "main notice", "/api/home_page_content": "main homepage"} {
+			tenant := request(http.MethodGet, "site.example.com", path, "", "", nil)
+			require.Equal(t, http.StatusOK, tenant.Code)
+			assert.JSONEq(t, `{"success":true,"message":"","data":""}`, tenant.Body.String())
+			assert.Equal(t, "no-store", tenant.Header().Get("Cache-Control"))
+			main := request(http.MethodGet, "main.example.com", path, "", "", nil)
+			require.Equal(t, http.StatusOK, main.Code)
+			var payload publicContentResponse
+			require.NoError(t, common.Unmarshal(main.Body.Bytes(), &payload))
+			assert.Equal(t, value, payload.Data)
+		}
+	})
 	t.Run("GitHub flow binds browser and exact domain", func(t *testing.T) {
 		response := request(http.MethodPost, "site.example.com", "/api/oauth/state", `{"provider":"github","intent":"login"}`, "", nil)
 		var result struct {
@@ -258,6 +294,33 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		assert.NotContains(t, request(http.MethodGet, "site.example.com", stalePath, "", "", withCookie).Body.String(), `"success":true`)
 	})
 
+	t.Run("password signup follows the platform email verification setting", func(t *testing.T) {
+		oldEmail, oldCaptcha := common.EmailVerificationEnabled, common.TurnstileCheckEnabled
+		t.Cleanup(func() {
+			common.EmailVerificationEnabled, common.TurnstileCheckEnabled = oldEmail, oldCaptcha
+			require.NoError(t, db.Model(site).Update("mail_mode", "").Error)
+		})
+		require.NoError(t, db.Model(site).Update("mail_mode", "off").Error)
+		const host = "site.example.com"
+		const payload = `{"username":"site_no_mail","password":"Passphrase-for-test","email":"unverified@example.com","home_site_id":999}`
+		assert.Contains(t, request(http.MethodPost, host, "/api/user/register", payload, "", nil).Body.String(), `"success":false`)
+		common.EmailVerificationEnabled = false
+		status := request(http.MethodGet, host, "/api/status", "", "", nil)
+		require.Equal(t, http.StatusOK, status.Code)
+		assert.Contains(t, status.Body.String(), `"register_enabled":true`)
+		assert.Contains(t, status.Body.String(), `"password_register_enabled":true`)
+		assert.Contains(t, status.Body.String(), `"email_verification":false`)
+		// 邮箱验证关闭时，发码请求可直接结束。传入无效地址也不应进入邮件处理。
+		assert.Contains(t, request(http.MethodGet, host, "/api/verification?email=invalid", "", "", nil).Body.String(), `"success":true`)
+		common.TurnstileCheckEnabled = true
+		assert.Contains(t, request(http.MethodPost, host, "/api/user/register", payload, "", nil).Body.String(), "Turnstile token is empty")
+		common.TurnstileCheckEnabled = false
+		require.Contains(t, request(http.MethodPost, host, "/api/user/register", payload, "", nil).Body.String(), `"success":true`)
+		var account model.User
+		require.NoError(t, db.First(&account, "username = ?", "site_no_mail").Error)
+		assert.Equal(t, site.ID, account.HomeSiteID)
+		assert.Empty(t, account.Email)
+	})
 	const email = "subsite-user@example.com"
 	ctx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: "site.example.com", Site: site, Domain: domain})
 	mailKey := model.SubsiteVerificationKey(ctx, email)

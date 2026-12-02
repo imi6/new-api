@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { useStatus } from '@/hooks/use-status'
 
 import { AuthLayout } from '../auth-layout'
+import { canShowSignUp } from '../lib/registration'
 import { ForgotPasswordForm } from './components/forgot-password-form'
 
 export function ForgotPassword() {
@@ -31,10 +32,7 @@ export function ForgotPassword() {
     status?.password_login_enabled ??
     status?.data?.password_login_enabled ??
     true
-  const showSignUp =
-    passwordLoginEnabled &&
-    !status?.self_use_mode_enabled &&
-    (status?.register_enabled ?? status?.data?.register_enabled ?? true)
+  const showSignUp = passwordLoginEnabled && canShowSignUp(status)
   return (
     <AuthLayout>
       <div className='w-full space-y-8'>

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -41,13 +42,14 @@ func (handler subsiteDomainRecheckHandler) Run(ctx context.Context, task *model.
 			finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, result, err)
 			return
 		}
-		disabled, err := model.RecordSubsiteDomainRecheck(ctx, domain, readiness.RoutingReady, common.GetTimestamp())
+		ready := readiness.FullyVerified()
+		disabled, err := model.RecordSubsiteDomainRecheck(ctx, domain, ready, common.GetTimestamp())
 		if err != nil {
 			finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, result, err)
 			return
 		}
 		result["checked"]++
-		if !readiness.RoutingReady {
+		if !ready {
 			result["failed"]++
 		}
 		if disabled {
@@ -57,7 +59,8 @@ func (handler subsiteDomainRecheckHandler) Run(ctx context.Context, task *model.
 	// 先完成在用域名的常规复查，再使用单独的名额处理首次签发。
 	pending, err := model.NextSubsiteDomainActivationRetry(ctx, time.Now())
 	if err == nil && pending != nil {
-		readiness := service.CheckSubsiteDomain(ctx, *pending)
+		// 首次握手可能触发 Caddy 签发证书，使用与站长主动验证相同的等待时间。
+		readiness := service.CheckSubsiteDomainForActivation(ctx, *pending)
 		if err = ctx.Err(); err == nil {
 			err = applySubsiteDomainActivationRetry(ctx, *pending, readiness, time.Now())
 		}
@@ -73,32 +76,42 @@ func applySubsiteDomainActivationRetry(ctx context.Context, snapshot model.Subsi
 	return model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 先锁站点再更新域名，与人工启停、删除及站点状态变更保持相同的加锁顺序。
 		site, err := model.LockSubsite(tx, snapshot.SiteID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if site.Status != model.SubsiteActive || snapshot.VerifiedAt <= now.Add(-model.SubsiteDomainActivationWindow).Unix() ||
-			snapshot.RecheckAt <= 0 || snapshot.RecheckAt > now.Unix() {
+		if (site.Status != model.SubsitePending && site.Status != model.SubsiteActive) || snapshot.RecheckAt > now.Unix() {
 			return nil
 		}
-		activate := readiness.DNSVerified && readiness.CNAMEReady && readiness.HTTPSReady && readiness.RoutingReady
+		activate := readiness.FullyVerified()
 		updates := subsiteDomainCheckFields(readiness, activate, now)
 		if !activate {
-			updates["recheck_at"] = int64(0)
+			// DNS 未就绪或首次快速复查期结束后，继续低频检查，避免证书延迟导致分站永久待确认。
+			next := now.Add(model.SubsiteDomainActivationWindow).Unix()
 			if readiness.DNSVerified && readiness.CNAMEReady {
-				// 保留原验证时间，保证重启或多次失败不会延长重试窗口。
-				updates["verified_at"] = snapshot.VerifiedAt
-				next := now.Add(model.SubsiteDomainRecheckInterval)
-				if next.Unix() < snapshot.VerifiedAt+int64(model.SubsiteDomainActivationWindow/time.Second) {
-					updates["recheck_at"] = next.Unix()
+				verifiedAt := snapshot.VerifiedAt
+				if verifiedAt <= 0 || snapshot.CNAMEReadyAt <= 0 {
+					verifiedAt = now.Unix()
+				}
+				updates["verified_at"] = verifiedAt
+				until := verifiedAt + int64(model.SubsiteDomainActivationWindow/time.Second)
+				if now.Unix() < until {
+					next = min(now.Add(model.SubsiteDomainRecheckInterval).Unix(), until)
 				}
 			}
+			updates["recheck_at"] = next
 		}
 		result := tx.Model(&model.SubsiteDomain{}).
 			Where("id = ? AND site_id = ? AND status = ? AND platform = ? AND auth_revision = ?", snapshot.ID, snapshot.SiteID, model.SubsitePending, false, model.SubsiteDomainInitialAuthRevision).
-			Where("host = ? AND txt_value = ? AND verified_at = ? AND cname_ready_at > 0 AND recheck_at = ?", snapshot.Host, snapshot.TXTValue, snapshot.VerifiedAt, snapshot.RecheckAt).Updates(updates)
+			Where("host = ? AND txt_name = ? AND txt_value = ? AND recheck_at = ?", snapshot.Host, snapshot.TXTName, snapshot.TXTValue, snapshot.RecheckAt).Updates(updates)
 		if result.Error != nil || result.RowsAffected == 0 || !activate {
 			return result.Error
 		}
-		return tx.Create(&model.SubsiteAudit{SiteID: site.ID, Action: "domain_active", SubjectID: snapshot.ID}).Error
+		if err := tx.Create(&model.SubsiteAudit{SiteID: site.ID, Action: "domain_active", SubjectID: snapshot.ID}).Error; err != nil {
+			return err
+		}
+		return model.ActivateSubsiteForVerifiedDomainTx(tx, site, snapshot.ID, 0)
 	})
 }
