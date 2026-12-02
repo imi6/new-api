@@ -84,7 +84,7 @@ func reverseSubsiteRebateTx(tx *gorm.DB, rebate *SubsiteInvitationRebate, capUni
 
 func snapshotSubsiteRebateTx(tx *gorm.DB, hold *SubsiteWalletHold) error {
 	policy, err := readSubsiteRewardPolicy(tx, hold.SiteID)
-	if err != nil || policy.ConsumeRebateBPS == 0 {
+	if err != nil || !policy.referralsEnabled() {
 		return err
 	}
 	var user User
@@ -102,8 +102,12 @@ func snapshotSubsiteRebateTx(tx *gorm.DB, hold *SubsiteWalletHold) error {
 	if err != nil {
 		return err
 	}
+	rate, err := effectiveSubsiteReferralRate(tx, policy, inviter.Id)
+	if err != nil || rate == 0 {
+		return err
+	}
 	hold.RebateInviterID = inviter.Id
-	hold.RebateBPS = policy.ConsumeRebateBPS
+	hold.RebateBPS = rate
 	hold.RebateDailyLimit = policy.ConsumeRebateDailyLimit
 	hold.RebateTotalLimit = policy.ConsumeRebateTotalLimit
 	return nil
