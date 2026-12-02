@@ -39,7 +39,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import {
@@ -52,6 +52,7 @@ import {
 } from '@/components/ui/select'
 import { useStatus } from '@/hooks/use-status'
 import { formatDateTimeStr } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getTickets, submitTicket, ticketQueryKey } from './api'
@@ -63,19 +64,27 @@ import { TicketDetailDialog } from './ticket-detail-dialog'
 import { TicketStatusBadge } from './ticket-status-badge'
 import {
   TICKET_CATEGORIES,
+  type DomainTicket,
   type SupportTicket,
   type TicketCategory,
   type TicketFilters,
   type TicketStatus,
 } from './types'
-import { useTicketReminders } from './use-ticket-reminders'
+import {
+  ticketRemindersDenied,
+  useTicketReminders,
+} from './use-ticket-reminders'
 
 const EMPTY_TICKETS: SupportTicket[] = []
 const STATUS_OPTIONS: TicketStatus[] = ['open', 'waiting_user', 'closed']
 
-export function SupportTickets(
-  props: { invoiceRequested?: boolean; onInvoiceRequestClose?: () => void } = {}
-) {
+type TicketRequestProps = {
+  invoiceRequested?: boolean
+  domainReport?: DomainTicket
+  onRequestClose?: () => void
+}
+
+export function SupportTickets(props: TicketRequestProps = {}) {
   const userId = useAuthStore((state) => state.auth.user?.id)
   if (!userId) return null
   return (
@@ -89,26 +98,31 @@ export function SupportTicketManagement() {
   return <TicketWorkspace key={userId} userId={userId} admin />
 }
 
-export function SubsiteTicketManagement({ siteId }: { siteId: number }) {
+export function SubsiteTicketManagement(props: {
+  siteId: number
+  active: boolean
+}) {
   const userId = useAuthStore((state) => state.auth.user?.id)
   if (!userId) return null
   return (
     <TicketWorkspace
-      key={`${userId}:${siteId}`}
+      key={`${userId}:${props.siteId}:${props.active}`}
       userId={userId}
       admin
-      siteId={siteId}
+      siteId={props.siteId}
+      listEnabled={props.active}
     />
   )
 }
 
-function TicketWorkspace(props: {
-  userId: number
-  admin: boolean
-  siteId?: number
-  invoiceRequested?: boolean
-  onInvoiceRequestClose?: () => void
-}) {
+function TicketWorkspace(
+  props: TicketRequestProps & {
+    userId: number
+    admin: boolean
+    siteId?: number
+    listEnabled?: boolean
+  }
+) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const { status } = useStatus()
@@ -132,14 +146,31 @@ function TicketWorkspace(props: {
   const isSubsite = props.siteId !== undefined
   const invoiceAvailable = !props.admin && Boolean(status?.subsite_id)
   const invoiceRequested = invoiceAvailable && props.invoiceRequested
+  const report = props.domainReport
+  const requested = invoiceRequested || Boolean(report)
+  const platformSiteId = props.siteId ?? report?.siteId
+  const draftContent =
+    report &&
+    [
+      t('Domain verification issue for {{host}}', { host: report.host }),
+      ...report.checks.map((check) => `- ${t(check)}`),
+    ].join('\n')
+  function closeComposer() {
+    setCreateOpen(false)
+    if (requested) props.onRequestClose?.()
+  }
   const canDelete = props.admin && !isSubsite
+  const listEnabled = props.listEnabled ?? true
   const rootKey = ticketQueryKey(props.userId, props.admin, props.siteId)
   const query = useQuery({
     queryKey: [...rootKey, 'list', filters],
     queryFn: ({ signal }) =>
       getTickets(props.admin, filters, signal, props.siteId),
     staleTime: 15_000,
-    refetchInterval: 30_000,
+    enabled: listEnabled,
+    retry: false,
+    refetchInterval: (current) =>
+      ticketRemindersDenied(current.state.error) ? false : 30_000,
     meta: { errorToast: false, errorRedirect: false },
   })
   const tickets = query.data?.items ?? EMPTY_TICKETS
@@ -295,10 +326,20 @@ function TicketWorkspace(props: {
   ]
 
   let content: ReactNode = <LoadingState />
-  if (query.isError) {
+  if (!listEnabled) {
+    content = (
+      <EmptyState
+        bordered
+        icon={LifeBuoy}
+        title={t(
+          'Customer tickets are available while your subsite is active.'
+        )}
+      />
+    )
+  } else if (query.isError) {
     content = (
       <ErrorState
-        description={t('Failed to load')}
+        description={getServerErrorMessage(query.error, t('Failed to load'))}
         onRetry={() => void query.refetch()}
       />
     )
@@ -353,19 +394,21 @@ function TicketWorkspace(props: {
 
   const actions = (
     <>
-      <Button
-        type='button'
-        size='sm'
-        variant='outline'
-        onClick={() => void query.refetch()}
-        disabled={query.isFetching}
-      >
-        <RefreshCw
-          className={query.isFetching ? 'animate-spin' : undefined}
-          aria-hidden='true'
-        />
-        {t('Refresh')}
-      </Button>
+      {listEnabled && (
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          onClick={() => void query.refetch()}
+          disabled={query.isFetching}
+        >
+          <RefreshCw
+            className={query.isFetching ? 'animate-spin' : undefined}
+            aria-hidden='true'
+          />
+          {t('Refresh')}
+        </Button>
+      )}
       {(!props.admin || isSubsite) && (
         <Button type='button' size='sm' onClick={() => setCreateOpen(true)}>
           <Plus aria-hidden='true' />
@@ -382,7 +425,11 @@ function TicketWorkspace(props: {
             {t('Support hours: 09:00–22:00 daily. Replies will appear here.')}
           </p>
         )}
-        <div className='flex flex-wrap items-center gap-3'>
+        <div
+          className={
+            listEnabled ? 'flex flex-wrap items-center gap-3' : 'hidden'
+          }
+        >
           <Select
             items={filterStatusItems}
             value={filters.status || 'all'}
@@ -505,9 +552,11 @@ function TicketWorkspace(props: {
           </DataTableBulkActions>
         )}
         {content}
-        {query.data && (query.data.total > 0 || filters.page > 1) && (
-          <DataTablePagination table={table} />
-        )}
+        {listEnabled &&
+          query.data &&
+          (query.data.total > 0 || filters.page > 1) && (
+            <DataTablePagination table={table} />
+          )}
       </div>
       {canDelete && deleteTargets && (
         <TicketDeleteDialog
@@ -522,39 +571,35 @@ function TicketWorkspace(props: {
           }}
         />
       )}
-      {(createOpen || invoiceRequested) && (
+      {(createOpen || requested) && (
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open && !createBusy) {
-              setCreateOpen(false)
-              if (invoiceRequested) props.onInvoiceRequestClose?.()
-            }
+            if (!open && !createBusy) closeComposer()
           }}
           title={
-            isSubsite ? t('Contact platform support') : t('Submit a ticket')
+            platformSiteId
+              ? t('Contact platform support')
+              : t('Submit a ticket')
           }
           contentClassName='sm:max-w-xl'
           showCloseButton={!createBusy}
         >
           <TicketComposer
-            key={invoiceRequested ? 'invoice' : 'default'}
+            key={report?.host ?? (invoiceRequested ? 'invoice' : 'default')}
             creating
             invoiceAvailable={invoiceAvailable}
-            platformReport={isSubsite}
+            platformReport={platformSiteId !== undefined}
+            initialContent={draftContent}
             initialCategory={invoiceRequested ? 'invoice' : undefined}
-            submit={(payload) => submitTicket(payload, props.siteId)}
+            submit={(payload) => submitTicket(payload, platformSiteId)}
             onBusyChange={setCreateBusy}
-            onCancel={() => {
-              setCreateOpen(false)
-              if (invoiceRequested) props.onInvoiceRequestClose?.()
-            }}
+            onCancel={closeComposer}
             onSuccess={async () => {
               await client.invalidateQueries({
                 queryKey: ticketQueryKey(props.userId, false),
               })
-              setCreateOpen(false)
-              if (invoiceRequested) props.onInvoiceRequestClose?.()
+              closeComposer()
               if (!isSubsite) {
                 setFilters((previous) => ({ ...previous, page: 1, status: '' }))
               }
@@ -570,19 +615,20 @@ function TicketWorkspace(props: {
       <div className='space-y-4'>
         <div className='flex flex-wrap items-center gap-2'>
           {actions}
-          <Button
-            variant='outline'
-            size='sm'
-            render={<Link to='/support-tickets' />}
+          <Link
+            to='/support-tickets'
+            className={buttonVariants({ variant: 'outline', size: 'sm' })}
           >
             {t('My support tickets')}
-          </Button>
+          </Link>
         </div>
-        <SubsiteTicketReminders
-          siteId={props.siteId}
-          userId={props.userId}
-          onOpen={setDetailId}
-        />
+        {listEnabled && (
+          <SubsiteTicketReminders
+            siteId={props.siteId}
+            userId={props.userId}
+            onOpen={setDetailId}
+          />
+        )}
         {workspace}
         {detailId !== null && (
           <TicketDetailDialog
@@ -618,8 +664,10 @@ function SubsiteTicketReminders({
   onOpen: (ticketId: number) => void
 }) {
   const { t } = useTranslation()
-  const { data } = useTicketReminders(userId, true, true, siteId)
-  if (!data?.unread_count || !data.items.length) return null
+  const { data, error } = useTicketReminders(userId, true, true, siteId)
+  if (ticketRemindersDenied(error) || !data?.unread_count || !data.items.length) {
+    return null
+  }
   return (
     <div className='bg-muted/50 flex flex-wrap items-center gap-2 rounded-lg border p-3'>
       <span className='text-sm font-medium'>{t('Unread tickets')}</span>

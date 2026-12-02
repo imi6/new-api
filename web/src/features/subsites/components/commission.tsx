@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -32,9 +32,11 @@ import { Form } from '@/components/ui/form'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import { formatTimestamp } from '@/lib/format'
 
 import { subsites, subsiteKeys, type Subsite } from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
+import { SubsiteTable } from './subsite-table'
 import { TextField } from './text-field'
 
 const unitsPerUsd = 1_000_000
@@ -60,6 +62,14 @@ export function SubsiteCommissionPanel({ site }: { site: Subsite }) {
   const commission = useQuery({
     queryKey: subsiteKeys.commission(site.id),
     queryFn: ({ signal }) => subsites.ownerCommission(site.id, signal),
+  })
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
+  const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
+  const entries = useQuery({
+    queryKey: subsiteKeys.commissionEntries(site.id, params),
+    queryFn: ({ signal }) =>
+      subsites.commissionEntries(site.id, params, signal),
+    enabled: commission.isSuccess,
   })
   const transfer = useMutation({
     mutationFn: async ({ amount }: z.infer<typeof transferSchema>) => {
@@ -101,6 +111,12 @@ export function SubsiteCommissionPanel({ site }: { site: Subsite }) {
   })
   const summary = commission.data
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const money = (units: number) =>
+    formatBillingCurrencyFromUSD(units / unitsPerUsd, {
+      locale,
+      digitsLarge: 6,
+      digitsSmall: 6,
+    })
 
   return (
     <Card>
@@ -125,10 +141,7 @@ export function SubsiteCommissionPanel({ site }: { site: Subsite }) {
                 <div key={label}>
                   <dt className='text-muted-foreground text-sm'>{label}</dt>
                   <dd className='font-semibold tabular-nums'>
-                    {formatBillingCurrencyFromUSD(
-                      Number(amount) / unitsPerUsd,
-                      { locale, digitsLarge: 6, digitsSmall: 6 }
-                    )}
+                    {money(Number(amount))}
                   </dd>
                 </div>
               ))}
@@ -155,6 +168,74 @@ export function SubsiteCommissionPanel({ site }: { site: Subsite }) {
               </Form>
             )}
           </>
+        )}
+        {summary && (
+          <section className='grid min-w-0 gap-3'>
+            <h4 className='font-semibold'>{t('Commission entries')}</h4>
+            {entries.isPending && <LoadingState />}
+            {entries.isError && (
+              <ErrorState onRetry={() => void entries.refetch()} />
+            )}
+            {entries.isSuccess && (
+              <SubsiteTable
+                page={entries.data}
+                pagination={pagination}
+                onPaginationChange={setPagination}
+                busy={entries.isFetching}
+                columns={[
+                  {
+                    id: 'reference',
+                    header: t('Reference'),
+                    cell: (row) => row.reference,
+                  },
+                  {
+                    id: 'gross',
+                    header: t('Gross commission'),
+                    cell: (row) => money(row.gross_units),
+                  },
+                  {
+                    id: 'confirmed',
+                    header: t('Confirmed commission'),
+                    cell: (row) =>
+                      row.confirmed_at ? money(row.confirmed_units) : '—',
+                  },
+                  {
+                    id: 'reversed',
+                    header: t('Reversed commission'),
+                    cell: (row) => money(row.reversed_units),
+                  },
+                  {
+                    id: 'spent',
+                    header: t('Commission used'),
+                    cell: (row) => money(row.spent_units),
+                  },
+                  {
+                    id: 'status',
+                    header: t('Status'),
+                    cell: (row) => {
+                      if (row.frozen_at) return t('Frozen by payment disputes')
+                      return row.confirmed_at
+                        ? t('Settled')
+                        : t('Pending settlement')
+                    },
+                  },
+                  {
+                    id: 'available',
+                    header: t('Settlement eligibility time'),
+                    cell: (row) => formatTimestamp(row.available_at),
+                  },
+                  {
+                    id: 'time',
+                    header: t('Confirmation time'),
+                    cell: (row) =>
+                      row.confirmed_at
+                        ? formatTimestamp(row.confirmed_at)
+                        : '—',
+                  },
+                ]}
+              />
+            )}
+          </section>
         )}
       </CardContent>
       <SecureVerificationDialog {...verification.dialogProps} />

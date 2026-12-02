@@ -44,6 +44,10 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 ## Rules
 
+### 开发者本地验证偏好
+
+执行前端或后端的构建和测试前，先取得用户对本次执行的明确同意。平时通过阅读代码、核对接口及检查变更进行静态复核。
+
 ### Common Code Quality
 
 - New code should stay direct and readable. Prefer early returns, clear branches, and well-named local variables to deep nesting or layered control flow.

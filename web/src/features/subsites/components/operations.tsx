@@ -24,7 +24,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -34,7 +34,13 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
 import {
   Form,
   FormControl,
@@ -43,11 +49,14 @@ import {
   FormLabel,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
-import { formatTimestamp } from '@/lib/format'
+import { formatNumber, formatTimestamp } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
+import { getServerErrorStatus } from '@/lib/server-error-message'
 
 import {
   subsiteKeys,
@@ -70,7 +79,8 @@ export function SubsiteUsers({
   groups: SubsiteGroup[]
   readOnly: boolean
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const client = useQueryClient()
   const verification = useSubsiteVerification()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
@@ -130,6 +140,11 @@ export function SubsiteUsers({
     <Card>
       <CardHeader>
         <CardTitle>{t('Users')}</CardTitle>
+        <CardDescription>
+          {t(
+            "Wallet figures cover this subsite's personal wallets. Spending includes billing corrections."
+          )}
+        </CardDescription>
       </CardHeader>
       <CardContent className='grid gap-4'>
         <form
@@ -169,6 +184,66 @@ export function SubsiteUsers({
                 id: 'name',
                 header: t('Display name'),
                 cell: (row) => row.display_name || '—',
+              },
+              {
+                id: 'keys',
+                header: t('API keys'),
+                cell: (row) =>
+                  row.key_count == null
+                    ? '—'
+                    : formatNumber(row.key_count, locale),
+              },
+              {
+                id: 'paid-credits',
+                header: t('Total paid top-up credits'),
+                cell: (row) =>
+                  row.paid_top_up_quota == null
+                    ? '—'
+                    : formatQuotaWithCurrency(row.paid_top_up_quota, {
+                        locale,
+                      }),
+              },
+              {
+                id: 'available-balance',
+                header: t('Available balance'),
+                cell: (row) =>
+                  row.wallet
+                    ? formatQuotaWithCurrency(row.wallet.available_quota, {
+                        locale,
+                      })
+                    : '—',
+              },
+              {
+                id: 'wallet-spending',
+                header: t('Personal wallet spending'),
+                cell: (row) =>
+                  row.wallet
+                    ? formatQuotaWithCurrency(row.wallet.spent_quota, {
+                        locale,
+                      })
+                    : '—',
+              },
+              {
+                id: 'settled-requests',
+                header: t('Settled wallet requests'),
+                cell: (row) =>
+                  row.wallet
+                    ? formatNumber(row.wallet.settled_requests, locale)
+                    : '—',
+              },
+              {
+                id: 'last-settlement',
+                header: t('Last wallet settlement'),
+                cell: (row) =>
+                  row.wallet?.last_settled_at
+                    ? formatTimestamp(row.wallet.last_settled_at)
+                    : '—',
+              },
+              {
+                id: 'registered',
+                header: t('Registration time'),
+                cell: (row) =>
+                  row.created_at ? formatTimestamp(row.created_at) : '—',
               },
               {
                 id: 'status',
@@ -399,7 +474,8 @@ function UserGroupList({
   groups: SubsiteGroup[]
   readOnly: boolean
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const [search, setSearch] = useState('')
   const result = useQuery({
     queryKey: subsiteKeys.userGroups(siteId, userId),
     queryFn: ({ signal }) => subsites.userGroups(siteId, userId, signal),
@@ -408,26 +484,56 @@ function UserGroupList({
   if (result.isError) {
     return <ErrorState onRetry={() => void result.refetch()} />
   }
+  const needle = search.trim().toLowerCase()
+  const visible = new Set(
+    groups
+      .filter(
+        (group) =>
+          !needle ||
+          [group.group_name, group.display_name, group.description].some(
+            (text) => text?.toLowerCase().includes(needle)
+          )
+      )
+      .map((group) => group.id)
+  )
+  const overrides = new Map(
+    result.data.map((item) => [item.subsite_group_id, item])
+  )
+  const formatter = new Intl.NumberFormat(
+    toIntlLocale(i18n.resolvedLanguage || i18n.language),
+    { maximumSignificantDigits: 17 }
+  )
   return (
     <div className='grid gap-3'>
-      {groups.length === 0 && (
+      {groups.length > 0 && (
+        <Input
+          type='search'
+          value={search}
+          aria-label={t('Search groups by name or description')}
+          placeholder={t('Search groups by name or description')}
+          onChange={(event) => setSearch(event.currentTarget.value)}
+        />
+      )}
+      {visible.size === 0 && (
         <p className='text-muted-foreground text-sm'>
-          {t('No groups assigned to this subsite')}
+          {groups.length
+            ? t('No matching items')
+            : t('No groups assigned to this subsite')}
         </p>
       )}
       {groups.map(
         (group) =>
           group.id && (
-            <UserGroupForm
-              key={group.id}
-              siteId={siteId}
-              userId={userId}
-              group={{ ...group, id: group.id }}
-              value={result.data.find(
-                (item) => item.subsite_group_id === group.id
-              )}
-              readOnly={readOnly}
-            />
+            <div key={group.id} hidden={!visible.has(group.id)}>
+              <UserGroupForm
+                siteId={siteId}
+                userId={userId}
+                group={{ ...group, id: group.id }}
+                retailRatio={formatter.format(group.retail_ratio)}
+                value={overrides.get(group.id)}
+                readOnly={readOnly}
+              />
+            </div>
           )
       )}
     </div>
@@ -443,12 +549,14 @@ function UserGroupForm({
   siteId,
   userId,
   group,
+  retailRatio,
   value,
   readOnly,
 }: {
   siteId: number
   userId: number
   group: SubsiteGroup & { id: number }
+  retailRatio: string
   value?: SubsiteUserGroup
   readOnly: boolean
 }) {
@@ -459,12 +567,14 @@ function UserGroupForm({
     resolver: zodResolver(userGroupSchema),
     values: { enabled: value?.enabled ?? true, ratio: value?.ratio ?? 0 },
   })
+  const ratio = useWatch({ control: form.control, name: 'ratio' })
   const save = useMutation({
     mutationFn: async (input: z.infer<typeof userGroupSchema>) => {
       const proof = await verification.authorize(siteId, 'user_group', {
         user_id: userId,
         subsite_group_id: group.id,
         ...input,
+        previous: { enabled: value?.enabled ?? true, ratio: value?.ratio ?? 0 },
       })
       if (!proof) return false
       await subsites.saveUserGroup(siteId, proof)
@@ -475,11 +585,22 @@ function UserGroupForm({
       await client.invalidateQueries({ queryKey: subsiteKeys.all })
       toast.success(t('Saved successfully'))
     },
+    onError: async (error) => {
+      handleServerError(error)
+      if (getServerErrorStatus(error) === 409) {
+        await client.invalidateQueries({
+          queryKey: subsiteKeys.userGroups(siteId, userId),
+        })
+      }
+    },
   })
   return (
     <div className='grid gap-3 rounded-lg border p-3'>
       <p className='font-medium break-words'>
         {group.display_name || group.group_name}
+      </p>
+      <p className='text-muted-foreground text-sm'>
+        {t('Retail multiplier')} · {retailRatio}
       </p>
       <Form {...form}>
         <form onSubmit={form.handleSubmit((input) => save.mutate(input))}>
@@ -512,9 +633,24 @@ function UserGroupForm({
               )}
             />
             {!readOnly && (
-              <Button type='submit' disabled={!form.formState.isDirty}>
-                {t('Save changes')}
-              </Button>
+              <>
+                <Button
+                  type='button'
+                  variant='outline'
+                  disabled={ratio === 0}
+                  onClick={() =>
+                    form.setValue('ratio', 0, {
+                      shouldDirty: true,
+                      shouldValidate: true,
+                    })
+                  }
+                >
+                  {t('Restore default pricing')}
+                </Button>
+                <Button type='submit' disabled={!form.formState.isDirty}>
+                  {t('Save changes')}
+                </Button>
+              </>
             )}
           </fieldset>
         </form>
@@ -527,7 +663,23 @@ function UserGroupForm({
 export function SubsiteOrders({ siteId }: { siteId: number }) {
   const { t, i18n } = useTranslation()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
-  const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
+  const [filters, setFilters] = useState({
+    order_no: '',
+    user_id: '',
+    status: '',
+  })
+  const params = {
+    p: pagination.pageIndex + 1,
+    page_size: pagination.pageSize,
+    ...filters,
+  }
+  const statuses: Record<string, string> = {
+    pending: t('Pending'),
+    success: t('Paid'),
+    failed: t('Failed'),
+    expired: t('Expired'),
+    refunded: t('Refunded'),
+  }
   const list = useQuery({
     queryKey: subsiteKeys.orders(siteId, params),
     queryFn: ({ signal }) => subsites.orders(siteId, params, signal),
@@ -540,6 +692,47 @@ export function SubsiteOrders({ siteId }: { siteId: number }) {
         <CardTitle>{t('Recharge orders')}</CardTitle>
       </CardHeader>
       <CardContent className='grid gap-4'>
+        <form
+          className='flex flex-wrap gap-2'
+          onSubmit={(event) => {
+            event.preventDefault()
+            const data = new FormData(event.currentTarget)
+            setFilters({
+              order_no: String(data.get('order_no') ?? '').trim(),
+              user_id: String(data.get('user_id') ?? '').trim(),
+              status: String(data.get('status') ?? ''),
+            })
+            setPagination((current) => ({ ...current, pageIndex: 0 }))
+          }}
+        >
+          <Input
+            name='order_no'
+            maxLength={255}
+            className='w-full sm:w-56'
+            aria-label={t('Order No.')}
+            placeholder={t('Order No.')}
+          />
+          <Input
+            name='user_id'
+            inputMode='numeric'
+            pattern='[1-9][0-9]*'
+            maxLength={19}
+            className='w-32'
+            aria-label={t('User ID')}
+            placeholder={t('User ID')}
+          />
+          <NativeSelect name='status' defaultValue='' aria-label={t('Status')}>
+            <NativeSelectOption value=''>{t('All statuses')}</NativeSelectOption>
+            {Object.entries(statuses).map(([value, label]) => (
+              <NativeSelectOption key={value} value={value}>
+                {label}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <Button type='submit' variant='outline'>
+            {t('Search')}
+          </Button>
+        </form>
         {list.isPending && <LoadingState />}
         {list.isError && <ErrorState onRetry={() => void list.refetch()} />}
         {list.isSuccess && (
@@ -556,22 +749,51 @@ export function SubsiteOrders({ siteId }: { siteId: number }) {
               },
               { id: 'user', header: t('User ID'), cell: (row) => row.user_id },
               {
+                id: 'status',
+                header: t('Status'),
+                cell: (row) => {
+                  if (row.refunded_minor && row.paid_minor) {
+                    if (row.refunded_minor === row.paid_minor) {
+                      return t('Refunded')
+                    }
+                    if (row.refunded_minor < row.paid_minor) {
+                      return t('Partially refunded')
+                    }
+                  }
+                  return statuses[row.status] ?? '—'
+                },
+              },
+              {
+                id: 'paid',
+                header: t('Amount paid'),
+                cell: (row) =>
+                  row.paid_minor != null && row.currency === 'CNY'
+                    ? `${formatNumber(row.paid_minor / 100, locale)} CNY`
+                    : '—',
+              },
+              {
                 id: 'credited',
                 header: t('Credited quota'),
                 cell: (row) =>
-                  formatQuotaWithCurrency(row.original_quota, { locale }),
+                  row.original_quota != null
+                    ? formatQuotaWithCurrency(row.original_quota, { locale })
+                    : '—',
               },
               {
                 id: 'available',
                 header: t('Available'),
                 cell: (row) =>
-                  formatQuotaWithCurrency(row.available, { locale }),
+                  row.available != null
+                    ? formatQuotaWithCurrency(row.available, { locale })
+                    : '—',
               },
               {
                 id: 'refunded',
-                header: t('Refunded'),
+                header: t('Refund amount'),
                 cell: (row) =>
-                  formatQuotaWithCurrency(row.refunded, { locale }),
+                  row.refunded_minor != null && row.currency === 'CNY'
+                    ? `${formatNumber(row.refunded_minor / 100, locale)} CNY`
+                    : '—',
               },
               {
                 id: 'time',

@@ -34,7 +34,7 @@ export const ticketReminderKey = (
 ) => [...ticketQueryKey(userId, admin, siteId), 'reminders'] as const
 
 export function ticketRemindersDenied(error: unknown): boolean {
-  return [401, 403].includes(getServerErrorStatus(error) ?? 0)
+  return [401, 403, 404].includes(getServerErrorStatus(error) ?? 0)
 }
 
 export function useTicketReminders(
