@@ -77,6 +77,7 @@ export function SubsiteDomains(props: DomainPageProps) {
     <DomainPage
       key={`${userId}:${props.site.id}:${!!props.admin}:${!!props.readOnly}`}
       {...props}
+      domains={props.domains.filter((domain) => domain.status !== 'retired')}
       userId={userId}
     />
   )
@@ -163,9 +164,22 @@ function DomainPage(props: DomainPageProps & { userId?: number }) {
       )
       return true
     },
-    onSuccess: async (saved) => {
+    onSuccess: async (saved, id) => {
       setRemoving(null)
-      if (saved) await refresh()
+      if (!saved) return
+      for (const key of [ownerKey, subsiteKeys.adminSite(props.site.id)]) {
+        queryClient.setQueryData<SubsiteDetail>(key, (detail) => {
+          if (detail?.site?.id !== props.site.id || !detail.domains) {
+            return detail
+          }
+          return {
+            ...detail,
+            domains: detail.domains.filter((domain) => domain.id !== id),
+          }
+        })
+      }
+      if (selectedId === id) enterDomain('')
+      await refresh()
     },
   })
   const setPrimary = useMutation({
@@ -253,12 +267,12 @@ function DomainPage(props: DomainPageProps & { userId?: number }) {
           className='flex min-w-32 flex-wrap items-center gap-2'
         >
           <span className='font-medium break-all whitespace-normal'>
-            {domain.retired_host || domain.host}
+            {domain.host}
           </span>
           {primary?.id === domain.id && (
             <Badge variant='outline'>{t('Primary domain')}</Badge>
           )}
-          {Boolean(domain.failed_since) && domain.status !== 'retired' && (
+          {Boolean(domain.failed_since) && (
             <DomainCheckHint
               domain={domain}
               reportSiteId={
@@ -273,12 +287,7 @@ function DomainPage(props: DomainPageProps & { userId?: number }) {
       id: 'dns',
       header: t('DNS configuration'),
       cell: (domain) => {
-        if (
-          domain.platform ||
-          domain.status === 'retired' ||
-          domain.failed_since
-        )
-          return '—'
+        if (domain.platform || domain.failed_since) return '—'
         return domain.verified_at > 0 && domain.cname_ready_at > 0
           ? t('Verified')
           : t('Pending')
@@ -293,12 +302,7 @@ function DomainPage(props: DomainPageProps & { userId?: number }) {
       id: 'https',
       header: t('HTTPS'),
       cell: (domain) => {
-        if (
-          domain.platform ||
-          domain.status === 'retired' ||
-          domain.failed_since
-        )
-          return '—'
+        if (domain.platform || domain.failed_since) return '—'
         return domain.https_ready_at > 0 ? t('Verified') : t('Not checked')
       },
     },
@@ -307,65 +311,62 @@ function DomainPage(props: DomainPageProps & { userId?: number }) {
     columns.push({
       id: 'actions',
       header: t('Actions'),
-      cell: (domain) =>
-        domain.status === 'retired' ? (
-          '—'
-        ) : (
-          <div className='flex flex-wrap gap-1.5'>
-            {writable && !domain.platform && domain.status !== 'active' && (
+      cell: (domain) => (
+        <div className='flex flex-wrap gap-1.5'>
+          {writable && !domain.platform && domain.status !== 'active' && (
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={busy}
+              onClick={() => resume(domain)}
+            >
+              {t('Continue setup')}
+            </Button>
+          )}
+          {domain.status === 'active' && primary?.id !== domain.id && (
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={busy}
+              onClick={() => setPrimary.mutate(domain.id)}
+            >
+              {t('Set as primary domain')}
+            </Button>
+          )}
+          {props.admin &&
+            (domain.status === 'active' ||
+              domain.platform ||
+              (domain.verified_at > 0 && domain.cname_ready_at > 0) ||
+              domain.https_ready_at > 0) && (
               <Button
                 variant='outline'
                 size='sm'
-                disabled={busy}
-                onClick={() => resume(domain)}
+                disabled={
+                  busy ||
+                  (domain.status === 'active' && primary?.id === domain.id)
+                }
+                onClick={() => changeStatus.mutate(domain)}
               >
-                {t('Continue setup')}
+                {domain.status === 'active'
+                  ? t('Disable')
+                  : t('Activate domain')}
               </Button>
             )}
-            {domain.status === 'active' && primary?.id !== domain.id && (
+          {!domain.platform &&
+            props.site.primary_domain_id !== domain.id &&
+            primary?.id !== domain.id &&
+            (props.admin || domain.status !== 'active') && (
               <Button
-                variant='outline'
+                variant='ghost'
                 size='sm'
                 disabled={busy}
-                onClick={() => setPrimary.mutate(domain.id)}
+                onClick={() => setRemoving(domain)}
               >
-                {t('Set as primary domain')}
+                {t('Delete')}
               </Button>
             )}
-            {props.admin &&
-              (domain.status === 'active' ||
-                domain.platform ||
-                (domain.verified_at > 0 && domain.cname_ready_at > 0) ||
-                domain.https_ready_at > 0) && (
-                <Button
-                  variant='outline'
-                  size='sm'
-                  disabled={
-                    busy ||
-                    (domain.status === 'active' && primary?.id === domain.id)
-                  }
-                  onClick={() => changeStatus.mutate(domain)}
-                >
-                  {domain.status === 'active'
-                    ? t('Disable')
-                    : t('Activate domain')}
-                </Button>
-              )}
-            {!domain.platform &&
-              props.site.primary_domain_id !== domain.id &&
-              primary?.id !== domain.id &&
-              (props.admin || domain.status !== 'active') && (
-                <Button
-                  variant='ghost'
-                  size='sm'
-                  disabled={busy}
-                  onClick={() => setRemoving(domain)}
-                >
-                  {t('Delete')}
-                </Button>
-              )}
-          </div>
-        ),
+        </div>
+      ),
     })
 
   return (
@@ -390,7 +391,6 @@ function DomainPage(props: DomainPageProps & { userId?: number }) {
               const existing = props.domains.find(
                 (d) =>
                   d.host === host.toLowerCase().replace(/\.$/, '') &&
-                  d.status !== 'retired' &&
                   !d.platform
               )
               if (existing) setSelectedId(existing.id)
@@ -576,7 +576,7 @@ function DomainCheckHint(props: {
         'The certificate is valid. Check that the proxy preserves the domain and forwards requests to NewAPI.'
       )
     }
-  } else if (props.domain.failed_since && props.domain.status !== 'retired') {
+  } else if (props.domain.failed_since) {
     checks.push('Domain recheck failed')
     hint = t(
       'A domain recheck failed. Confirm its DNS records, certificate, and proxy settings.'

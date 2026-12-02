@@ -54,94 +54,116 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('confirms the funds and preserves the batch reference when generating codes is retried', async () => {
-  vi.stubGlobal('crypto', webcrypto)
-  const user = userEvent.setup()
-  const queryClient = new QueryClient()
-  const bodies: string[] = []
-  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
-    data: {
-      success: true,
-      data:
-        url === '/api/verify/methods'
-          ? {
-              scope: 'subsite.action',
-              methods: [{ method: '2fa', available: true }],
-              oauth_providers: [],
-              password_encryption_enabled: false,
-            }
-          : { items: [], total: 0, page: 1, page_size: 20 },
-    },
-  }))
-  vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
-    if (url === '/api/verify') {
-      return {
-        data: {
-          success: true,
+it.each(['standard', 'bonus'] as const)(
+  'keeps %s batches separate and preserves the reference on retry',
+  async (kind) => {
+    vi.stubGlobal('crypto', webcrypto)
+    const user = userEvent.setup()
+    const queryClient = new QueryClient()
+    const bodies: string[] = []
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data:
+          url === '/api/verify/methods'
+            ? {
+                scope: 'subsite.action',
+                methods: [{ method: '2fa', available: true }],
+                oauth_providers: [],
+                password_encryption_enabled: false,
+              }
+            : { items: [], total: 0, page: 1, page_size: 20 },
+      },
+    }))
+    vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+      if (url === '/api/verify') {
+        return {
           data: {
-            proof_token: 'one-use-proof',
-            method: '2fa',
-            scope: 'subsite.action',
-            expires_at: Math.floor(Date.now() / 1000) + 60,
+            success: true,
+            data: {
+              proof_token: 'one-use-proof',
+              method: '2fa',
+              scope: 'subsite.action',
+              expires_at: Math.floor(Date.now() / 1000) + 60,
+            },
           },
-        },
+        }
       }
-    }
-    expect(url).toBe('/api/subsites/7/owner/redeem-codes')
-    if (typeof body !== 'string') throw new Error('Expected a signed body')
-    bodies.push(body)
-    if (bodies.length === 1) throw new Error('Connection lost')
-    return {
-      data: { success: true, data: [{ code: 'code-a' }, { code: 'code-b' }] },
-    }
-  })
-
-  render(
-    <QueryClientProvider client={queryClient}>
-      <SubsiteOperatingCredit site={site} platformFundingEnabled />
-    </QueryClientProvider>
-  )
-
-  const generate = screen.getByRole('button', { name: 'Generate' })
-  const form = generate.closest('form')
-  if (!form) throw new Error('Expected the redemption form')
-  const fields = within(form)
-  await user.click(fields.getByRole('combobox', { name: 'Source' }))
-  await user.click(
-    await screen.findByRole('option', { name: 'Platform balance' })
-  )
-  await user.type(fields.getByRole('spinbutton', { name: /^Amount/ }), '2')
-  const count = fields.getByRole('spinbutton', { name: 'Count' })
-  await user.clear(count)
-  await user.type(count, '2')
-  await user.type(fields.getByRole('textbox', { name: 'Remark' }), 'December')
-
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    await user.click(generate)
-    const dialog = await screen.findByRole('dialog', {
-      name: 'Create redemption codes',
+      expect(url).toBe('/api/subsites/7/owner/redeem-codes')
+      if (typeof body !== 'string') throw new Error('Expected a signed body')
+      bodies.push(body)
+      if (bodies.length === 1) throw new Error('Connection lost')
+      return {
+        data: { success: true, data: [{ code: 'code-a' }, { code: 'code-b' }] },
+      }
     })
-    expect(dialog).toHaveAccessibleDescription(
-      /^Create 2 codes of .+ each using Platform balance\.$/
-    )
-    await user.type(
-      await within(dialog).findByLabelText('Authenticator code or backup code'),
-      '123456'
-    )
-    await user.click(within(dialog).getByRole('button', { name: 'Verify' }))
-    await waitFor(() => expect(bodies).toHaveLength(attempt))
-    await waitFor(() => expect(generate).toBeEnabled())
-  }
 
-  expect(bodies[0]).toBe(bodies[1])
-  expect(JSON.parse(bodies[1])).toMatchObject({
-    count: 2,
-    source: 'platform',
-    remark: 'December',
-    reference: expect.any(String),
-  })
-  await user.click(
-    await screen.findByRole('button', { name: 'Copy all redemption codes' })
-  )
-  await expect(navigator.clipboard.readText()).resolves.toBe('code-a\ncode-b')
-})
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SubsiteOperatingCredit
+          site={site}
+          kind={kind}
+          platformFundingEnabled
+        />
+      </QueryClientProvider>
+    )
+
+    const generate = screen.getByRole('button', { name: 'Generate' })
+    const form = generate.closest('form')
+    if (!form) throw new Error('Expected the redemption form')
+    const fields = within(form)
+    expect(get).toHaveBeenCalledWith(
+      '/api/subsites/7/owner/redeem-codes',
+      expect.objectContaining({ params: expect.objectContaining({ kind }) })
+    )
+    if (kind === 'standard') {
+      await user.click(fields.getByRole('combobox', { name: 'Source' }))
+      await user.click(
+        await screen.findByRole('option', { name: 'Platform balance' })
+      )
+    } else {
+      expect(fields.queryByRole('combobox', { name: 'Source' })).toBeNull()
+    }
+    await user.type(fields.getByRole('spinbutton', { name: /^Amount/ }), '2')
+    const count = fields.getByRole('spinbutton', { name: 'Count' })
+    await user.clear(count)
+    await user.type(count, '2')
+    await user.type(fields.getByRole('textbox', { name: 'Remark' }), 'December')
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await user.click(generate)
+      const dialog = await screen.findByRole('dialog', {
+        name:
+          kind === 'bonus' ? 'Create bonus codes' : 'Create redemption codes',
+      })
+      expect(dialog).toHaveAccessibleDescription(
+        kind === 'bonus'
+          ? /^Issue 2 bonus codes worth .+ each \(.+ total\)\.$/
+          : /^Create 2 codes of .+ each using Platform balance\.$/
+      )
+      await user.type(
+        await within(dialog).findByLabelText(
+          'Authenticator code or backup code'
+        ),
+        '123456'
+      )
+      await user.click(within(dialog).getByRole('button', { name: 'Verify' }))
+      await waitFor(() => expect(bodies).toHaveLength(attempt))
+      await waitFor(() => expect(generate).toBeEnabled())
+    }
+
+    expect(bodies[0]).toBe(bodies[1])
+    const payload = JSON.parse(bodies[1])
+    expect(payload).toMatchObject({
+      count: 2,
+      ...(kind === 'bonus' ? { kind } : { source: 'platform' }),
+      remark: 'December',
+      reference: expect.any(String),
+    })
+    expect(payload).not.toHaveProperty(kind === 'bonus' ? 'source' : 'kind')
+    await user.click(
+      await screen.findByRole('button', { name: 'Copy all redemption codes' })
+    )
+    await expect(navigator.clipboard.readText()).resolves.toBe('code-a\ncode-b')
+  }
+)

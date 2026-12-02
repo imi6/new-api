@@ -57,6 +57,7 @@ import { CreemProductsSection } from './creem-products-section'
 
 interface RechargeFormCardProps {
   topupInfo: TopupInfo | null
+  subsite?: boolean
   presetAmounts: PresetAmount[]
   selectedPreset: number | null
   onSelectPreset: (preset: PresetAmount) => void
@@ -85,6 +86,7 @@ interface RechargeFormCardProps {
 
 export function RechargeFormCard({
   topupInfo,
+  subsite,
   presetAmounts,
   selectedPreset,
   onSelectPreset,
@@ -143,6 +145,9 @@ export function RechargeFormCard({
     type: PAYMENT_TYPES.WAFFO,
   })
   const redemptionEnabled = topupInfo?.enable_redemption !== false
+  const codePrompt = subsite
+    ? t('Enter a redemption code or a subsite bonus code')
+    : t('Enter your redemption code')
 
   if (loading) {
     return (
@@ -526,7 +531,13 @@ export function RechargeFormCard({
       </TitledCard>
       <TitledCard
         title={t('Redemption code top-up')}
-        description={t('Enter your redemption code')}
+        description={
+          subsite
+            ? t(
+                'Bonus codes credit your subsite bonus balance. Spending this balance is currently unavailable.'
+              )
+            : codePrompt
+        }
         icon={<Gift className='h-4 w-4' />}
         iconTone='warning'
         disableHoverEffect
@@ -580,7 +591,7 @@ export function RechargeFormCard({
                   id='redemption-code'
                   value={redemptionCode}
                   onChange={(e) => onRedemptionCodeChange(e.target.value)}
-                  placeholder={t('Enter your redemption code')}
+                  placeholder={codePrompt}
                   className='h-10 min-w-0'
                 />
                 <Button
