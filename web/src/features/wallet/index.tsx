@@ -23,6 +23,7 @@ import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateRebatePage } from './components/affiliate-rebate-page'
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
@@ -63,6 +64,24 @@ interface WalletProps {
 }
 
 export function Wallet(props: WalletProps) {
+  const { t } = useTranslation()
+  const afterSalesOnly = useAuthStore(
+    (s) => s.auth.user?.subsite_after_sales_only === true
+  )
+  if (afterSalesOnly) {
+    return (
+      <SectionPageLayout>
+        <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
+        <SectionPageLayout.Content>
+          <BillingHistoryCard />
+        </SectionPageLayout.Content>
+      </SectionPageLayout>
+    )
+  }
+  return <FullWallet {...props} />
+}
+
+function FullWallet(props: WalletProps) {
   const { t } = useTranslation()
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)

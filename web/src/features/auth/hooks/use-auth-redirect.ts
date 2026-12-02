@@ -66,10 +66,16 @@ export function useAuthRedirect() {
 
       const status = readCachedStatus()
       const homeSite = bundle.user.home_site_id || 0
+      const mainSiteTakeover =
+        status &&
+        !status.subsite_id &&
+        bundle.user.subsite_after_sales_only === false
       const restricted =
-        homeSite > 0 &&
-        (status?.subsite_id !== homeSite ||
-          status?.subsite_commerce_enabled !== true)
+        bundle.user.subsite_after_sales_only === true ||
+        (homeSite > 0 &&
+          !mainSiteTakeover &&
+          (status?.subsite_id !== homeSite ||
+            status?.subsite_commerce_enabled !== true))
       const targetPath =
         sanitizeAuthRedirect(redirectTo, window.location.origin) ??
         (restricted ? '/profile' : '/dashboard')
