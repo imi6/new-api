@@ -353,6 +353,7 @@ type VerificationRequirements struct {
 	Methods                   []VerificationMethodOption  `json:"methods"`
 	OAuthProviders            []VerificationOAuthProvider `json:"oauth_providers"`
 	PasswordEncryptionEnabled bool                        `json:"password_encryption_enabled"`
+	PasswordPrecheckAvailable bool                        `json:"password_precheck_available,omitempty"`
 }
 
 // securityVerificationPolicy is the only operation-to-method policy. Device
@@ -366,8 +367,8 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		methods = append(methods, VerificationMethodPasskey)
 	}
 	switch scope {
-	case VerificationScopeChannelKeyRead, VerificationScopePasskeyDelete, VerificationScopeLogin, VerificationScopeSubsiteAction:
-	case VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview, VerificationScopeSubsiteDomainDelete:
+	case VerificationScopePasskeyDelete, VerificationScopeLogin:
+	case VerificationScopeChannelKeyRead, VerificationScopeSubsiteAction, VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview, VerificationScopeSubsiteDomainDelete:
 		if len(methods) == 0 && state.HasPassword {
 			methods = append(methods, VerificationMethodPassword)
 		}
@@ -443,11 +444,15 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		return nil, err
 	}
 	requirements := &VerificationRequirements{Scope: scope, Methods: methods, OAuthProviders: []VerificationOAuthProvider{}, PasswordEncryptionEnabled: common.PasswordLoginEncryptionEnabled}
+	_, isAccessToken := model.ParseAccessTokenSessionID(identity.SessionID)
 	for i := range methods {
+		if methods[i].Available && (methods[i].Method == VerificationMethodTwoFA || methods[i].Method == VerificationMethodPasskey) {
+			requirements.PasswordPrecheckAvailable = state.HasPassword && common.PasswordLoginEnabled && !isAccessToken
+		}
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
-				VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview, VerificationScopeSubsiteDomainDelete,
+				VerificationScopeChannelKeyRead, VerificationScopeSubsiteAction, VerificationScopeSubsiteApplicationFee, VerificationScopeSubsiteApplicationReview, VerificationScopeSubsiteDomainDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
@@ -459,7 +464,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		}
 		// OAuth verification completes through a browser popup bound to a login
 		// session, which an access token cannot provide.
-		if _, ok := model.ParseAccessTokenSessionID(identity.SessionID); ok {
+		if isAccessToken {
 			methods[i].Available, methods[i].Reason = false, "OAuth verification requires a browser sign-in. Enable two-factor authentication or a Passkey to continue."
 			continue
 		}
@@ -625,6 +630,46 @@ type VerificationInput struct {
 	EncryptionKeyID   string          `json:"encryption_key_id,omitempty"`
 }
 
+// PrecheckSecurityPassword 只校验当前会话用户的密码。最终操作证明由已绑定的验证器或通行密钥签发。
+func PrecheckSecurityPassword(identity AuthIdentity, input VerificationInput) error {
+	if input.Method != VerificationMethodPassword {
+		return ErrProofMethod
+	}
+	if _, err := BindVerificationOperation(VerificationOperation{Scope: input.Scope, Context: input.Context}); err != nil {
+		return err
+	}
+	if err := ValidateStepUpIdentity(identity); err != nil {
+		return err
+	}
+	requirements, err := GetVerificationRequirements(identity, input.Scope)
+	if err != nil {
+		return err
+	}
+	if !requirements.PasswordPrecheckAvailable {
+		return ErrVerificationUnavailable
+	}
+	return verifyCurrentAccountPassword(identity.UserID, input)
+}
+
+func verifyCurrentAccountPassword(userID int, input VerificationInput) error {
+	password := input.Password
+	if common.PasswordLoginEncryptionEnabled {
+		var err error
+		password, err = common.DecryptPassword(input.PasswordEncrypted, input.EncryptionKeyID)
+		if err != nil {
+			return ErrVerificationFailed
+		}
+	}
+	user, err := model.GetUserById(userID, true)
+	if err != nil {
+		return err
+	}
+	if password == "" || user.Password == "" || !common.ValidatePasswordAndHash(password, user.Password) {
+		return ErrVerificationFailed
+	}
+	return nil
+}
+
 func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*SecurityProof, error) {
 	binding, err := BindVerificationOperation(VerificationOperation{Scope: input.Scope, Context: input.Context})
 	if err != nil {
@@ -635,20 +680,8 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 	}
 	switch input.Method {
 	case VerificationMethodPassword:
-		password := input.Password
-		if common.PasswordLoginEncryptionEnabled {
-			var err error
-			password, err = common.DecryptPassword(input.PasswordEncrypted, input.EncryptionKeyID)
-			if err != nil {
-				return nil, ErrVerificationFailed
-			}
-		}
-		user, err := model.GetUserById(identity.UserID, true)
-		if err != nil {
+		if err := verifyCurrentAccountPassword(identity.UserID, input); err != nil {
 			return nil, err
-		}
-		if password == "" || user.Password == "" || !common.ValidatePasswordAndHash(password, user.Password) {
-			return nil, ErrVerificationFailed
 		}
 	case VerificationMethodTwoFA:
 		if input.Scope == VerificationScopeTwoFABackupCodes {
