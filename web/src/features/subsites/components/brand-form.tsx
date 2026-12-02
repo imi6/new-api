@@ -27,11 +27,16 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
+  FormMessage,
 } from '@/components/ui/form'
+import { Markdown } from '@/components/ui/markdown'
 import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
 
 import { subsites, subsiteKeys, type Subsite, type SubsiteBrand } from '../api'
 import { siteBrandSchema } from '../lib/schemas'
@@ -48,6 +53,7 @@ export function SubsiteBrandForm(props: { site: Subsite; readOnly: boolean }) {
       contact: props.site.contact || '',
       logo_url: props.site.logo_url || '',
       footer: props.site.footer || '',
+      model_plaza_description: props.site.model_plaza_description || '',
       show_main_announcements: props.site.show_main_announcements,
     },
   })
@@ -55,7 +61,10 @@ export function SubsiteBrandForm(props: { site: Subsite; readOnly: boolean }) {
     mutationFn: (body: SubsiteBrand) => subsites.saveBrand(props.site.id, body),
     onSuccess: async (_result, body) => {
       form.reset(body)
-      await queryClient.invalidateQueries({ queryKey: subsiteKeys.all })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: subsiteKeys.all }),
+        queryClient.invalidateQueries({ queryKey: ['pricing'] }),
+      ])
       toast.success(t('Saved successfully'))
     },
   })
@@ -103,6 +112,48 @@ export function SubsiteBrandForm(props: { site: Subsite; readOnly: boolean }) {
                 control={form.control}
                 name='footer'
                 label={t('Footer')}
+              />
+              <FormField
+                control={form.control}
+                name='model_plaza_description'
+                render={({ field }) => (
+                  <FormItem>
+                    <Tabs defaultValue='edit'>
+                      <FormLabel>
+                        {t('Model Square pricing description')}
+                      </FormLabel>
+                      <TabsList>
+                        <TabsTrigger value='edit'>{t('Edit')}</TabsTrigger>
+                        <TabsTrigger value='preview'>
+                          {t('Preview')}
+                        </TabsTrigger>
+                      </TabsList>
+                      <TabsContent value='edit'>
+                        <FormControl>
+                          <Textarea
+                            {...field}
+                            value={field.value ?? ''}
+                            rows={5}
+                          />
+                        </FormControl>
+                      </TabsContent>
+                      <TabsContent
+                        value='preview'
+                        className='max-h-80 overflow-y-auto rounded-md border p-3'
+                      >
+                        <Markdown textOnly>
+                          {field.value?.trim() || '—'}
+                        </Markdown>
+                      </TabsContent>
+                    </Tabs>
+                    <FormDescription>
+                      {t(
+                        'Shown on this subsite’s Model Square. Supports Markdown text and links.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
               />
               <FormField
                 control={form.control}

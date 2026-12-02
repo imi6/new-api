@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,8 +68,96 @@ func TestSubsiteDetailsIncludeCNAMETarget(t *testing.T) {
 	}
 }
 
+func TestOwnerCommissionEntriesKeepOriginalBeneficiaryAndSubsite(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteCommissionEntry{}))
+	site := model.Subsite{OwnerID: 31, Name: "Commission", Slug: "commission", Status: model.SubsiteActive}
+	require.NoError(t, db.Create(&site).Error)
+	entries := []model.SubsiteCommissionEntry{
+		{SiteID: site.ID, OwnerID: site.OwnerID, HoldID: 1, Reference: "current", ConfirmedUnits: 1200, ReversedUnits: 200},
+		{SiteID: site.ID, OwnerID: 39, HoldID: 2, Reference: "before-transfer"},
+		{SiteID: site.ID + 1, OwnerID: site.OwnerID, HoldID: 3, Reference: "other-site"},
+	}
+	require.NoError(t, db.Create(&entries).Error)
+	for _, owner := range []int{site.OwnerID, 39} {
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Request = httptest.NewRequest(http.MethodGet, "/?p=1&page_size=1", nil)
+		c.Set("id", owner)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}}
+		ListOwnedSubsiteCommissionEntries(c)
+		require.Equal(t, http.StatusOK, response.Code)
+		var payload struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Total int                            `json:"total"`
+				Items []model.SubsiteCommissionEntry `json:"items"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+		require.True(t, payload.Success)
+		if owner == site.OwnerID {
+			assert.Equal(t, 1, payload.Data.Total)
+			require.Len(t, payload.Data.Items, 1)
+			assert.Equal(t, "current", payload.Data.Items[0].Reference)
+			assert.EqualValues(t, 200, payload.Data.Items[0].ReversedUnits)
+			assert.NotContains(t, response.Body.String(), "procurement_units")
+		} else {
+			assert.Zero(t, payload.Data.Total)
+			assert.Empty(t, payload.Data.Items)
+		}
+	}
+}
+
+func TestSubsiteBrandModelPlazaDescription(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteAudit{}))
+	site := model.Subsite{OwnerID: 12, Name: "Example", Slug: "example", Status: model.SubsiteActive}
+	require.NoError(t, db.Create(&site).Error)
+
+	for _, test := range []struct {
+		name        string
+		description *string
+		actor       int
+		status      int
+		want        string
+	}{
+		{"owner creates description", new("  ## 本站说明\n内容  "), site.OwnerID, http.StatusOK, "## 本站说明\n内容"},
+		{"old client preserves description", nil, site.OwnerID, http.StatusOK, "## 本站说明\n内容"},
+		{"another user cannot change description", new("changed"), 13, http.StatusNotFound, "## 本站说明\n内容"},
+		{"over-limit description is rejected", new(strings.Repeat("测", 10001)), site.OwnerID, http.StatusBadRequest, "## 本站说明\n内容"},
+		{"zero byte is rejected on all databases", new("text\x00"), site.OwnerID, http.StatusBadRequest, "## 本站说明\n内容"},
+		{"owner clears description", new(""), site.OwnerID, http.StatusOK, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			body := gin.H{"name": site.Name}
+			if test.description != nil {
+				body["model_plaza_description"] = *test.description
+			}
+			data, err := common.Marshal(body)
+			require.NoError(t, err)
+			c.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(string(data)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set("id", test.actor)
+			c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}}
+			UpdateSubsiteBrand(c)
+			require.Equal(t, test.status, response.Code, response.Body.String())
+			require.NoError(t, db.First(&site, site.ID).Error)
+			assert.Equal(t, test.want, site.ModelPlazaDescription)
+		})
+	}
+}
+
 func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
-	ready := service.SubsiteDomainReadiness{TXTVerified: true, CNAMEReady: true, HTTPSReady: true, RoutingReady: true}
+	ready := service.SubsiteDomainReadiness{DNSVerified: true, CNAMEReady: true, HTTPSReady: true, RoutingReady: true}
 	dialects := []struct {
 		name, env string
 		typ       common.DatabaseType
@@ -109,9 +198,12 @@ func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
 				wantHTTP                       int
 				wantDomainStatus               string
 				autoActivated                  bool
+				retryActivation                bool
+				dnsOnly                        bool
 			}{
 				{name: "active site activates verified domain", siteStatus: model.SubsiteActive, domainStatus: model.SubsitePending, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsiteActive, autoActivated: true},
-				{name: "failed routing leaves domain pending", siteStatus: model.SubsiteActive, domainStatus: model.SubsitePending, probeNotReady: true, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsitePending},
+				{name: "DNS setup check leaves activation and retry schedule untouched", siteStatus: model.SubsiteActive, domainStatus: model.SubsitePending, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsitePending, dnsOnly: true},
+				{name: "failed routing schedules a bounded activation retry", siteStatus: model.SubsiteActive, domainStatus: model.SubsitePending, probeNotReady: true, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsitePending, retryActivation: true},
 				{name: "pending site remains in approval", siteStatus: model.SubsitePending, domainStatus: model.SubsitePending, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsitePending},
 				{name: "disabled domain stays disabled", siteStatus: model.SubsiteActive, domainStatus: model.SubsiteDomainDisabled, authRevision: 2, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsiteDomainDisabled},
 				{name: "administrator recovery remains manual", siteStatus: model.SubsiteActive, domainStatus: model.SubsitePending, authRevision: 3, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsitePending},
@@ -130,10 +222,16 @@ func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
 					response := httptest.NewRecorder()
 					c, _ := gin.CreateTestContext(response)
 					c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+					if tc.dnsOnly {
+						c.Request.URL.RawQuery = "stage=dns"
+					}
 					c.Set("id", site.OwnerID)
 					c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}, {Key: "domainId", Value: strconv.Itoa(domain.ID)}}
 					verifySubsiteDomain(c, func(_ context.Context, snapshot model.SubsiteDomain) service.SubsiteDomainReadiness {
 						assert.Equal(t, domain.ID, snapshot.ID)
+						if tc.dnsOnly {
+							return service.SubsiteDomainReadiness{DNSVerified: true, CNAMEReady: true}
+						}
 						if tc.newDomainStatus != "" {
 							require.NoError(t, db.Model(&domain).Update("status", tc.newDomainStatus).Error)
 						}
@@ -145,11 +243,69 @@ func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
 					require.Equal(t, tc.wantHTTP, response.Code, response.Body.String())
 					require.NoError(t, db.First(&domain, domain.ID).Error)
 					assert.Equal(t, tc.wantDomainStatus, domain.Status)
-					assert.Equal(t, tc.wantHTTP == http.StatusOK, domain.VerifiedAt > 0)
+					assert.Equal(t, tc.wantHTTP == http.StatusOK && !tc.dnsOnly, domain.VerifiedAt > 0)
+					if tc.dnsOnly {
+						var responseData struct {
+							Data service.SubsiteDomainReadiness `json:"data"`
+						}
+						require.NoError(t, common.Unmarshal(response.Body.Bytes(), &responseData))
+						assert.True(t, responseData.Data.DNSVerified && responseData.Data.CNAMEReady)
+						assert.False(t, responseData.Data.HTTPSReady || responseData.Data.RoutingReady)
+						assert.Zero(t, domain.RecheckAt)
+						assert.Zero(t, domain.HTTPSReadyAt)
+					}
 					require.NoError(t, db.First(&site, site.ID).Error)
 					assert.Equal(t, tc.siteStatus, site.Status)
 					var activationAudits []model.SubsiteAudit
 					require.NoError(t, db.Where("site_id = ? AND action = ?", site.ID, "domain_active").Find(&activationAudits).Error)
+					details, err := model.GetSubsiteDetail(t.Context(), site.ID, site.OwnerID)
+					require.NoError(t, err)
+					require.Len(t, details.Domains, 1)
+					if tc.retryActivation {
+						require.Empty(t, activationAudits)
+						initial := domain.VerifiedAt
+						var verifyResponse struct {
+							Data service.SubsiteDomainReadiness `json:"data"`
+						}
+						require.NoError(t, common.Unmarshal(response.Body.Bytes(), &verifyResponse))
+						assert.Equal(t, initial+int64(model.SubsiteDomainActivationWindow/time.Second), verifyResponse.Data.ActivationRetryUntil)
+						assert.Equal(t, verifyResponse.Data.ActivationRetryUntil, details.Domains[0].ActivationRetryUntil)
+						due := time.Unix(domain.RecheckAt, 0)
+						require.Equal(t, initial+60, due.Unix())
+						notDue, err := model.NextSubsiteDomainActivationRetry(t.Context(), due.Add(-time.Second))
+						require.NoError(t, err)
+						assert.Nil(t, notDue)
+						current, err := model.NextSubsiteDomainActivationRetry(t.Context(), due)
+						require.NoError(t, err)
+						require.NotNil(t, current)
+						assert.Equal(t, domain.ID, current.ID)
+						late, err := model.NextSubsiteDomainActivationRetry(t.Context(), time.Unix(initial, 0).Add(model.SubsiteDomainActivationWindow))
+						require.NoError(t, err)
+						assert.Nil(t, late)
+						waiting := service.SubsiteDomainReadiness{DNSVerified: true, CNAMEReady: true}
+						require.NoError(t, applySubsiteDomainActivationRetry(t.Context(), *current, waiting, due))
+						require.NoError(t, applySubsiteDomainActivationRetry(t.Context(), *current, ready, due))
+						require.NoError(t, db.First(&domain, domain.ID).Error)
+						assert.Equal(t, model.SubsitePending, domain.Status)
+						assert.Equal(t, initial, domain.VerifiedAt)
+						next := due.Add(model.SubsiteDomainRecheckInterval)
+						assert.Equal(t, next.Unix(), domain.RecheckAt)
+						require.NoError(t, db.Model(&site).Update("status", model.SubsiteSuspended).Error)
+						require.NoError(t, applySubsiteDomainActivationRetry(t.Context(), domain, ready, next))
+						require.NoError(t, db.First(&domain, domain.ID).Error)
+						assert.Equal(t, model.SubsitePending, domain.Status)
+						require.NoError(t, db.Model(&site).Update("status", model.SubsiteActive).Error)
+						require.NoError(t, applySubsiteDomainActivationRetry(t.Context(), domain, ready, next))
+						require.NoError(t, applySubsiteDomainActivationRetry(t.Context(), domain, ready, next))
+						require.NoError(t, db.First(&domain, domain.ID).Error)
+						assert.Equal(t, model.SubsiteActive, domain.Status)
+						require.NoError(t, db.Where("site_id = ? AND action = ?", site.ID, "domain_active").Find(&activationAudits).Error)
+						require.Len(t, activationAudits, 1)
+						assert.Zero(t, activationAudits[0].ActorID)
+						return
+					}
+					assert.Zero(t, details.Domains[0].ActivationRetryUntil)
+					assert.NotContains(t, response.Body.String(), "activation_retry_until")
 					if !tc.autoActivated {
 						assert.Zero(t, domain.RecheckAt)
 						assert.Empty(t, activationAudits)
