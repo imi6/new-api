@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -25,16 +25,19 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SubsiteTicketManagement } from '@/features/support-tickets'
 import { toIntlLocale } from '@/i18n/languages'
 import { getSelf } from '@/lib/api'
 import { formatQuotaWithCurrency } from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
+  domainActivationPollInterval,
   subsites,
   subsiteKeys,
   type ApplicationInput,
@@ -52,6 +55,8 @@ import { SubsiteOperatingCredit } from './components/operating-credit'
 import { SubsiteOrders, SubsiteUsers } from './components/operations'
 import { SubsiteOverviewPanel } from './components/overview'
 import { OwnerGroups } from './components/owner-groups'
+import { SubsiteReferrals } from './components/referrals'
+import { SubsiteSelfOperated } from './components/self-operated'
 import { SubsiteApplicationForm } from './components/site-identity-form'
 import { SubsiteStatusBadge } from './components/status-badge'
 import { SubsiteAuditPanel } from './components/subsite-audit'
@@ -77,6 +82,7 @@ export function MySubsite() {
   const site = useQuery({
     queryKey: subsiteKeys.owner(userId),
     queryFn: ({ signal }) => subsites.ownSite(signal),
+    refetchInterval: ({ state }) => domainActivationPollInterval(state.data),
   })
   const application = useQuery({
     queryKey: subsiteKeys.application(userId),
@@ -139,7 +145,11 @@ export function MySubsite() {
       setRequest(null)
       queryClient.setQueryData(subsiteKeys.application(userId), current)
       await queryClient.invalidateQueries({ queryKey: subsiteKeys.all })
-      toast.success(t('Application submitted'))
+      toast.success(
+        current.status === 'approved'
+          ? t('Subsite application approved')
+          : t('Application submitted')
+      )
     },
     onError: () =>
       void queryClient.invalidateQueries({
@@ -262,15 +272,30 @@ export function MySubsite() {
             if (!open && !apply.isPending) setRequest(null)
           }}
           title={t('Confirm application fee')}
-          desc={t(
-            'Submitting this application deducts {{amount}} from your platform balance.',
-            {
-              amount: formatQuotaWithCurrency(request?.quota ?? 0, {
-                locale,
-                abbreviate: false,
-              }),
-            }
-          )}
+          desc={
+            <div className='grid gap-2'>
+              <p>
+                {t(
+                  'Submitting this application deducts {{amount}} from your platform balance.',
+                  {
+                    amount: formatQuotaWithCurrency(request?.quota ?? 0, {
+                      locale,
+                      abbreviate: false,
+                    }),
+                  }
+                )}
+              </p>
+              <p>
+                {offer.data?.automatic_approval
+                  ? t(
+                      'Eligible applications can be approved immediately. The fee will not be returned after approval.'
+                    )
+                  : t(
+                      'The application fee will not be returned after approval.'
+                    )}
+              </p>
+            </div>
+          }
           isLoading={apply.isPending}
           disabled={
             !offer.data?.can_apply ||
@@ -320,35 +345,69 @@ export function MySubsite() {
 }
 
 export function OwnerConsole(props: { detail: SubsiteDetail }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const [tab, setTab] = useState('overview')
+  const domainToFocus = useRef<number | null>(null)
+  useEffect(() => {
+    if (tab === 'domains' && domainToFocus.current !== null) {
+      document
+        .querySelector<HTMLElement>(`#subsite-domain-${domainToFocus.current}`)
+        ?.focus()
+      domainToFocus.current = null
+    }
+  }, [tab])
   const site = props.detail.site
   if (!site) return null
   const readOnly = site.status === 'suspended' || site.status === 'closed'
   const groups = (props.detail.groups ?? []).filter((group) => group.authorized)
+  const failedDomains = (props.detail.domains ?? []).filter(
+    (domain) => domain.status !== 'retired' && (domain.failed_since ?? 0) > 0
+  )
   return (
     <div className='grid gap-4'>
       <div className='flex min-w-0 flex-wrap items-center gap-3 px-1'>
         <h3 className='text-lg font-semibold break-all'>{site.name}</h3>
         <SubsiteStatusBadge status={site.status} />
       </div>
-      <Tabs defaultValue='overview'>
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList className='max-w-full justify-start overflow-x-auto'>
           <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
           <TabsTrigger value='brand'>{t('Branding')}</TabsTrigger>
-          <TabsTrigger value='domains'>{t('Domains')}</TabsTrigger>
+          <TabsTrigger value='domains'>
+            {t('Domains')}
+            {failedDomains.length > 0 && (
+              <Badge variant='warning' title={t('Domain recheck failed')}>
+                {formatNumber(
+                  failedDomains.length,
+                  toIntlLocale(i18n.language)
+                )}
+              </Badge>
+            )}
+          </TabsTrigger>
           <TabsTrigger value='groups'>{t('Group pricing')}</TabsTrigger>
+          <TabsTrigger value='supply'>
+            {t('Self-operated channels')}
+          </TabsTrigger>
           <TabsTrigger value='users'>{t('Users')}</TabsTrigger>
           <TabsTrigger value='orders'>{t('Recharge orders')}</TabsTrigger>
           <TabsTrigger value='tickets'>{t('Support tickets')}</TabsTrigger>
           <TabsTrigger value='announcements'>{t('Announcements')}</TabsTrigger>
           <TabsTrigger value='commission'>{t('Commission')}</TabsTrigger>
+          <TabsTrigger value='referrals'>{t('Referral rebates')}</TabsTrigger>
           <TabsTrigger value='credit'>{t('Operating funds')}</TabsTrigger>
           <TabsTrigger value='withdrawals'>{t('Withdrawals')}</TabsTrigger>
           <TabsTrigger value='audit'>{t('Audit Logs')}</TabsTrigger>
           <TabsTrigger value='security'>{t('Security')}</TabsTrigger>
         </TabsList>
         <TabsContent value='overview'>
-          <SubsiteOverviewPanel siteId={site.id} />
+          <SubsiteOverviewPanel
+            siteId={site.id}
+            domainRecheckFailed={failedDomains.length > 0}
+            onViewDomains={() => {
+              domainToFocus.current = failedDomains[0]?.id ?? null
+              setTab('domains')
+            }}
+          />
         </TabsContent>
         <TabsContent value='brand'>
           <SubsiteBrandForm key={site.id} site={site} readOnly={readOnly} />
@@ -358,6 +417,7 @@ export function OwnerConsole(props: { detail: SubsiteDetail }) {
             site={site}
             domains={props.detail.domains ?? []}
             cnameTarget={props.detail.cname_target}
+            cnameClaimEnabled={props.detail.cname_claim_enabled}
             readOnly={readOnly}
           />
         </TabsContent>
@@ -369,20 +429,38 @@ export function OwnerConsole(props: { detail: SubsiteDetail }) {
             readOnly={readOnly}
           />
         </TabsContent>
+        <TabsContent value='supply'>
+          <SubsiteSelfOperated
+            key={site.id}
+            siteId={site.id}
+            readOnly={readOnly}
+          />
+        </TabsContent>
         <TabsContent value='users'>
-          <SubsiteUsers siteId={site.id} groups={groups} readOnly={readOnly} />
+          <SubsiteUsers
+            key={site.id}
+            siteId={site.id}
+            groups={groups}
+            readOnly={readOnly}
+          />
         </TabsContent>
         <TabsContent value='orders'>
-          <SubsiteOrders siteId={site.id} />
+          <SubsiteOrders key={site.id} siteId={site.id} />
         </TabsContent>
         <TabsContent value='tickets'>
-          <SubsiteTicketManagement siteId={site.id} />
+          <SubsiteTicketManagement
+            siteId={site.id}
+            active={site.status === 'active'}
+          />
         </TabsContent>
         <TabsContent value='announcements'>
           <SubsiteAnnouncements siteId={site.id} readOnly={readOnly} />
         </TabsContent>
         <TabsContent value='commission'>
           <SubsiteCommissionPanel site={site} />
+        </TabsContent>
+        <TabsContent value='referrals'>
+          <SubsiteReferrals site={site} readOnly={readOnly} />
         </TabsContent>
         <TabsContent value='credit'>
           <SubsiteOperatingCredit
