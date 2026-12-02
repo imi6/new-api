@@ -20,7 +20,6 @@ import i18next from 'i18next'
 import { useState, useCallback } from 'react'
 import { toast } from 'sonner'
 
-import { getSelf } from '@/lib/api'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -41,16 +40,15 @@ export function useRedemption() {
 
     try {
       setRedeeming(true)
-      const response = await redeemTopupCode({ key: code })
+      const response = await redeemTopupCode({ key: code.trim() })
 
       if (response.success && response.data) {
-        const quotaAdded = response.data
+        const quota = formatQuota(response.data)
         toast.success(
-          i18next.t('Redemption successful! Added: {{quota}}', {
-            quota: formatQuota(quotaAdded),
-          })
+          response.kind === 'bonus'
+            ? i18next.t('Bonus code redeemed for {{quota}}', { quota })
+            : i18next.t('Redemption successful! Added: {{quota}}', { quota })
         )
-        await getSelf()
         return true
       }
 

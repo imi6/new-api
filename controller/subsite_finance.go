@@ -36,6 +36,15 @@ func ListSubsiteRedeemCodes(c *gin.Context) {
 	}
 	query := model.DB.Where("site_id = ? AND site_id IN (?)", siteID,
 		model.DB.Model(&model.Subsite{}).Select("id").Where("owner_id = ?", c.GetInt("id")))
+	switch c.Query("kind") {
+	case "", "standard":
+		query = query.Where("(kind IS NULL OR kind = '')")
+	case model.SubsiteRedeemKindBonus:
+		query = query.Where("kind = ?", model.SubsiteRedeemKindBonus)
+	default:
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
 	listSubsiteRows[model.SubsiteRedeemCode](c, query)
 }
 
@@ -44,12 +53,29 @@ func CreateSubsiteRedeemCodes(c *gin.Context) {
 	if siteID == 0 {
 		return
 	}
-	var req subsiteOperatingRequest
+	var req struct {
+		subsiteOperatingRequest
+		Kind string `json:"kind"`
+	}
 	if c.ShouldBindJSON(&req) != nil {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
-	codes, err := model.CreateSubsiteRedeemCodes(siteID, c.GetInt("id"), req.Quota, req.Count, req.ExpiresAt, req.Source, req.Reference, req.Remark)
+	var codes []model.SubsiteRedeemCode
+	var err error
+	switch req.Kind {
+	case "", "standard":
+		codes, err = model.CreateSubsiteRedeemCodes(siteID, c.GetInt("id"), req.Quota, req.Count, req.ExpiresAt, req.Source, req.Reference, req.Remark)
+	case model.SubsiteRedeemKindBonus:
+		if req.Source != "" {
+			subsiteError(c, model.ErrSubsiteInvalid)
+			return
+		}
+		codes, err = model.CreateSubsiteBonusCodes(siteID, c.GetInt("id"), req.Quota, req.Count, req.ExpiresAt, req.Reference, req.Remark)
+	default:
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
 	if err != nil {
 		subsiteError(c, err)
 		return
