@@ -130,7 +130,10 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
           {showSubmit && (
             <Button type='submit' form={formId} disabled={!canVerify}>
               {verifying && <Loader2 className='size-4 animate-spin' />}
-              {t('Verify')}
+              {input?.method === 'password' &&
+              ready?.requirements.password_precheck_available
+                ? t('Continue')
+                : t('Verify')}
             </Button>
           )}
         </>
@@ -180,6 +183,11 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
                     {t(methodLabels[option.method])}
                   </TabsTrigger>
                 ))}
+                {ready.requirements.password_precheck_available && (
+                  <TabsTrigger value='password' disabled={verifying}>
+                    {t('Password')}
+                  </TabsTrigger>
+                )}
               </TabsList>
               <TabsContent value='password' className='space-y-2'>
                 <Label htmlFor={inputId}>{t('Password')}</Label>
@@ -197,6 +205,13 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
                     })
                   }
                 />
+                {ready.requirements.password_precheck_available && (
+                  <p className='text-muted-foreground text-sm'>
+                    {t(
+                      'After confirming your password, verify with your authenticator or passkey.'
+                    )}
+                  </p>
+                )}
               </TabsContent>
               <TabsContent value='2fa' className='space-y-2'>
                 <Label htmlFor={inputId}>
