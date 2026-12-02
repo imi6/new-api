@@ -16,10 +16,31 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
 import { Markdown } from '../markdown'
+
+test('shows only standard formatting and safe links for a subsite description', () => {
+  const source = [
+    '## Pricing guide',
+    '**Standard** [Documentation](https://example.com/docs)',
+    '[Invalid link](javascript:alert%281%29)',
+    '![Hidden media](https://example.com/hidden.png)',
+    '<div style="background-image:url(https://example.com/hidden.png)">Raw HTML</div>',
+  ].join('\n\n')
+  const { container } = render(<Markdown textOnly>{source}</Markdown>)
+  expect(screen.getByRole('heading', { name: 'Pricing guide' })).toBeVisible()
+  expect(container.querySelector('strong')).toHaveTextContent('Standard')
+  expect(screen.getByRole('link', { name: 'Documentation' })).toHaveAttribute(
+    'rel',
+    'noopener noreferrer'
+  )
+  expect(screen.queryByRole('link', { name: 'Invalid link' })).toBeNull()
+  expect(screen.getByText('Hidden media')).toBeVisible()
+  expect(container.querySelector('img, [style]')).toBeNull()
+  expect(screen.queryByText('Raw HTML')).toBeNull()
+})
 
 test.each([
   ['inline', 'Formula: $$\\frac{1}{2}$$.'],

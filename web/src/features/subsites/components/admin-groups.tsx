@@ -28,7 +28,13 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { EmptyState } from '@/components/empty-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
 import {
   Form,
   FormControl,
@@ -79,6 +85,21 @@ const policySchema = z.object({
     ),
   authorized: z.boolean(),
 })
+
+function authorizationDraft(
+  group: SubsiteGroup,
+  authorized: boolean,
+  baseRatio: number
+): SubsiteGroup {
+  const followsBase = group.create_only || group.configured === false
+  return {
+    ...group,
+    authorized,
+    base_ratio: baseRatio,
+    enabled: authorized && (followsBase || group.enabled),
+    retail_ratio: followsBase ? baseRatio : group.retail_ratio,
+  }
+}
 
 export function AdminSubsiteGroups({
   site,
@@ -146,8 +167,7 @@ export function AdminSubsiteGroups({
     sortedGroups.sort((left, right) => left.base_ratio - right.base_ratio)
   }
   const filtered = sortedGroups.filter((group) => {
-    const visible =
-      group.authorized && group.enabled && group.configured !== false
+    const visible = group.authorized && group.enabled
     return (
       (authorization === 'all' ||
         group.authorized === (authorization === 'authorized')) &&
@@ -232,6 +252,9 @@ export function AdminSubsiteGroups({
     <Card>
       <CardHeader>
         <CardTitle>{t('Group authorization')}</CardTitle>
+        <CardDescription>
+          {t('Newly authorized groups are enabled at the base multiplier.')}
+        </CardDescription>
       </CardHeader>
       <CardContent className='grid gap-4'>
         {sortedGroups.length > 0 && (
@@ -341,11 +364,9 @@ export function AdminSubsiteGroups({
                   }
                   onClick={() =>
                     preview.mutate({
-                      groups: canAuthorize.map((group) => ({
-                        ...group,
-                        authorized: true,
-                        enabled: false,
-                      })),
+                      groups: canAuthorize.map((group) =>
+                        authorizationDraft(group, true, group.base_ratio)
+                      ),
                       action: 'authorize',
                     })
                   }
@@ -364,11 +385,9 @@ export function AdminSubsiteGroups({
                   }
                   onClick={() =>
                     preview.mutate({
-                      groups: canRevoke.map((group) => ({
-                        ...group,
-                        authorized: false,
-                        enabled: false,
-                      })),
+                      groups: canRevoke.map((group) =>
+                        authorizationDraft(group, false, group.base_ratio)
+                      ),
                       action: 'revoke',
                     })
                   }
@@ -399,10 +418,13 @@ export function AdminSubsiteGroups({
                   }
                   onClick={() =>
                     preview.mutate({
-                      groups: baseChanges.map((group) => ({
-                        ...group,
-                        base_ratio: bulkBaseRatio,
-                      })),
+                      groups: baseChanges.map((group) =>
+                        authorizationDraft(
+                          group,
+                          group.authorized,
+                          bulkBaseRatio
+                        )
+                      ),
                       action: 'base',
                     })
                   }
@@ -464,9 +486,7 @@ export function AdminSubsiteGroups({
           return (
             <div key={group.group_name} hidden={!visible}>
               <GroupAuthorizationForm
-                group={
-                  group.create_only ? { ...group, authorized: true } : group
-                }
+                group={group}
                 readOnly={readOnly}
                 busy={busy}
                 newGroup={group.create_only}
@@ -523,33 +543,29 @@ function GroupAuthorizationForm({
     values: {
       base_ratio: group.base_ratio,
       procurement_rate: group.procurement_rate?.toString() ?? '',
-      authorized: group.authorized,
+      authorized: newGroup || group.authorized,
     },
   })
   return (
     <div className='grid gap-3 rounded-lg border p-3'>
       <div className='flex flex-wrap items-center gap-2'>
         <span className='font-medium break-all'>{group.group_name}</span>
-        <SubsiteStatusBadge
-          status={
-            group.authorized && group.enabled && group.configured !== false
-              ? 'active'
-              : 'disabled'
-          }
-        />
+        {newGroup ? (
+          <Badge variant='secondary'>{t('Not configured')}</Badge>
+        ) : (
+          <SubsiteStatusBadge
+            status={group.authorized && group.enabled ? 'active' : 'disabled'}
+          />
+        )}
       </div>
       <Form {...form}>
         <form
           onSubmit={form.handleSubmit((input) => {
-            const retailRatio = newGroup ? input.base_ratio : group.retail_ratio
             onSubmit({
-              ...group,
-              ...input,
+              ...authorizationDraft(group, input.authorized, input.base_ratio),
               procurement_rate: input.procurement_rate
                 ? Number(input.procurement_rate)
                 : null,
-              retail_ratio: retailRatio,
-              enabled: group.enabled && input.authorized,
             })
           })}
         >

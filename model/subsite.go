@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,6 +20,8 @@ const (
 	SubsiteActive    = "active"
 	SubsiteSuspended = "suspended"
 	SubsiteClosed    = "closed"
+
+	subsiteSystemActorID = 0
 )
 
 var (
@@ -39,6 +42,7 @@ type Subsite struct {
 	Contact                  string  `json:"contact" gorm:"size:256"`
 	LogoURL                  string  `json:"logo_url" gorm:"size:512"`
 	Footer                   string  `json:"footer" gorm:"size:512"`
+	ModelPlazaDescription    string  `json:"model_plaza_description,omitempty" gorm:"type:text"`
 	ShowMainAnnouncements    bool    `json:"show_main_announcements"`
 	SettlementDays           int     `json:"settlement_days"`
 	CommissionBPS            int     `json:"commission_bps"`
@@ -101,21 +105,23 @@ type SubsiteApplication struct {
 }
 
 type SubsiteDomain struct {
-	ID           int    `json:"id" gorm:"primaryKey"`
-	SiteID       int    `json:"site_id" gorm:"not null;index"`
-	Host         string `json:"host" gorm:"size:253;not null;uniqueIndex"`
-	Status       string `json:"status" gorm:"size:16;not null;index:idx_subsite_domain_recheck,priority:1"`
-	TXTName      string `json:"txt_name"`
-	TXTValue     string `json:"txt_value"`
-	VerifiedAt   int64  `json:"verified_at"`
-	CNAMEReadyAt int64  `json:"cname_ready_at" gorm:"column:cname_ready_at"`
-	HTTPSReadyAt int64  `json:"https_ready_at" gorm:"column:https_ready_at"`
-	Platform     bool   `json:"platform" gorm:"index:idx_subsite_domain_recheck,priority:2"`
-	RecheckAt    int64  `json:"-" gorm:"not null;default:0;index:idx_subsite_domain_recheck,priority:3"`
-	FailedSince  int64  `json:"-" gorm:"not null;default:0"`
-	AuthRevision int64  `json:"-" gorm:"not null;default:1"`
-	RetiredHost  string `json:"retired_host,omitempty" gorm:"size:253"`
-	RetiredAt    int64  `json:"retired_at"`
+	ID                   int    `json:"id" gorm:"primaryKey"`
+	SiteID               int    `json:"site_id" gorm:"not null;index"`
+	Host                 string `json:"host" gorm:"size:253;not null;uniqueIndex"`
+	Status               string `json:"status" gorm:"size:16;not null;index:idx_subsite_domain_recheck,priority:1"`
+	TXTName              string `json:"txt_name"`
+	TXTValue             string `json:"txt_value"`
+	DNSZoneHint          string `json:"dns_zone_hint,omitempty" gorm:"-"`
+	VerifiedAt           int64  `json:"verified_at"`
+	CNAMEReadyAt         int64  `json:"cname_ready_at" gorm:"column:cname_ready_at"`
+	HTTPSReadyAt         int64  `json:"https_ready_at" gorm:"column:https_ready_at"`
+	Platform             bool   `json:"platform" gorm:"index:idx_subsite_domain_recheck,priority:2"`
+	RecheckAt            int64  `json:"-" gorm:"not null;default:0;index:idx_subsite_domain_recheck,priority:3"`
+	ActivationRetryUntil int64  `json:"activation_retry_until,omitempty" gorm:"-"`
+	FailedSince          int64  `json:"failed_since,omitempty" gorm:"not null;default:0"`
+	AuthRevision         int64  `json:"-" gorm:"not null;default:1"`
+	RetiredHost          string `json:"retired_host,omitempty" gorm:"size:253"`
+	RetiredAt            int64  `json:"retired_at"`
 }
 
 type SubsiteGroup struct {
@@ -134,6 +140,33 @@ type SubsiteGroup struct {
 	ProcurementRate *float64 `json:"procurement_rate,omitempty"`
 	Revision        int64    `json:"revision"`
 	SortOrder       int      `json:"sort_order"`
+}
+
+// 未单独设置售价和上下架的分组跟随平台授权，兼容旧版保存为关闭的默认记录。
+func (group *SubsiteGroup) applyAuthorizationDefaults() {
+	if group.OwnerConfigured != nil && !*group.OwnerConfigured {
+		group.Enabled = group.Authorized
+		group.RetailRatio = group.BaseRatio
+	}
+}
+
+func (group *SubsiteGroup) AfterFind(_ *gorm.DB) error {
+	group.applyAuthorizationDefaults()
+	return nil
+}
+
+// 平台负责授权、底价及采购成本，站长已设置的售价和上下架意愿独立保存。
+func (stored SubsiteGroup) withPlatformAuthorization(siteID int, proposal SubsiteGroup) SubsiteGroup {
+	if stored.ID == 0 {
+		stored.SiteID = siteID
+		stored.GroupName = proposal.GroupName
+		stored.OwnerConfigured = new(false)
+	}
+	stored.Authorized = proposal.Authorized
+	stored.BaseRatio = proposal.BaseRatio
+	stored.ProcurementRate = proposal.ProcurementRate
+	stored.applyAuthorizationDefaults()
+	return stored
 }
 
 type SubsiteAudit struct {
@@ -201,13 +234,14 @@ func FindSubsiteApplication(ctx context.Context, userID int) (*SubsiteApplicatio
 	return &application, nil
 }
 
-func SubmitSubsiteApplication(ctx context.Context, application *SubsiteApplication, acceptFee bool, feeQuota int) error {
+func SubmitSubsiteApplication(ctx context.Context, application *SubsiteApplication, acceptFee bool, feeQuota int, platformHost string) error {
 	application.Reason = strings.TrimSpace(application.Reason)
 	if !utf8.ValidString(application.Reason) || utf8.RuneCountInString(application.Reason) > 1000 ||
 		strings.ContainsRune(application.Reason, 0) {
 		return ErrSubsiteInvalid
 	}
 	charged := 0
+	automaticApproval := false
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockSubsiteOwnerAccount(tx, application.UserID); err != nil {
 			return err
@@ -263,14 +297,27 @@ func SubmitSubsiteApplication(ctx context.Context, application *SubsiteApplicati
 			}
 			charged = offer.ChargeQuota
 		}
+		automaticApproval = *offer.AutomaticApproval
 		return tx.Create(&SubsiteAudit{ActorID: application.UserID, Action: "application_submit", SubjectID: application.ID}).Error
 	})
-	if err == nil && charged > 0 {
+	if err != nil {
+		return err
+	}
+	if charged > 0 {
 		if cacheErr := cacheDecrUserQuota(application.UserID, int64(charged)); cacheErr != nil {
 			common.SysError(common.LogText("failed to decrease user quota: %s", cacheErr.Error()))
 		}
 	}
-	return err
+	if automaticApproval {
+		// 先提交申请和费用冻结。审批事务失败时，仍可人工处理这笔申请。
+		reviewed, err := finishSubsiteApplication(ctx, application.ID, subsiteSystemActorID, false, "approved", "", platformHost)
+		if err != nil {
+			common.SysError(common.LogText("failed to automatically approve subsite application %d: %s", application.ID, err.Error()))
+		} else {
+			*application = *reviewed
+		}
+	}
+	return nil
 }
 
 func checkSubsiteOwnerAvailable(tx *gorm.DB, ownerID int) error {
@@ -337,6 +384,9 @@ func CreateSubsite(ctx context.Context, site *Subsite, actor int, platformHost s
 }
 
 func ReviewSubsiteApplication(ctx context.Context, id, actor int, status, note, platformHost string) (*SubsiteApplication, error) {
+	if actor <= 0 {
+		return nil, ErrSubsiteInvalid
+	}
 	return finishSubsiteApplication(ctx, id, actor, false, status, note, platformHost)
 }
 
@@ -356,6 +406,9 @@ func finishSubsiteApplication(ctx context.Context, id, actor int, ownerOnly bool
 			return err
 		}
 		if application.Status != SubsitePending {
+			if actor == subsiteSystemActorID && !ownerOnly {
+				return loadSubsiteOpeningFee(tx, &application)
+			}
 			if ownerOnly && application.Status == status {
 				_, err := settleSubsiteOpeningFeeTx(tx, &application, false)
 				return err
@@ -424,6 +477,16 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 	if err := DB.WithContext(ctx).Where("site_id = ?", site.ID).Order("id").Find(&detail.Domains).Error; err != nil {
 		return nil, err
 	}
+	now := time.Now().Unix()
+	for i := range detail.Domains {
+		domain := &detail.Domains[i]
+		until := domain.VerifiedAt + int64(SubsiteDomainActivationWindow/time.Second)
+		if site.Status == SubsiteActive && domain.Status == SubsitePending && !domain.Platform &&
+			domain.AuthRevision == SubsiteDomainInitialAuthRevision && domain.VerifiedAt > 0 && domain.CNAMEReadyAt > 0 &&
+			domain.RecheckAt > 0 && domain.RecheckAt < until && now < until {
+			domain.ActivationRetryUntil = until
+		}
+	}
 	if err := DB.WithContext(ctx).Where("site_id = ?", site.ID).Order("sort_order, id").Find(&detail.Groups).Error; err != nil {
 		return nil, err
 	}
@@ -448,22 +511,28 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 // MutateSubsite 将权限校验、写入和审计放在同一事务。
 func MutateSubsite(ctx context.Context, siteID, actor int, ownerOnly bool, action string, subjectID int, update func(*gorm.DB, *Subsite) error) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var site Subsite
-		query := lockForUpdate(tx)
+		ownedSite := tx
 		if ownerOnly {
-			query = query.Where("owner_id = ?", actor)
+			ownedSite = tx.Where("owner_id = ?", actor)
 		}
-		if err := query.First(&site, siteID).Error; err != nil {
+		site, err := LockSubsite(ownedSite, siteID)
+		if err != nil {
 			return err
 		}
 		if site.Status == SubsiteClosed && (ownerOnly || action != "takeover_policy") || ownerOnly && site.Status == SubsiteSuspended {
 			return ErrSubsiteConflict
 		}
-		if err := update(tx, &site); err != nil {
+		if err := update(tx, site); err != nil {
 			return err
 		}
 		return tx.Create(&SubsiteAudit{SiteID: site.ID, ActorID: actor, Action: action, SubjectID: subjectID}).Error
 	})
+}
+
+func LockSubsite(tx *gorm.DB, siteID int) (*Subsite, error) {
+	var site Subsite
+	err := lockForUpdate(tx).First(&site, siteID).Error
+	return &site, err
 }
 
 // UpdateSubsiteGroups 保留平台授权，站长只能修改已授权分组的对外配置。
@@ -492,21 +561,12 @@ func UpdateSubsiteGroups(tx *gorm.DB, site *Subsite, groups []SubsiteGroup, plat
 		}
 		before := stored
 		if platform {
-			group.SiteID = site.ID
-			group.ID = stored.ID
-			group.OwnerConfigured = stored.OwnerConfigured
-			if stored.ID == 0 {
-				group.OwnerConfigured = new(false)
-			}
-			if !group.Authorized || !stored.Authorized || !stored.Enabled {
-				group.Enabled = false
-			}
+			group = stored.withPlatformAuthorization(site.ID, group)
 		} else {
 			if !stored.Authorized {
 				return ErrSubsiteInvalid
 			}
-			if group.Enabled || group.DisplayName != stored.DisplayName || group.Description != stored.Description ||
-				group.RetailRatio != stored.RetailRatio || group.SortOrder != stored.SortOrder {
+			if group.Enabled != stored.Enabled || group.RetailRatio != stored.RetailRatio {
 				stored.OwnerConfigured = new(true)
 			}
 			stored.DisplayName, stored.Description = group.DisplayName, group.Description
@@ -518,7 +578,7 @@ func UpdateSubsiteGroups(tx *gorm.DB, site *Subsite, groups []SubsiteGroup, plat
 			return ErrSubsiteInvalid
 		}
 		group.Revision = stored.Revision + 1
-		invalidPrice := group.Enabled && (group.RetailRatio < group.BaseRatio || group.RetailRatio > group.BaseRatio*site.MaxMarkup)
+		invalidPrice := group.Authorized && group.Enabled && (group.RetailRatio < group.BaseRatio || group.RetailRatio > group.BaseRatio*site.MaxMarkup)
 		if invalidPrice {
 			if !platform || stored.ID == 0 {
 				return ErrSubsiteInvalid
