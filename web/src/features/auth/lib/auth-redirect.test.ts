@@ -20,9 +20,27 @@ import { describe, expect, test } from 'vitest'
 
 import type { AuthUser } from '@/stores/auth-store'
 
-import { getSavedLanguage, sanitizeAuthRedirect } from './auth-redirect'
+import {
+  getSavedLanguage,
+  isSubsiteAfterSalesPage,
+  sanitizeAuthRedirect,
+} from './auth-redirect'
 
 const origin = 'https://dashboard.example.com'
+
+test('limits main-site after-sales navigation to supported pages', () => {
+  for (const path of [
+    '/profile/',
+    '/security',
+    '/support-tickets',
+    '/usage-logs/common',
+  ]) {
+    expect(isSubsiteAfterSalesPage(path)).toBe(true)
+  }
+  for (const path of ['/dashboard', '/keys', '/usage-logs/audit', '/users']) {
+    expect(isSubsiteAfterSalesPage(path)).toBe(false)
+  }
+})
 
 describe('authentication redirect validation', () => {
   test('preserves safe internal paths, search parameters, and fragments', () => {

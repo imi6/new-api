@@ -71,6 +71,7 @@ import { TelegramBotCard } from './telegram-bot-card'
 interface AccountBindingsProps {
   profile: UserProfile | null
   onUpdate: () => void
+  afterSalesOnly?: boolean
 }
 
 type DialogKey = 'email' | 'wechat'
@@ -81,7 +82,11 @@ type PreparedOAuthBinding = AccountSecurityResult & {
   url: string
 }
 
-export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
+export function AccountBindings({
+  profile,
+  onUpdate,
+  afterSalesOnly = false,
+}: AccountBindingsProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const dialogs = useDialogs<DialogKey>()
@@ -97,9 +102,9 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
   const bindingsLocked =
     security.pending || Boolean(preparedBinding) || dialogs.hasAnyOpen
 
-  const customProviders = status?.custom_oauth_providers as
-    | CustomOAuthProviderInfo[]
-    | undefined
+  const customProviders = afterSalesOnly
+    ? undefined
+    : status?.custom_oauth_providers
   const customBindingsByProviderId = useMemo(
     () => indexCustomOAuthBindings(customBindings),
     [customBindings]
@@ -316,7 +321,9 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
       isEnabled: status?.linuxdo_oauth || false,
       onBind: () => void startOAuthBinding('linuxdo'),
     },
-  ].filter((binding) => binding.isEnabled)
+  ].filter(
+    (binding) => binding.isEnabled && (!afterSalesOnly || binding.id === 'email')
+  )
 
   return (
     <>

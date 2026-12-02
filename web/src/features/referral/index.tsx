@@ -97,24 +97,31 @@ const INVITEE_PAGE_SIZE = 10
 
 export function ReferralPage() {
   const { status } = useStatus()
-  const userId = useAuthStore((state) => state.auth.user?.id)
-  if (!status) {
+  const user = useAuthStore((state) => state.auth.user)
+  if (!status || !user) {
     return <LoadingState />
   }
-  if (status.subsite_id) {
-    if (!userId) return <LoadingState />
+  const siteId = user.subsite_after_sales_only
+    ? user.home_site_id
+    : status.subsite_id
+  if (siteId) {
     return (
       <SubsiteReferralPage
-        key={`${status.subsite_id}:${userId}`}
-        siteId={status.subsite_id}
-        userId={userId}
+        key={`${siteId}:${user.id}`}
+        siteId={siteId}
+        userId={user.id}
+        afterSalesOnly={user.subsite_after_sales_only === true}
       />
     )
   }
   return <PlatformReferralPage />
 }
 
-function SubsiteReferralPage(props: { siteId: number; userId: number }) {
+function SubsiteReferralPage(props: {
+  siteId: number
+  userId: number
+  afterSalesOnly: boolean
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const summary = useQuery({
@@ -122,7 +129,7 @@ function SubsiteReferralPage(props: { siteId: number; userId: number }) {
     queryFn: ({ signal }) => subsites.myReferral(signal),
   })
   const data = summary.data
-  const inviteLink = data?.invite_code
+  const inviteLink = !props.afterSalesOnly && data?.invite_code
     ? generateAffiliateLink(data.invite_code)
     : ''
   return (
@@ -136,29 +143,35 @@ function SubsiteReferralPage(props: { siteId: number; userId: number }) {
           )}
           {data && (
             <>
-              <p className='text-muted-foreground text-sm'>
-                {data.enabled
-                  ? t(
-                      'Eligible paid consumption earns rebates credited automatically to your subsite wallet after settlement.'
-                    )
-                  : t('Referral rebate is disabled')}
-              </p>
-              {data.enabled && data.effective_rate_bps === 0 && (
+              {!props.afterSalesOnly && (
                 <p className='text-muted-foreground text-sm'>
-                  {t('Your current rebate rate is 0%.')}
+                  {data.enabled
+                    ? t(
+                        'Eligible paid consumption earns rebates credited automatically to your subsite wallet after settlement.'
+                      )
+                    : t('Referral rebate is disabled')}
                 </p>
               )}
+              {!props.afterSalesOnly &&
+                data.enabled &&
+                data.effective_rate_bps === 0 && (
+                  <p className='text-muted-foreground text-sm'>
+                    {t('Your current rebate rate is 0%.')}
+                  </p>
+                )}
               <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3'>
                 <StatCard
                   icon={<User size={16} />}
                   label={t('Invited users')}
                   value={formatNumber(data.invitees, locale)}
                 />
-                <StatCard
-                  icon={<Gift size={16} />}
-                  label={t('Effective rebate rate')}
-                  value={`${formatNumber(data.effective_rate_bps / 100, locale)}%`}
-                />
+                {!props.afterSalesOnly && (
+                  <StatCard
+                    icon={<Gift size={16} />}
+                    label={t('Effective rebate rate')}
+                    value={`${formatNumber(data.effective_rate_bps / 100, locale)}%`}
+                  />
+                )}
                 <StatCard
                   icon={<Wallet size={16} />}
                   label={t('Credited quota')}

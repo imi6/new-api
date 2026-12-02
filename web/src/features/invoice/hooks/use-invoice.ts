@@ -32,23 +32,26 @@ import type { InvoiceStatus } from '../types'
 
 export const INVOICE_QUERY_KEY = ['invoice'] as const
 
-export function useInvoiceConfig() {
+export function useInvoiceConfig(enabled = true) {
   return useQuery({
     queryKey: [...INVOICE_QUERY_KEY, 'config'],
+    enabled,
     queryFn: async () => requireServerSuccess(await getInvoiceConfig()).data,
   })
 }
 
-export function useInvoiceSummary() {
+export function useInvoiceSummary(enabled = true) {
   return useQuery({
     queryKey: [...INVOICE_QUERY_KEY, 'summary'],
+    enabled,
     queryFn: async () => requireServerSuccess(await getInvoiceSummary()).data,
   })
 }
 
-export function useInvoiceableOrders() {
+export function useInvoiceableOrders(enabled = true) {
   return useQuery({
     queryKey: [...INVOICE_QUERY_KEY, 'orders'],
+    enabled,
     queryFn: async () =>
       requireServerSuccess(await getInvoiceableOrders()).data ?? [],
   })
