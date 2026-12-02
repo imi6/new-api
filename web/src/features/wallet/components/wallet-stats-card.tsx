@@ -104,6 +104,15 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
               {t('Frozen by payment disputes')} {formatQuota(disputedQuota)}
             </p>
           )}
+          {item.icon === WalletCards &&
+            props.user?.subsite_bonus_quota !== undefined && (
+              <p className='mt-1 text-xs'>
+                {t('Subsite bonus balance')}{' '}
+                <span className='font-medium tabular-nums'>
+                  {formatQuota(props.user.subsite_bonus_quota)}
+                </span>
+              </p>
+            )}
         </div>
       ))}
     </div>
