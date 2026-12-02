@@ -67,6 +67,10 @@ type SubsiteDomainReadiness struct {
 	probeIPs             []netip.Addr
 }
 
+func (r SubsiteDomainReadiness) FullyVerified() bool {
+	return r.DNSVerified && r.CNAMEReady && r.HTTPSReady && r.RoutingReady
+}
+
 type subsiteDomainResolver interface {
 	LookupTXT(context.Context, string) ([]string, error)
 	LookupCNAME(context.Context, string) (string, error)
