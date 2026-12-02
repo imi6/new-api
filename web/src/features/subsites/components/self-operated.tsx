@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Layers, Plus, Server } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -44,6 +44,8 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { Combobox } from '@/components/ui/combobox'
+import type { ComboboxInputOption } from '@/components/ui/combobox-input'
 import { Form } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -51,6 +53,8 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
+import { ChannelTypeLogo } from '@/features/channels/components/channel-type-badge'
+import { PLATFORM_TYPE_OPTIONS } from '@/features/keys/lib/api-key-group-platforms'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -64,21 +68,22 @@ import {
   type SupplyAccountInput,
   type SupplyGroup,
   type SupplyGroupInput,
-  type SupplyPlatform,
 } from '../supply-api'
 import { GroupAccountsDialog } from './group-accounts-dialog'
 import { TextField } from './text-field'
 
-const platforms: Record<SupplyPlatform, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  gemini: 'Gemini',
-}
-const platformOptions = Object.entries(platforms).map(([value, name]) => (
-  <NativeSelectOption value={value} key={value}>
-    {name}
-  </NativeSelectOption>
-))
+// 旧平台标识用于账号与分组关联，也是已保存密钥的加密上下文。
+const legacyPlatformValues = new Map([
+  [1, 'openai'],
+  [14, 'anthropic'],
+  [24, 'gemini'],
+])
+const supplyPlatforms = new Map(
+  PLATFORM_TYPE_OPTIONS.map((option) => [
+    legacyPlatformValues.get(option.value) ?? String(option.value),
+    option,
+  ])
+)
 
 type Selection =
   | { kind: 'group'; row?: SupplyGroup }
@@ -90,11 +95,15 @@ type RemoveSelection = {
 
 const editorSchema = z.object({
   name: z.string().trim().min(1, 'Required'),
-  description: z.string().refine(
-    (value) => Array.from(value).length <= 512 && !/\p{Cc}/u.test(value),
-    'Enter up to 512 characters without control characters.'
-  ),
-  platform: z.enum(['openai', 'anthropic', 'gemini']),
+  description: z
+    .string()
+    .refine(
+      (value) => [...value].length <= 512 && !/\p{Cc}/u.test(value),
+      'Enter up to 512 characters without control characters.'
+    ),
+  platform: z
+    .string()
+    .refine((value) => supplyPlatforms.has(value), 'Required'),
   enabled: z.boolean(),
   billing_mode: z.enum(['balance_only', 'bonus_only']),
   ratio: z.number().positive('Invalid group settings'),
@@ -141,6 +150,15 @@ function SupplyPanel(props: SupplyPanelProps) {
   const [removing, setRemoving] = useState<RemoveSelection | null>(null)
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
+  const platformOptions = useMemo(
+    () =>
+      Array.from(supplyPlatforms, ([value, option]) => ({
+        value,
+        label: t(option.label),
+        icon: <ChannelTypeLogo type={option.value} size={16} />,
+      })),
+    [t]
+  )
 
   if (query.isPending) return <LoadingState />
   if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
@@ -173,6 +191,15 @@ function SupplyPanel(props: SupplyPanelProps) {
   })
   const modeName = (mode: SupplyGroup['billing_mode']) =>
     mode === 'balance_only' ? t('Personal balance') : t('Subsite bonus balance')
+  const platformCell = (row: SupplyGroup | SupplyAccount) => {
+    const option = supplyPlatforms.get(row.platform)
+    return (
+      <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+        <ChannelTypeLogo type={option?.value ?? 0} size={16} />
+        {option ? t(option.label) : row.platform}
+      </span>
+    )
+  }
   const groupColumns: StaticDataTableColumn<SupplyGroup>[] = [
     {
       id: 'name',
@@ -191,7 +218,7 @@ function SupplyPanel(props: SupplyPanelProps) {
     {
       id: 'platform',
       header: t('Platform'),
-      cell: (row) => platforms[row.platform],
+      cell: platformCell,
     },
     {
       id: 'mode',
@@ -220,7 +247,7 @@ function SupplyPanel(props: SupplyPanelProps) {
     {
       id: 'platform',
       header: t('Platform'),
-      cell: (row) => platforms[row.platform],
+      cell: platformCell,
     },
     {
       id: 'url',
@@ -455,9 +482,11 @@ function SupplyPanel(props: SupplyPanelProps) {
         version: row.version,
       })
       if (!proof) return
-      if (kind === 'group')
+      if (kind === 'group') {
         await supply.removeGroup(props.siteId, row.id, proof)
-      else await supply.removeAccount(props.siteId, row.id, proof)
+      } else {
+        await supply.removeAccount(props.siteId, row.id, proof)
+      }
       toast.success(t('Deleted successfully'))
       await client.invalidateQueries({
         queryKey: supplyKey(props.siteId),
@@ -586,16 +615,17 @@ function SupplyPanel(props: SupplyPanelProps) {
               placeholder={searchLabel}
               onChange={(event) => setSearch(event.currentTarget.value)}
             />
-            <NativeSelect
+            <Combobox
               aria-label={t('Platform')}
               value={platform}
-              onChange={(event) => setPlatform(event.currentTarget.value)}
-            >
-              <NativeSelectOption value=''>
-                {t('All platforms')}
-              </NativeSelectOption>
-              {platformOptions}
-            </NativeSelect>
+              options={[
+                { value: '', label: t('All platforms') },
+                ...platformOptions,
+              ]}
+              onValueChange={(value) => setPlatform(value ?? '')}
+              className='w-full sm:w-52'
+              showSelectedIcon
+            />
             <NativeSelect
               aria-label={t('Status')}
               value={status}
@@ -634,6 +664,7 @@ function SupplyPanel(props: SupplyPanelProps) {
         <SupplyEditor
           selection={editor}
           groups={groups}
+          platformOptions={platformOptions}
           busy={busy}
           verifying={verification.isActive}
           onClose={() => setEditor(null)}
@@ -670,6 +701,7 @@ function SupplyPanel(props: SupplyPanelProps) {
 function SupplyEditor(props: {
   selection: Selection
   groups: SupplyGroup[]
+  platformOptions: ComboboxInputOption[]
   busy: boolean
   verifying: boolean
   onClose: () => void
@@ -714,10 +746,11 @@ function SupplyEditor(props: {
   let title = props.selection.row
     ? t('Edit upstream account')
     : t('Add upstream account')
-  if (isGroup)
+  if (isGroup) {
     title = group
       ? t('Edit self-operated group')
       : t('Create self-operated group')
+  }
   async function submit(values: FormValues) {
     if (!isGroup) {
       let url: URL
@@ -793,21 +826,18 @@ function SupplyEditor(props: {
             )}
             <div className='grid gap-1.5'>
               <Label htmlFor={id + '-platform'}>{t('Platform')}</Label>
-              <NativeSelect
+              <Combobox
                 id={id + '-platform'}
+                options={props.platformOptions}
                 value={platform}
-                disabled={restrictedGroups.length !== 0}
-                onChange={(event) => {
-                  form.setValue(
-                    'platform',
-                    event.currentTarget.value as SupplyPlatform,
-                    { shouldDirty: true }
-                  )
+                showSelectedIcon
+                disabled={props.busy || restrictedGroups.length !== 0}
+                onValueChange={(value) => {
+                  if (!value || value === platform) return
+                  form.setValue('platform', value, { shouldDirty: true })
                   form.setValue('group_ids', [], { shouldDirty: true })
                 }}
-              >
-                {platformOptions}
-              </NativeSelect>
+              />
             </div>
             {isGroup ? (
               <div className='grid gap-4 sm:grid-cols-2'>

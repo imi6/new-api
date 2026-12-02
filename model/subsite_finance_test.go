@@ -1051,6 +1051,29 @@ func verifySubsiteSupplyIsolation(t *testing.T, db *gorm.DB) {
 	require.ErrorIs(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, account.ID, account.Version, true), ErrSubsiteConflict)
 	require.NoError(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, account.ID, account.Version+1, true))
 	require.NoError(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, group.ID, group.Version, false))
+
+	group = SubsiteSupplyGroup{Name: "DeepSeek", Platform: "43", BillingMode: "balance_only", Ratio: 1, Enabled: true}
+	for _, invalid := range []string{"1", "14", "24", "043", "+43", "6", "21", "61", "999"} {
+		invalidGroup := group
+		invalidGroup.Platform = invalid
+		require.ErrorIs(t, SaveOwnedSubsiteSupplyGroup(ctx, site.ID, site.OwnerID, 0, invalidGroup), ErrSubsiteInvalid, invalid)
+	}
+	require.NoError(t, SaveOwnedSubsiteSupplyGroup(ctx, site.ID, site.OwnerID, 0, group))
+	supply, err = ListOwnedSubsiteSupply(ctx, site.ID, site.OwnerID)
+	require.NoError(t, err)
+	require.Len(t, supply.Groups, 1)
+	group = supply.Groups[0]
+	assert.Equal(t, "43", group.Platform)
+	account = SubsiteSupplyAccount{Name: "DeepSeek", Platform: "openai", BaseURL: "https://api.example.com", Enabled: true, GroupIDs: []int{group.ID}}
+	require.ErrorIs(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, 0, account, seal), ErrSubsiteSupplyMembership)
+	account.Platform = group.Platform
+	require.NoError(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, 0, account, seal))
+	supply, err = ListOwnedSubsiteSupply(ctx, site.ID, site.OwnerID)
+	require.NoError(t, err)
+	require.NotEmpty(t, supply.Accounts)
+	account = supply.Accounts[len(supply.Accounts)-1]
+	assert.Equal(t, "43", account.Platform)
+	assert.Equal(t, []int{group.ID}, account.GroupIDs)
 }
 
 func verifySubsiteGroupMetrics(t *testing.T, db *gorm.DB) {
