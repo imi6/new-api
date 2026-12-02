@@ -52,11 +52,12 @@ func configureEmailDelivery(t *testing.T, options map[string]string) {
 func TestSubsiteOperatorMailDeliversOnlyEligibleNoticesAndBoundsRetries(t *testing.T) {
 	owner, _ := setupSecurityEnrollmentTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.Subsite{}, &model.SubsiteNotice{}))
-	require.NoError(t, model.DB.Model(owner).Update("email", "operator@example.com").Error)
+	require.NoError(t, model.DB.Model(owner).Updates(map[string]any{"email": "operator@example.com", "setting": `{"language":"zhCN"}`}).Error)
 	site := &model.Subsite{OwnerID: owner.Id, Slug: "test-site", Name: "Test Site", Status: model.SubsiteActive, MailMode: service.SubsiteSecurityCustom}
 	require.NoError(t, model.DB.Create(site).Error)
 	for range 2 {
 		require.NoError(t, model.RecordSubsiteNoticeTx(model.DB, site.ID, owner.Id, 100, "domain_recheck_failed", 7))
+		require.NoError(t, model.RecordSubsiteNoticeTx(model.DB, site.ID, owner.Id, 101, "application_approved", 0))
 	}
 	require.NoError(t, model.RecordSubsiteNoticeTx(model.DB, site.ID, owner.Id, 200, "quote_disabled", 3))
 	require.NoError(t, model.RecordSubsiteNoticeTx(model.DB, site.ID, owner.Id, 300, "domain_primary", 3))
@@ -65,9 +66,16 @@ func TestSubsiteOperatorMailDeliversOnlyEligibleNoticesAndBoundsRetries(t *testi
 	ctx := t.Context()
 	sent, failed := 0, 0
 	send := func(_ context.Context, settings *model.Subsite, subject, recipient, content string) error {
+		assert.Equal(t, "operator@example.com", recipient)
+		if settings == nil {
+			assert.Equal(t, "分站申请已通过", subject)
+			assert.Contains(t, content, "#101")
+			assert.Contains(t, content, "Test Site")
+			sent++
+			return nil
+		}
 		assert.Equal(t, site.ID, settings.ID)
 		assert.Equal(t, service.SubsiteSecurityCustom, settings.MailMode)
-		assert.Equal(t, "operator@example.com", recipient)
 		assert.Equal(t, "分站运营通知", subject)
 		if strings.Contains(content, "记录编号 200") {
 			failed++
@@ -79,7 +87,7 @@ func TestSubsiteOperatorMailDeliversOnlyEligibleNoticesAndBoundsRetries(t *testi
 	}
 	result, err := deliverPendingSubsiteNotices(ctx, send)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]int{"sent": 1, "failed": 1, "skipped": 1}, result)
+	assert.Equal(t, map[string]int{"sent": 2, "failed": 1, "skipped": 1}, result)
 	result, err = deliverPendingSubsiteNotices(ctx, send)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int{"sent": 0, "failed": 0, "skipped": 0}, result)
@@ -88,7 +96,7 @@ func TestSubsiteOperatorMailDeliversOnlyEligibleNoticesAndBoundsRetries(t *testi
 		_, err = deliverPendingSubsiteNotices(ctx, send)
 		require.NoError(t, err)
 	}
-	assert.Equal(t, 1, sent)
+	assert.Equal(t, 2, sent)
 	assert.Equal(t, 3, failed)
 }
 

@@ -91,6 +91,7 @@ export interface SystemStatus {
   subsite_id?: number
   subsite_status?: 'pending' | 'active' | 'suspended' | 'closed'
   subsite_commerce_enabled?: boolean
+  subsite_referrals_enabled?: boolean
   subsite_telegram_trial_enabled?: boolean
   subsite_telegram_security_url?: string
   success?: boolean

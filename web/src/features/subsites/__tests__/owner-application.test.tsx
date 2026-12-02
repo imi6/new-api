@@ -205,6 +205,9 @@ it('asks the user to confirm the quoted deduction before submitting a paid appli
     name: 'Confirm application fee',
   })
   expect(dialog).toHaveTextContent('deducts $188 from your platform balance')
+  expect(dialog).toHaveTextContent(
+    'The application fee will not be returned after approval.'
+  )
   expect(post).not.toHaveBeenCalled()
   await user.click(within(dialog).getByRole('button', { name: 'Continue' }))
 

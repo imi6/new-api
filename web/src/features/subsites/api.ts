@@ -47,8 +47,50 @@ export type SubsiteApplicationFee = {
   minimum_paid_quota: number
   fee_quota: number
   application_enabled: boolean
+  automatic_approval?: boolean
   version: number
 }
+export type SubsiteReferralSettings = {
+  authorized: boolean
+  enabled: boolean
+  rate_bps: number | null
+  max_rate_bps: number
+  version: number
+}
+
+export type SubsiteReferralMember = {
+  id: number
+  username: string
+  rate_bps: number | null
+}
+
+export type SubsiteReferralSummary = {
+  enabled: boolean
+  effective_rate_bps: number
+  invite_code: string
+  invitees: number
+  credited_quota: number
+  pending_quota: number
+  frozen_quota: number
+  unrecovered_quota: number
+}
+
+export type SubsiteReferralRecord = {
+  id: number
+  business_date: string
+  finished_at: number
+  status:
+    | 'pending'
+    | 'frozen'
+    | 'credited'
+    | 'ungranted'
+    | 'partially_reversed'
+    | 'reversed'
+  proposed_quota: number
+  credited_quota: number
+  reversed_quota: number
+}
+
 export type SubsiteApplicationFeePolicy = SubsiteApplicationFee & {
   default_mixed_rebates?: boolean
   platform_funding_enabled?: boolean
@@ -66,6 +108,7 @@ export type SubsiteBrand = {
   logo_url: string
   footer: string
   show_main_announcements: boolean
+  model_plaza_description?: string
 }
 
 export type Subsite = SubsiteBrand & {
@@ -90,18 +133,24 @@ export type SubsiteDomain = {
   status: string
   txt_name?: string
   txt_value?: string
+  dns_zone_hint?: string
   verified_at: number
   cname_ready_at: number
   https_ready_at: number
   platform: boolean
   retired_host?: string
+  failed_since?: number
+  activation_retry_until?: number
 }
 export type SubsiteDomainReadiness = {
+  activation_retry_until?: number
+  dns_verified?: boolean
   txt_verified: boolean
   cname_ready: boolean
   https_ready: boolean
   routing_ready: boolean
   cname_target: string
+  routing_dns_method?: 'cname' | 'address'
 }
 
 export type SubsiteGroup = {
@@ -138,9 +187,20 @@ export type SubsiteDetail = {
   groups: SubsiteGroup[]
   platform_funding_enabled: boolean
   cname_target?: string
+  cname_claim_enabled?: boolean
 }
 
 type SubsiteResponse<T> = { success: boolean; data: T; message?: string }
+
+export function domainActivationPollInterval(detail?: SubsiteDetail) {
+  return detail?.domains?.some(
+    (domain) =>
+      domain.status === 'pending' &&
+      (domain.activation_retry_until ?? 0) * 1000 > Date.now()
+  )
+    ? 15_000
+    : false
+}
 
 export type SubsitePage<T> = {
   items: T[]
@@ -149,7 +209,23 @@ export type SubsitePage<T> = {
   page_size: number
 }
 export type PageParams = { p: number; page_size: number }
+type SubsiteOrderParams = PageParams & {
+  order_no?: string
+  user_id?: string
+  status?: string
+}
 export type SubsiteProof = { body: string; token: string }
+type CommissionEntry = {
+  id: number
+  reference: string
+  gross_units: number
+  confirmed_units: number
+  reversed_units: number
+  spent_units: number
+  available_at: number
+  confirmed_at: number
+  frozen_at: number
+}
 export type SubsiteCommission = {
   available_units: number
   pending_units: number
@@ -186,6 +262,15 @@ export type SubsiteUser = {
   username: string
   display_name: string
   status: number
+  created_at?: number
+  key_count?: number
+  paid_top_up_quota?: number
+  wallet?: {
+    available_quota: number
+    spent_quota: number
+    settled_requests: number
+    last_settled_at: number
+  }
 }
 export type SubsiteUserGroup = {
   subsite_group_id: number
@@ -207,6 +292,18 @@ export type SubsiteOrder = {
   refunded: number
   created_at: number
 }
+type SubsitePaymentOrder = {
+  id: number
+  user_id: number
+  order_no: string
+  status: string
+  currency: string
+  paid_minor: number | null
+  refunded_minor: number | null
+  original_quota: number | null
+  available: number | null
+  created_at: number
+}
 export type SubsiteClosure = {
   available_paid_quota: number
   held_paid_quota: number
@@ -221,6 +318,7 @@ export type SubsiteClosure = {
   payment_disputes: number
 }
 export type SubsiteOwnerTransfer = {
+  supply_credentials?: number
   owner_id: number
   can_transfer: boolean
   status: string
@@ -423,10 +521,10 @@ export type SubsitePolicy = Pick<
 
 const applicationPath = '/api/user/self/subsite-application'
 const adminPath = '/api/admin/subsites'
-const ownerPath = (id: number) => `/api/subsites/${id}/owner`
+export const ownerPath = (id: number) => `/api/subsites/${id}/owner`
 const takeoverPath = '/api/user/self/subsite-takeover'
 
-async function read<T>(
+export async function read<T>(
   request: Promise<AxiosResponse<SubsiteResponse<T>>>
 ): Promise<T> {
   return requireServerSuccess((await request).data).data
@@ -444,7 +542,7 @@ export const subsiteKeys = {
     ['subsites', 'user-groups', id, userId] as const,
   userKeys: (id: number, userId: number, params: PageParams) =>
     ['subsites', 'user-keys', id, userId, params] as const,
-  orders: (id: number, params: PageParams) =>
+  orders: (id: number, params: SubsiteOrderParams) =>
     ['subsites', 'orders', id, params] as const,
   announcements: (id: number, params: PageParams) =>
     ['subsites', 'announcements', id, params] as const,
@@ -487,13 +585,15 @@ export const subsiteKeys = {
   adminSubscriptionSettlements: (id: number, params: PageParams) =>
     ['subsites', 'admin', id, 'subscription-settlements', params] as const,
   commission: (id: number) => ['subsites', 'commission', id] as const,
+  commissionEntries: (id: number, params: PageParams) =>
+    ['subsites', 'commission-entries', id, params] as const,
   audit: (id: number, admin: boolean, params: PageParams) =>
     ['subsites', 'audit', id, admin, params] as const,
   redeemCodes: (id: number, params: PageParams) =>
     ['subsites', 'redeem-codes', id, params] as const,
 }
 
-function proofConfig(proof: SubsiteProof): AxiosRequestConfig {
+export function proofConfig(proof: SubsiteProof): AxiosRequestConfig {
   return {
     headers: {
       'Content-Type': 'application/json',
@@ -503,6 +603,36 @@ function proofConfig(proof: SubsiteProof): AxiosRequestConfig {
 }
 
 export const subsites = {
+  myReferral: (signal: AbortSignal) =>
+    read<SubsiteReferralSummary>(
+      api.get('/api/user/self/subsite-referrals', { signal })
+    ),
+  myReferralRecords: (params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsiteReferralRecord>>(
+      api.get('/api/user/self/subsite-referrals/records', { params, signal })
+    ),
+  referrals: (id: number, signal: AbortSignal) =>
+    read<SubsiteReferralSettings>(
+      api.get(`${ownerPath(id)}/referrals`, { signal })
+    ),
+  referralMembers: (
+    id: number,
+    params: PageParams & { username: string },
+    signal: AbortSignal
+  ) =>
+    read<SubsitePage<SubsiteReferralMember>>(
+      api.get(`${ownerPath(id)}/referrals/users`, { params, signal })
+    ),
+  saveReferrals: (id: number, proof: SubsiteProof) =>
+    read(api.put(`${ownerPath(id)}/referrals`, proof.body, proofConfig(proof))),
+  saveReferralRate: (id: number, userId: number, proof: SubsiteProof) =>
+    read(
+      api.put(
+        `${ownerPath(id)}/referrals/users/${userId}`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
   notices: (params: PageParams, signal: AbortSignal) =>
     read<SubsitePage<SubsiteNotice>>(
       api.get('/api/user/self/subsite-notices', { params, signal })
@@ -585,9 +715,12 @@ export const subsites = {
         proofConfig(proof)
       )
     ),
-  orders: (id: number, params: PageParams, signal: AbortSignal) =>
-    read<SubsitePage<SubsiteOrder>>(
-      api.get(`${ownerPath(id)}/orders`, { signal, params })
+  orders: (id: number, params: SubsiteOrderParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsitePaymentOrder>>(
+      api.get(`${ownerPath(id)}/orders`, {
+        signal,
+        params: { ...params, view: 'payments' },
+      })
     ),
   announcements: (id: number, params: PageParams, signal: AbortSignal) =>
     read<SubsitePage<ManagedBulletin>>(
@@ -677,15 +810,21 @@ export const subsites = {
   ) => read<SubsiteApplication>(api.post(applicationPath, body)),
   ownSite: (signal: AbortSignal) =>
     read<SubsiteDetail>(api.get('/api/subsites/owner', { signal })),
+  ownerDnsEntry: (signal: AbortSignal) =>
+    read<{ cname_target: string; entry_addresses?: string[] }>(
+      api.get('/api/subsites/owner', { params: { dns_entry: 1 }, signal })
+    ),
   ownerOverview: (id: number, signal: AbortSignal) =>
     read<SubsiteOverview>(api.get(`${ownerPath(id)}/overview`, { signal })),
   saveBrand: (id: number, body: SubsiteBrand) =>
     read(api.put(ownerPath(id), body)),
   addDomain: (id: number, host: string) =>
-    read(api.post(`${ownerPath(id)}/domains`, { host })),
-  verifyDomain: (id: number, domainId: number) =>
+    read<SubsiteDomain>(api.post(`${ownerPath(id)}/domains`, { host })),
+  verifyDomain: (id: number, domainId: number, stage?: 'dns') =>
     read<SubsiteDomainReadiness>(
-      api.post(`${ownerPath(id)}/domains/${domainId}/verify-dns`)
+      api.post(
+        `${ownerPath(id)}/domains/${domainId}/verify-dns${stage === 'dns' ? '?stage=dns' : ''}`
+      )
     ),
   removeDomain: (
     id: number,
@@ -926,6 +1065,10 @@ export const subsites = {
     ),
   ownerCommission: (id: number, signal: AbortSignal) =>
     read<SubsiteCommission>(api.get(`${ownerPath(id)}/commission`, { signal })),
+  commissionEntries: (id: number, params: PageParams, signal: AbortSignal) =>
+    read<SubsitePage<CommissionEntry>>(
+      api.get(`${ownerPath(id)}/commission/entries`, { params, signal })
+    ),
   transferCommission: (id: number, proof: SubsiteProof) =>
     read(
       api.post(

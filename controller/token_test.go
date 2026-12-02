@@ -879,7 +879,8 @@ func verifySubsiteTeamQuotaAPI(t *testing.T) {
 
 func verifySubsiteTokenIsolation(t *testing.T) {
 	db := model.DB
-	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteAudit{}))
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteAudit{}, &model.SubsiteRechargeBatch{},
+		&model.SubsiteWallet{}, &model.SubsiteWalletHold{}, &model.SubsiteUsageCorrection{}, &model.SubsiteRefund{}, &model.TopUp{}))
 	site := &model.Subsite{OwnerID: 7001, Slug: "scoped", Name: "Scoped Site", Status: model.SubsiteActive}
 	require.NoError(t, db.Create(site).Error)
 	user := &model.User{Username: "scoped-member", HomeSiteID: site.ID, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "scoped-member"}
@@ -924,6 +925,78 @@ func verifySubsiteTokenIsolation(t *testing.T) {
 		assert.JSONEq(t, fmt.Sprintf(`{"keys":{"%d":%q}}`, trial.allowed.Id, trial.allowed.GetFullKey()), string(copied.Data))
 	}
 	ownerParams := []gin.Param{{Key: "id", Value: strconv.Itoa(site.ID)}, {Key: "userId", Value: strconv.Itoa(user.Id)}}
+	batches := []model.SubsiteRechargeBatch{
+		{SiteID: site.ID, UserID: user.Id, OrderNo: "stats-paid", Source: "payment", Currency: "CNY", OriginalQuota: 40, PaidMinor: 15, Available: 13, DisputedAt: 1},
+		{SiteID: site.ID, UserID: user.Id, OrderNo: "stats-grant", Source: "reward", OriginalQuota: 10},
+		{SiteID: site.ID, UserID: user.Id, OrderNo: "stats-team", Source: "payment", OriginBatchID: 1, OriginalQuota: 6, PaidMinor: 2},
+		{SiteID: site.ID, UserID: user.Id, OrderNo: "stats-reversal", Source: "payment", CorrectionBatchID: 1, OriginalQuota: 5, PaidMinor: 1},
+		{SiteID: site.ID + 1, UserID: user.Id, OrderNo: "stats-other", Source: "payment", OriginalQuota: 30, PaidMinor: 8},
+	}
+	require.NoError(t, db.Create(&batches).Error)
+	require.NoError(t, db.Create(&[]model.SubsiteWallet{
+		{SiteID: site.ID, UserID: user.Id, Available: 32, Held: 4},
+		{SiteID: site.ID + 1, UserID: user.Id, Available: 100},
+		{SiteID: site.ID, UserID: -1, Available: 200},
+	}).Error)
+	settled := model.SubsiteWalletHold{SiteID: site.ID, UserID: user.Id, Reference: "stats-settled", Status: "settled", Quota: 10, FinishedAt: 50}
+	require.NoError(t, db.Create(&settled).Error)
+	require.NoError(t, db.Create(&model.SubsiteUsageCorrection{SiteID: site.ID, HoldID: settled.ID, RemainingQuota: 7}).Error)
+	require.NoError(t, db.Create(&[]model.SubsiteWalletHold{
+		{SiteID: site.ID, UserID: user.Id, Reference: "stats-held", Status: "held", Quota: 4},
+		{SiteID: site.ID, UserID: user.Id, Reference: "stats-released", Status: "released", FinishedAt: 51},
+		{SiteID: site.ID, UserID: user.Id, TeamID: 1, Reference: "stats-team-usage", Status: "settled", Quota: 8, FinishedAt: 52},
+		{SiteID: site.ID + 1, UserID: user.Id, Reference: "stats-other-usage", Status: "settled", Quota: 9, FinishedAt: 53},
+	}).Error)
+	ownerReport := request(ListOwnedSubsiteUsers, http.MethodGet, "/owner/users?username=scoped-member", nil, site.OwnerID, nil, ownerParams[0])
+	require.True(t, ownerReport.Success, ownerReport.Message)
+	var report struct {
+		Items []subsiteUserView `json:"items"`
+	}
+	require.NoError(t, common.Unmarshal(ownerReport.Data, &report))
+	require.Len(t, report.Items, 1)
+	assert.Equal(t, user.Id, report.Items[0].ID)
+	assert.EqualValues(t, 1, report.Items[0].KeyCount)
+	assert.EqualValues(t, 40, report.Items[0].PaidTopUpQuota)
+	require.NotNil(t, report.Items[0].Wallet)
+	assert.EqualValues(t, 19, report.Items[0].Wallet.AvailableQuota)
+	assert.EqualValues(t, 7, report.Items[0].Wallet.SpentQuota)
+	assert.EqualValues(t, 1, report.Items[0].Wallet.SettledRequests)
+	assert.EqualValues(t, 50, report.Items[0].Wallet.LastSettledAt)
+	outsideReport := request(ListOwnedSubsiteUsers, http.MethodGet, "/owner/users", nil, site.OwnerID+1, nil, ownerParams[0])
+	require.True(t, outsideReport.Success, outsideReport.Message)
+	require.NoError(t, common.Unmarshal(outsideReport.Data, &report))
+	assert.Empty(t, report.Items)
+	require.NoError(t, db.Create(&[]model.TopUp{
+		{SiteID: site.ID, UserId: user.Id, TradeNo: "stats-paid", Status: common.TopUpStatusSuccess, PaidCurrency: "CNY", PaidMinor: 15},
+		{SiteID: site.ID, UserId: user.Id, TradeNo: "stats-unpaid", Status: common.TopUpStatusPending, PaidCurrency: "CNY", PaidMinor: 30},
+		{SiteID: site.ID + 1, UserId: user.Id, TradeNo: "stats-other", Status: common.TopUpStatusSuccess, PaidCurrency: "CNY", PaidMinor: 8},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.SubsiteRefund{
+		{SiteID: site.ID, UserID: user.Id, BatchID: batches[0].ID, Reference: "stats-confirmed-refund", Currency: "CNY", PaidMinor: 3, Status: "refunded"},
+		{SiteID: site.ID, UserID: user.Id, BatchID: batches[0].ID, Reference: "stats-open-refund", Currency: "CNY", PaidMinor: 1, Status: "processing"},
+	}).Error)
+	getOrders := func(actor int, filter string) []subsitePaymentOrderView {
+		t.Helper()
+		result := request(ListOwnedSubsiteOrders, http.MethodGet, "/owner/orders?view=payments"+filter, nil, actor, nil, ownerParams[0])
+		require.True(t, result.Success, result.Message)
+		var page struct {
+			Items []subsitePaymentOrderView `json:"items"`
+		}
+		require.NoError(t, common.Unmarshal(result.Data, &page))
+		return page.Items
+	}
+	assert.Len(t, getOrders(site.OwnerID, "&user_id="+strconv.Itoa(user.Id)), 2)
+	paid := getOrders(site.OwnerID, "&status=refunded")
+	require.Len(t, paid, 1)
+	assert.Equal(t, "stats-paid", paid[0].OrderNo)
+	require.NotNil(t, paid[0].RefundedMinor)
+	assert.EqualValues(t, 3, *paid[0].RefundedMinor)
+	unpaid := getOrders(site.OwnerID, "&order_no=stats-unpaid&status=pending")
+	require.Len(t, unpaid, 1)
+	assert.Nil(t, unpaid[0].PaidMinor)
+	assert.Nil(t, unpaid[0].OriginalQuota)
+	assert.Empty(t, getOrders(site.OwnerID, "&order_no=stats-other"))
+	assert.Empty(t, getOrders(site.OwnerID+1, ""))
 	checkList(request(ListOwnedSubsiteUserTokens, http.MethodGet, "/owner/tokens", nil, site.OwnerID, nil, ownerParams...), local.Id)
 	assert.False(t, request(ListOwnedSubsiteUserTokens, http.MethodGet, "/owner/tokens", nil, site.OwnerID+1, nil, ownerParams...).Success)
 	for _, token := range []*model.Token{main, local} {
