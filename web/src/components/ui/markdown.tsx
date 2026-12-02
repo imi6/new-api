@@ -29,6 +29,8 @@ interface MarkdownProps {
   /** Resolve relative document links against their source, never the dashboard URL. */
   baseUrl?: string
   breaks?: boolean
+  /** 仅渲染文字、链接及基本 Markdown 排版，适用于站长提交的公开内容。 */
+  textOnly?: boolean
   children: string
   className?: string
 }
@@ -720,6 +722,46 @@ const markdownParser = new Marked({
 
 markdownParser.use(...markdownExtensions)
 
+const textOnlyRenderer = new Renderer()
+textOnlyRenderer.html = () => ''
+textOnlyRenderer.image = (token) => escapeHtml(token.text)
+const textOnlyMarkdownParser = new Marked({
+  ...markdownOptions,
+  renderer: textOnlyRenderer,
+})
+const textOnlySanitizeOptions = {
+  ALLOWED_TAGS: [
+    'a',
+    'blockquote',
+    'br',
+    'code',
+    'del',
+    'em',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'hr',
+    'li',
+    'ol',
+    'p',
+    'pre',
+    'strong',
+    'table',
+    'tbody',
+    'td',
+    'th',
+    'thead',
+    'tr',
+    'ul',
+  ],
+  ALLOWED_ATTR: ['href', 'title', 'start', 'align'],
+  ALLOW_DATA_ATTR: false,
+  ALLOW_ARIA_ATTR: false,
+}
+
 function addExternalLinkAttributes(html: string, baseUrl?: string): string {
   if (typeof window === 'undefined') {
     return html
@@ -751,21 +793,32 @@ function addExternalLinkAttributes(html: string, baseUrl?: string): string {
 function renderMarkdown(
   markdown: string,
   breaks = false,
-  baseUrl?: string
+  baseUrl?: string,
+  textOnly = false
 ): string {
-  const parsedHtml = markdownParser.parse(markdown, {
+  const parser = textOnly ? textOnlyMarkdownParser : markdownParser
+  const parsedHtml = parser.parse(markdown, {
     ...markdownOptions,
     breaks,
   })
-  const html = DOMPurify.sanitize(parsedHtml, sanitizeOptions)
+  const html = DOMPurify.sanitize(
+    parsedHtml,
+    textOnly ? textOnlySanitizeOptions : sanitizeOptions
+  )
 
   return addExternalLinkAttributes(html, baseUrl)
 }
 
 export function Markdown(props: MarkdownProps) {
   const html = useMemo(
-    () => renderMarkdown(props.children, props.breaks, props.baseUrl),
-    [props.breaks, props.children, props.baseUrl]
+    () =>
+      renderMarkdown(
+        props.children,
+        props.breaks,
+        props.baseUrl,
+        props.textOnly
+      ),
+    [props.breaks, props.children, props.baseUrl, props.textOnly]
   )
 
   return (

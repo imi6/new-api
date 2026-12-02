@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Gift, RefreshCw, User, Clock, Wallet } from 'lucide-react'
 /*
 Copyright (C) 2023-2026 QuantumNous
@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -32,6 +33,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { AFFILIATE_CASH_QUERY_KEY } from '@/features/affiliate-cash/api'
 import { formatUAmount } from '@/features/affiliate-cash/lib/amount'
 import { useAffiliateCash } from '@/features/affiliate-cash/lib/use-affiliate-cash'
+import { subsites } from '@/features/subsites/api'
 import {
   getAffiliateCode,
   getAffiliateRebate,
@@ -39,14 +41,18 @@ import {
 } from '@/features/wallet/api'
 import { generateAffiliateLink } from '@/features/wallet/lib'
 import type { UserWalletData } from '@/features/wallet/types'
+import { useStatus } from '@/hooks/use-status'
+import { toIntlLocale } from '@/i18n/languages'
 import { getSelf } from '@/lib/api'
-import { formatQuota } from '@/lib/format'
+import { formatNumber, formatQuota } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateCashHistory } from './components/affiliate-cash-history'
 import { AffiliateClaimCard } from './components/affiliate-claim-card'
 import { AffiliateRebateGuide } from './components/affiliate-rebate-guide'
 import { AffiliateWithdrawalCard } from './components/affiliate-withdrawal-card'
+import { SubsiteReferralRecords } from './components/subsite-referral-records'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Stat card
@@ -90,6 +96,130 @@ function StatCard(props: StatCardProps) {
 const INVITEE_PAGE_SIZE = 10
 
 export function ReferralPage() {
+  const { status } = useStatus()
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  if (!status) {
+    return <LoadingState />
+  }
+  if (status.subsite_id) {
+    if (!userId) return <LoadingState />
+    return (
+      <SubsiteReferralPage
+        key={`${status.subsite_id}:${userId}`}
+        siteId={status.subsite_id}
+        userId={userId}
+      />
+    )
+  }
+  return <PlatformReferralPage />
+}
+
+function SubsiteReferralPage(props: { siteId: number; userId: number }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const summary = useQuery({
+    queryKey: ['subsites', 'my-referral', props.siteId, props.userId],
+    queryFn: ({ signal }) => subsites.myReferral(signal),
+  })
+  const data = summary.data
+  const inviteLink = data?.invite_code
+    ? generateAffiliateLink(data.invite_code)
+    : ''
+  return (
+    <SectionPageLayout>
+      <SectionPageLayout.Title>{t('Referral rebate')}</SectionPageLayout.Title>
+      <SectionPageLayout.Content>
+        <div className='mx-auto grid w-full max-w-7xl gap-4'>
+          {summary.isPending && <LoadingState />}
+          {summary.isError && (
+            <ErrorState onRetry={() => void summary.refetch()} />
+          )}
+          {data && (
+            <>
+              <p className='text-muted-foreground text-sm'>
+                {data.enabled
+                  ? t(
+                      'Eligible paid consumption earns rebates credited automatically to your subsite wallet after settlement.'
+                    )
+                  : t('Referral rebate is disabled')}
+              </p>
+              {data.enabled && data.effective_rate_bps === 0 && (
+                <p className='text-muted-foreground text-sm'>
+                  {t('Your current rebate rate is 0%.')}
+                </p>
+              )}
+              <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3'>
+                <StatCard
+                  icon={<User size={16} />}
+                  label={t('Invited users')}
+                  value={formatNumber(data.invitees, locale)}
+                />
+                <StatCard
+                  icon={<Gift size={16} />}
+                  label={t('Effective rebate rate')}
+                  value={`${formatNumber(data.effective_rate_bps / 100, locale)}%`}
+                />
+                <StatCard
+                  icon={<Wallet size={16} />}
+                  label={t('Credited quota')}
+                  value={formatQuota(data.credited_quota)}
+                />
+                <StatCard
+                  icon={<Clock size={16} />}
+                  label={t('Pending settlement')}
+                  value={formatQuota(data.pending_quota)}
+                />
+                <StatCard
+                  icon={<Clock size={16} />}
+                  label={t('Frozen by payment disputes')}
+                  value={formatQuota(data.frozen_quota)}
+                />
+                <StatCard
+                  icon={<Wallet size={16} />}
+                  label={t('Unrecovered rebate')}
+                  value={formatQuota(data.unrecovered_quota)}
+                />
+              </div>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Pending and frozen amounts are estimates. Rebates already spent before a reversal are shown as unrecovered.'
+                )}
+              </p>
+              {inviteLink && (
+                <Card>
+                  <CardContent className='grid gap-3'>
+                    <p className='font-medium'>{t('Your Referral Link')}</p>
+                    <div className='flex items-center gap-2'>
+                      <Input
+                        value={inviteLink}
+                        readOnly
+                        aria-label={t('Your Referral Link')}
+                      />
+                      <CopyButton value={inviteLink} variant='outline' />
+                    </div>
+                    <div className='flex items-center gap-2'>
+                      <span className='text-muted-foreground text-sm'>
+                        {t('Invite code')}
+                      </span>
+                      <code>{data.invite_code}</code>
+                      <CopyButton
+                        value={data.invite_code}
+                        tooltip={t('Copy invite code')}
+                      />
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+            </>
+          )}
+          <SubsiteReferralRecords siteId={props.siteId} userId={props.userId} />
+        </div>
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
+  )
+}
+
+function PlatformReferralPage() {
   const { t } = useTranslation()
 
   const [user, setUser] = useState<UserWalletData | null>(null)
@@ -344,18 +474,18 @@ export function ReferralPage() {
                   </h3>
                   {summaryLoading && <Skeleton className='h-20 rounded-lg' />}
                   {!summaryLoading && invitees.length === 0 && (
-                      <div className='flex flex-col items-center gap-2 py-8'>
-                        <div className='bg-muted flex size-12 items-center justify-center rounded-full'>
-                          <User
-                            className='text-muted-foreground size-6'
-                            aria-hidden='true'
-                          />
-                        </div>
-                        <p className='text-muted-foreground text-sm'>
-                          {t('No invitees yet')}
-                        </p>
+                    <div className='flex flex-col items-center gap-2 py-8'>
+                      <div className='bg-muted flex size-12 items-center justify-center rounded-full'>
+                        <User
+                          className='text-muted-foreground size-6'
+                          aria-hidden='true'
+                        />
                       </div>
-                    )}
+                      <p className='text-muted-foreground text-sm'>
+                        {t('No invitees yet')}
+                      </p>
+                    </div>
+                  )}
                   {!summaryLoading &&
                     pagedInvitees.map((invitee) => (
                       <div
@@ -383,9 +513,7 @@ export function ReferralPage() {
                           size='sm'
                           variant='outline'
                           disabled={currentInviteePage <= 1}
-                          onClick={() =>
-                            setInviteePage(currentInviteePage - 1)
-                          }
+                          onClick={() => setInviteePage(currentInviteePage - 1)}
                         >
                           {t('Previous page')}
                         </Button>
@@ -393,9 +521,7 @@ export function ReferralPage() {
                           size='sm'
                           variant='outline'
                           disabled={currentInviteePage >= inviteePageCount}
-                          onClick={() =>
-                            setInviteePage(currentInviteePage + 1)
-                          }
+                          onClick={() => setInviteePage(currentInviteePage + 1)}
                         >
                           {t('Next page')}
                         </Button>

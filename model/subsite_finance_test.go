@@ -54,13 +54,14 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			initCol()
 			models := []any{&User{}, &Option{}, &TopUp{}, &Log{}, &Subsite{}, &SubsiteApplication{}, &SubsiteOpeningFee{}, &SubsiteAudit{}, &SubsiteNotice{}, &SubsiteDomain{}, &GroupCacheStat{}, &PerfMetric{},
 				&SubsiteOwnerTransfer{}, &SubsiteGroup{}, &SubsiteUserGroup{}, &GroupWatch{}, &GroupWatchEvent{}, &SupportTicket{}, &Task{}, &QuotaData{},
+				&SubsiteSupplyGroup{}, &SubsiteSupplyAccount{}, &SubsiteSupplyMembership{},
 				&SubsiteWallet{}, &SubsiteRechargeBatch{}, &SubsiteWalletHold{}, &SubsiteWalletAllocation{},
 				&SubsiteTeam{}, &SubsiteTeamMember{}, &SubsiteTeamFunding{}, &Token{},
 				&SubsiteCommissionEntry{}, &SubsiteCommissionTransfer{}, &SubsiteCommissionTransferAllocation{}, &SubsiteRefund{}, &SubsiteRefundAllocation{},
 				&SubsiteOperatingCredit{}, &SubsiteRedeemCode{}, &AffiliateWithdrawal{}, &AffiliateWithdrawalEvent{}, &AffiliateWithdrawalProof{},
 				&SubsiteWithdrawal{}, &SubsiteWithdrawalEvent{}, &SubsiteTakeover{}, &SubsiteRewardPolicy{}, &SubsiteRewardGrant{},
 				&SubsiteSubscriptionOffer{}, &SubsiteSubscriptionRefund{}, &SubsiteSubscriptionSettlementResolution{}, &SubscriptionPlan{}, &SubscriptionOrder{}, &UserSubscription{}, &SubscriptionPreConsumeRecord{},
-				&SubsiteInvitationRebate{}, &SubsitePaymentDispute{}, &SubsiteDisputeCorrection{}, &SubsiteUsageCorrection{},
+				&SubsiteInvitationRebate{}, &SubsiteReferralUserRate{}, &SubsitePaymentDispute{}, &SubsiteDisputeCorrection{}, &SubsiteUsageCorrection{},
 				&AffiliateCashWallet{}, &AffiliateSettlementSource{}, &UserAccessToken{}, &UserSession{}, &AuthFlow{}, &TwoFA{},
 				&TwoFABackupCode{}, &ExternalIdentityClaim{}, &PasskeyCredential{}, &UserOAuthBinding{},
 				&TelegramBotTrialConfig{}, &TelegramBotTrialDay{}, &TelegramBotTrialClaim{}, &TelegramBotConfig{}, &TelegramBotConnection{}, &TelegramBotOutbox{}, &TelegramLowBalanceState{}, &Checkin{}}
@@ -144,6 +145,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			}
 			verifySubsiteGroupMetrics(t, db)
 			verifySubsiteGroupVisibility(t, db, previousGroupSiteID)
+			verifySubsiteSupplyIsolation(t, db)
 			verifyGroupWatches(t, db)
 			historicTask := Task{TaskID: "shared-task", UserId: 41, Platform: "history"}
 			subsiteTask := Task{TaskID: "shared-task", UserId: 41, Platform: "history", SiteID: 42, Status: TaskStatusInProgress}
@@ -525,11 +527,14 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, defaultOffer.ApplicationEnabled)
 			assert.True(t, *defaultOffer.ApplicationEnabled)
+			require.NotNil(t, defaultOffer.AutomaticApproval)
+			assert.True(t, *defaultOffer.AutomaticApproval)
 			assert.True(t, defaultOffer.CanApply)
 			require.NoError(t, db.Create(&Option{Key: SubsiteApplicationFeeOptionKey, Value: `{"enabled":false,"minimum_paid_quota":0,"fee_quota":0}`}).Error)
 			defaultOffer, err = GetSubsiteApplicationFeeOffer(ctx, owner.Id)
 			require.NoError(t, err)
 			assert.True(t, *defaultOffer.ApplicationEnabled)
+			assert.True(t, *defaultOffer.AutomaticApproval)
 			defaultSettings, err := GetSubsiteApplicationFeeSettings(ctx)
 			require.NoError(t, err)
 			require.NotNil(t, defaultSettings.DefaultMixedRebates)
@@ -543,7 +548,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			for _, invalidReason := range []string{strings.Repeat("申", 1001), "原因\x00说明"} {
 				invalid := input
 				invalid.Reason = invalidReason
-				assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &invalid, false, 0), ErrSubsiteInvalid)
+				assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &invalid, false, 0, ""), ErrSubsiteInvalid)
 			}
 			application := input
 			t.Run("application-fee-without-sql-wallet", func(t *testing.T) {
@@ -553,7 +558,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 					common.BatchUpdateEnabled, common.SubsiteSQLWalletEnabled = previousBatch, previousSQLWallet
 				})
 				require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, SubsiteApplicationFeeSettings{
-					ApplicationEnabled: new(true), Enabled: true, FeeQuota: 5, MinimumPaidQuota: 20,
+					ApplicationEnabled: new(true), AutomaticApproval: new(false), Enabled: true, FeeQuota: 5, MinimumPaidQuota: 20,
 				}))
 				saved, err := GetSubsiteApplicationFeeSettings(ctx)
 				require.NoError(t, err)
@@ -564,7 +569,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, 5, paidOffer.ChargeQuota)
 				assert.False(t, paidOffer.CanApply)
 				blocked := input
-				assert.Error(t, SubmitSubsiteApplication(ctx, &blocked, true, 5))
+				assert.Error(t, SubmitSubsiteApplication(ctx, &blocked, true, 5, ""))
 				var applications, openingFees int64
 				require.NoError(t, db.Model(&SubsiteApplication{}).Where("user_id = ?", applicant.Id).Count(&applications).Error)
 				require.NoError(t, db.Model(&SubsiteOpeningFee{}).Where("user_id = ?", applicant.Id).Count(&openingFees).Error)
@@ -584,8 +589,9 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				assert.True(t, freeOffer.CanApply)
 				assert.Zero(t, freeOffer.ChargeQuota)
 				freeApplication := SubsiteApplication{UserID: exempt.Id, Name: "Exempt", Slug: "exempt"}
-				require.NoError(t, SubmitSubsiteApplication(ctx, &freeApplication, false, 0))
+				require.NoError(t, SubmitSubsiteApplication(ctx, &freeApplication, false, 0, ""))
 				require.NotNil(t, freeApplication.Fee)
+				assert.Equal(t, SubsitePending, freeApplication.Status)
 				assert.Equal(t, "waived", freeApplication.Fee.Status)
 				assert.Equal(t, 20, freeApplication.Fee.VerifiedPaidQuota)
 
@@ -593,8 +599,8 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				paidOffer, err = GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
 				require.NoError(t, err)
 				assert.True(t, paidOffer.CanApply)
-				assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &application, true, 4), ErrSubsiteConflict)
-				require.NoError(t, SubmitSubsiteApplication(ctx, &application, true, 5))
+				assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &application, true, 4, ""), ErrSubsiteConflict)
+				require.NoError(t, SubmitSubsiteApplication(ctx, &application, true, 5, ""))
 			})
 			require.NotNil(t, application.Fee)
 			assert.Equal(t, "held", application.Fee.Status)
@@ -604,17 +610,17 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, strings.TrimSpace(input.Reason), storedApplication.Reason)
 			assert.Equal(t, input.Contact, storedApplication.Contact)
 			applicationReplay := input
-			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5))
+			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5, ""))
 			assert.Equal(t, application.ID, applicationReplay.ID)
 			applicationReplay = input
 			applicationReplay.Name = "Changed"
-			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5), ErrSubsiteConflict)
+			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5, ""), ErrSubsiteConflict)
 			applicationReplay = input
 			applicationReplay.Reason = "变更申请原因"
-			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5), ErrSubsiteConflict)
+			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5, ""), ErrSubsiteConflict)
 			applicationReplay = input
 			applicationReplay.RequestID = new("b385126c-e862-4ad3-8ba8-928ede1b2a21")
-			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5), ErrSubsiteConflict)
+			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5, ""), ErrSubsiteConflict)
 			require.NoError(t, db.First(&applicant, applicant.Id).Error)
 			assert.Equal(t, 10, applicant.Quota)
 			assert.Zero(t, applicant.UnpaidQuotaBalance)
@@ -631,14 +637,14 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			assert.False(t, *closedOffer.ApplicationEnabled)
 			assert.False(t, closedOffer.CanApply)
 			applicationReplay = input
-			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5))
+			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5, ""))
 			assert.Equal(t, application.ID, applicationReplay.ID)
 			require.NotNil(t, applicationReplay.Fee)
 			assert.Equal(t, 5, applicationReplay.Fee.ChargedQuota)
 			otherApplicant := createRebateTestUser(t, "other-applicant", User{Quota: 15})
 			other := input
 			other.UserID = otherApplicant.Id
-			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &other, true, 6), ErrSubsiteApplicationsClosed)
+			assert.ErrorIs(t, SubmitSubsiteApplication(ctx, &other, true, 6, ""), ErrSubsiteApplicationsClosed)
 			directOwner := createRebateTestUser(t, "direct-owner", User{})
 			directSite := Subsite{OwnerID: directOwner.Id, Name: "Direct", Slug: "direct"}
 			require.NoError(t, CreateSubsite(ctx, &directSite, owner.Id, ""))
@@ -652,7 +658,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, 15, applicant.Quota)
 			assert.Equal(t, 2, applicant.UnpaidQuotaBalance)
 			applicationReplay = input
-			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5))
+			require.NoError(t, SubmitSubsiteApplication(ctx, &applicationReplay, true, 5, ""))
 			assert.Equal(t, application.ID, applicationReplay.ID)
 			assert.Equal(t, "withdrawn", applicationReplay.Status)
 			assert.Equal(t, "refunded", applicationReplay.Fee.Status)
@@ -666,11 +672,14 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NotNil(t, applicationPolicy.DefaultMixedRebates)
 			assert.True(t, *applicationPolicy.DefaultMixedRebates)
 			applicationPolicy.DefaultMixedRebates = nil
+			applicationPolicy.AutomaticApproval = nil
 			require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, applicationPolicy))
 			publicOffer, err := GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
 			require.NoError(t, err)
 			assert.Nil(t, publicOffer.DefaultMixedRebates)
-			require.NoError(t, SubmitSubsiteApplication(ctx, &other, true, 6))
+			assert.False(t, *publicOffer.AutomaticApproval)
+			require.NoError(t, SubmitSubsiteApplication(ctx, &other, true, 6, ""))
+			assert.Equal(t, SubsitePending, other.Status)
 			assert.NotEqual(t, application.ID, other.ID)
 			_, err = ReviewSubsiteApplication(ctx, other.ID, owner.Id, "approved", "", "")
 			require.NoError(t, err)
@@ -692,9 +701,10 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NoError(t, LOG_DB.Where("user_id = ? AND type = ?", applicant.Id, LogTypeTopup).First(&mainLog).Error)
 			assert.Zero(t, mainLog.SiteID)
 			application = SubsiteApplication{UserID: applicant.Id, Name: "Applicant", Slug: "applicant"}
-			require.NoError(t, SubmitSubsiteApplication(ctx, &application, false, 0))
+			require.NoError(t, SubmitSubsiteApplication(ctx, &application, false, 0, ""))
 			assert.Equal(t, "waived", application.Fee.Status)
 			assert.Equal(t, 20, application.Fee.VerifiedPaidQuota)
+			verifyAutomaticSubsiteApproval(t, db, owner.Id, application)
 
 			unusedCodes, err := CreateSubsiteRedeemCodes(site.ID, owner.Id, 1, 1, 0, "platform", "closure-code", "")
 			require.NoError(t, err)
@@ -768,6 +778,213 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, 600, lateTakeoverRefund.PaidMinor)
 		})
 	}
+}
+
+func verifyAutomaticSubsiteApproval(t *testing.T, db *gorm.DB, adminID int, previous SubsiteApplication) {
+	t.Helper()
+	ctx := context.Background()
+	settings, err := GetSubsiteApplicationFeeSettings(ctx)
+	require.NoError(t, err)
+	settings.AutomaticApproval = new(true)
+	require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, adminID, settings))
+	stored, err := FindSubsiteApplication(ctx, previous.UserID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, previous.ID, stored.ID)
+	assert.Equal(t, SubsitePending, stored.Status)
+
+	applicant := createRebateTestUser(t, "auto-approve", User{Quota: 20, UnpaidQuotaBalance: 3})
+	input := SubsiteApplication{UserID: applicant.Id, Name: "Auto approved", Slug: "auto-approved",
+		RequestID: new("59127a3f-be90-4b6e-a8ed-08746e5077d3")}
+	application := input
+	require.NoError(t, SubmitSubsiteApplication(ctx, &application, true, settings.FeeQuota, "sites.example"))
+	assert.Equal(t, "approved", application.Status)
+	assert.Zero(t, application.ReviewerID)
+	require.NotNil(t, application.Fee)
+	assert.Equal(t, "paid", application.Fee.Status)
+	replayed := input
+	require.NoError(t, SubmitSubsiteApplication(ctx, &replayed, true, settings.FeeQuota, "sites.example"))
+	assert.Equal(t, application.ID, replayed.ID)
+	assert.Equal(t, "approved", replayed.Status)
+	require.NotNil(t, replayed.Fee)
+	assert.Equal(t, "paid", replayed.Fee.Status)
+	_, err = WithdrawSubsiteApplication(ctx, application.ID, applicant.Id)
+	assert.ErrorIs(t, err, ErrSubsiteConflict)
+	require.NoError(t, db.First(&applicant, applicant.Id).Error)
+	assert.Equal(t, 20-settings.FeeQuota, applicant.Quota)
+	assert.Zero(t, applicant.UnpaidQuotaBalance)
+
+	detail, err := GetSubsiteDetail(ctx, 0, applicant.Id)
+	require.NoError(t, err)
+	require.NotNil(t, detail.Site)
+	assert.Equal(t, SubsitePending, detail.Site.Status)
+	assert.True(t, detail.Site.MixedRebates)
+	require.Len(t, detail.Domains, 1)
+	assert.Equal(t, "auto-approved.sites.example", detail.Domains[0].Host)
+	assert.Equal(t, SubsitePending, detail.Domains[0].Status)
+	assert.Empty(t, detail.Groups)
+	var notices []SubsiteNotice
+	require.NoError(t, db.Where("recipient_id = ?", applicant.Id).Find(&notices).Error)
+	require.Len(t, notices, 1)
+	assert.Equal(t, "application_approved", notices[0].Action)
+	assert.Equal(t, detail.Site.ID, notices[0].SiteID)
+	var approvalAudit SubsiteAudit
+	require.NoError(t, db.Where("site_id = ? AND action = ?", detail.Site.ID, "application_approved").Take(&approvalAudit).Error)
+	assert.Zero(t, approvalAudit.ActorID)
+
+	blocked := createRebateTestUser(t, "auto-conflict", User{Quota: 20, UnpaidQuotaBalance: 3})
+	fallback := SubsiteApplication{UserID: blocked.Id, Name: "Conflicting slug", Slug: application.Slug}
+	require.NoError(t, SubmitSubsiteApplication(ctx, &fallback, true, settings.FeeQuota, "sites.example"))
+	assert.Equal(t, SubsitePending, fallback.Status)
+	require.NotNil(t, fallback.Fee)
+	assert.Equal(t, "held", fallback.Fee.Status)
+	detail, err = GetSubsiteDetail(ctx, 0, blocked.Id)
+	require.NoError(t, err)
+	assert.Nil(t, detail.Site)
+	require.NoError(t, db.First(&blocked, blocked.Id).Error)
+	assert.Equal(t, 20-settings.FeeQuota, blocked.Quota)
+	assert.Zero(t, blocked.UnpaidQuotaBalance)
+	manual, err := ReviewSubsiteApplication(ctx, fallback.ID, adminID, "rejected", "Slug unavailable", "")
+	require.NoError(t, err)
+	assert.Equal(t, "rejected", manual.Status)
+	require.NotNil(t, manual.Fee)
+	assert.Equal(t, "refunded", manual.Fee.Status)
+	require.NoError(t, db.First(&blocked, blocked.Id).Error)
+	assert.Equal(t, 20, blocked.Quota)
+	assert.Equal(t, 3, blocked.UnpaidQuotaBalance)
+}
+
+func verifySubsiteSupplyIsolation(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	site := Subsite{OwnerID: 850001, Slug: "supply-a", Name: "A", Status: SubsiteActive}
+	other := Subsite{OwnerID: 850002, Slug: "supply-b", Name: "B", Status: SubsiteActive}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Create(&other).Error)
+	group := SubsiteSupplyGroup{Name: "Claude", Description: new("  低延迟文本  "), Platform: "anthropic", BillingMode: "balance_only", Ratio: 2, Enabled: true}
+	require.NoError(t, SaveOwnedSubsiteSupplyGroup(ctx, site.ID, site.OwnerID, 0, group))
+	require.NoError(t, SaveOwnedSubsiteSupplyGroup(ctx, other.ID, other.OwnerID, 0, group))
+	_, err := ListOwnedSubsiteSupply(ctx, site.ID, other.OwnerID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	supply, err := ListOwnedSubsiteSupply(ctx, site.ID, site.OwnerID)
+	require.NoError(t, err)
+	require.Len(t, supply.Groups, 1)
+	require.Empty(t, supply.Accounts)
+	group = supply.Groups[0]
+	require.Equal(t, new("低延迟文本"), group.Description)
+	group.Description = nil
+	require.NoError(t, SaveOwnedSubsiteSupplyGroup(ctx, site.ID, site.OwnerID, group.ID, group))
+	group.Version++
+	supply, err = ListOwnedSubsiteSupply(ctx, site.ID, site.OwnerID)
+	require.NoError(t, err)
+	require.Equal(t, new("低延迟文本"), supply.Groups[0].Description)
+	for _, invalid := range []string{"a\tb", strings.Repeat("云", 513)} {
+		group.Description = new(invalid)
+		require.ErrorIs(t, SaveOwnedSubsiteSupplyGroup(ctx, site.ID, site.OwnerID, group.ID, group), ErrSubsiteInvalid)
+	}
+	group.Description = new("")
+	require.NoError(t, SaveOwnedSubsiteSupplyGroup(ctx, site.ID, site.OwnerID, group.ID, group))
+	group.Version++
+	supply, err = ListOwnedSubsiteSupply(ctx, site.ID, site.OwnerID)
+	require.NoError(t, err)
+	assert.Equal(t, new(""), supply.Groups[0].Description)
+	remote, err := ListOwnedSubsiteSupply(ctx, other.ID, other.OwnerID)
+	require.NoError(t, err)
+	require.Len(t, remote.Groups, 1)
+	account := SubsiteSupplyAccount{Name: "Account", Platform: group.Platform, BaseURL: "https://api.example.com", Enabled: true, GroupIDs: []int{remote.Groups[0].ID}}
+	seal := func(int) (string, error) { return "sealed-test-value", nil }
+	require.ErrorIs(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, 0, account, seal), ErrSubsiteSupplyMembership)
+	account.GroupIDs = []int{group.ID}
+	failedSeal := func(int) (string, error) { return "", ErrSubsiteConflict }
+	require.ErrorIs(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, 0, account, failedSeal), ErrSubsiteConflict)
+	require.NoError(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, 0, account, seal))
+	require.ErrorIs(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, 0, account, seal), ErrSubsiteSupplyName)
+	supply, err = ListOwnedSubsiteSupply(ctx, site.ID, site.OwnerID)
+	require.NoError(t, err)
+	require.Len(t, supply.Accounts, 1)
+	account = supply.Accounts[0]
+	assert.True(t, account.HasAPIKey)
+	assert.Empty(t, account.EncryptedKey)
+	assert.Equal(t, []int{group.ID}, account.GroupIDs)
+	require.ErrorIs(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, group.ID, group.Version, false), ErrSubsiteSupplyAttached)
+	account.BaseURL = "https://other.example.com"
+	require.ErrorIs(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, account.ID, account, nil), ErrSubsiteSupplyRekey)
+	require.NoError(t, SetAdminSubsiteSupplyStatus(ctx, site.ID, 850003, account.ID, account.Version, true, false))
+	supply, err = ListAdminSubsiteSupply(ctx, site.ID)
+	require.NoError(t, err)
+	require.Len(t, supply.Accounts, 1)
+	assert.True(t, supply.Accounts[0].AdminDisabled)
+	assert.True(t, supply.Accounts[0].Enabled)
+	assert.Empty(t, supply.Accounts[0].EncryptedKey)
+	account.Version = supply.Accounts[0].Version
+	require.ErrorIs(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, account.ID, account, seal), ErrSubsiteSupplyDisabled)
+	require.Error(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, account.ID, account.Version, true))
+	// 从分组端保留受监管账号时，可以新增同站同平台的账号；混入跨站或不同平台的账号则整单回滚。
+	createAccount := func(siteID int, name, platform string) SubsiteSupplyAccount {
+		row := SubsiteSupplyAccount{SiteID: siteID, Name: name, NameKey: name, Platform: platform, BaseURL: "https://api.example.com",
+			Enabled: true, EncryptedKey: "sealed-test-value", HasAPIKey: true, Version: 1}
+		require.NoError(t, db.Create(&row).Error)
+		return row
+	}
+	local := createAccount(site.ID, "local", group.Platform)
+	foreign := createAccount(other.ID, "foreign", group.Platform)
+	differentPlatform := createAccount(site.ID, "different-platform", "openai")
+	current := []int{account.ID}
+	target := []int{local.ID, account.ID}
+	setAccounts := func(previous, next []int) error {
+		return SetOwnedSubsiteSupplyGroupAccounts(ctx, site.ID, site.OwnerID, group.ID, group.Version, previous, next)
+	}
+	require.ErrorIs(t, SetOwnedSubsiteSupplyGroupAccounts(ctx, site.ID, other.OwnerID, group.ID, group.Version, current, target), gorm.ErrRecordNotFound)
+	for _, invalidID := range []int{foreign.ID, differentPlatform.ID, local.ID} {
+		require.ErrorIs(t, setAccounts(current, []int{account.ID, local.ID, invalidID}), ErrSubsiteSupplyMembership)
+	}
+	require.ErrorIs(t, setAccounts([]int{}, target), ErrSubsiteConflict)
+	require.ErrorIs(t, setAccounts(current, []int{local.ID}), ErrSubsiteSupplyDisabled)
+	require.NoError(t, setAccounts(current, target))
+	require.ErrorIs(t, setAccounts(target, current), ErrSubsiteConflict)
+	group.Version++
+	require.ErrorIs(t, setAccounts(target, []int{}), ErrSubsiteSupplyDisabled)
+	require.ErrorIs(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, local.ID, local, nil), ErrSubsiteConflict)
+	supply, err = ListOwnedSubsiteSupply(ctx, site.ID, site.OwnerID)
+	require.NoError(t, err)
+	require.Len(t, supply.Accounts, 3)
+	assert.Equal(t, account.Version, supply.Accounts[0].Version)
+	assert.Equal(t, account.ID, supply.Accounts[0].ID)
+	assert.Equal(t, []int{group.ID}, supply.Accounts[0].GroupIDs)
+	assert.Equal(t, []int{group.ID}, supply.Accounts[1].GroupIDs)
+	assert.Equal(t, local.Version+1, supply.Accounts[1].Version)
+	assert.Equal(t, group.Version, supply.Groups[0].Version)
+	// 账号编辑页先解除了挂载，分组页持有的账号快照随即失效。
+	local.Version++
+	require.NoError(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, local.ID, local, nil))
+	require.ErrorIs(t, setAccounts(target, current), ErrSubsiteConflict)
+	require.NoError(t, setAccounts(current, target))
+	group.Version++
+	require.NoError(t, setAccounts(target, current))
+	group.Version++
+	require.NoError(t, setAccounts(current, target))
+	group.Version++
+	require.NoError(t, SetAdminSubsiteSupplyStatus(ctx, site.ID, 850003, group.ID, group.Version, false, false))
+	group.Version++
+	require.ErrorIs(t, setAccounts(target, current), ErrSubsiteSupplyDisabled)
+	supply, err = ListOwnedSubsiteSupply(ctx, site.ID, site.OwnerID)
+	require.NoError(t, err)
+	local = supply.Accounts[1]
+	assert.Equal(t, []int{group.ID}, local.GroupIDs)
+	require.NoError(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, local.ID, local, nil))
+	local.Version++
+	local.GroupIDs = nil
+	require.ErrorIs(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, local.ID, local, nil), ErrSubsiteSupplyDisabled)
+	require.ErrorIs(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, local.ID, local.Version, true), ErrSubsiteSupplyDisabled)
+	require.NoError(t, SetAdminSubsiteSupplyStatus(ctx, site.ID, 850003, group.ID, group.Version, false, true))
+	group.Version++
+	require.NoError(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, local.ID, local.Version, true))
+	require.NoError(t, SetAdminSubsiteSupplyStatus(ctx, site.ID, 850003, account.ID, account.Version, true, true))
+	account.Version++
+	require.NoError(t, SaveOwnedSubsiteSupplyAccount(ctx, site.ID, site.OwnerID, account.ID, account, seal))
+	require.ErrorIs(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, account.ID, account.Version, true), ErrSubsiteConflict)
+	require.NoError(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, account.ID, account.Version+1, true))
+	require.NoError(t, DeleteOwnedSubsiteSupply(ctx, site.ID, site.OwnerID, group.ID, group.Version, false))
 }
 
 func verifySubsiteGroupMetrics(t *testing.T, db *gorm.DB) {
@@ -1131,6 +1348,8 @@ func verifySubsiteSubscriptionIsolation(t *testing.T, db *gorm.DB, site Subsite,
 
 func verifySubsiteMixRebates(t *testing.T, db *gorm.DB, user User) {
 	t.Helper()
+	t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+	ctx := context.Background()
 	owner := createRebateTestUser(t, "mix-owner", User{})
 	site := Subsite{OwnerID: owner.Id, Name: "Mix", Slug: "mix-rebate", Status: SubsiteActive, MixedRebates: true, CommissionBPS: 10000}
 	require.NoError(t, db.Create(&site).Error)
@@ -1143,6 +1362,26 @@ func verifySubsiteMixRebates(t *testing.T, db *gorm.DB, user User) {
 	assert.Equal(t, inviter.Id, id)
 	invitee := createRebateTestUser(t, "mix-invitee", User{HomeSiteID: site.ID, InviterId: inviter.Id})
 	require.NoError(t, SaveSubsiteRewardPolicy(site.ID, owner.Id, SubsiteRewardPolicy{ConsumeRebateBPS: 5000, ConsumeRebateDailyLimit: 3, ConsumeRebateTotalLimit: 3}))
+	settings, err := GetOwnedSubsiteReferralSettings(ctx, site.ID, owner.Id)
+	require.NoError(t, err)
+	assert.True(t, settings.Enabled)
+	assert.Nil(t, settings.RateBPS)
+	assert.Equal(t, 5000, settings.MaxRateBPS)
+	require.ErrorIs(t, UpdateOwnedSubsiteReferral(ctx, site.ID, user.Id, inviter.Id, SubsiteReferralUpdate{RateBPS: new(4000), Version: settings.Version}), gorm.ErrRecordNotFound)
+	require.ErrorIs(t, UpdateOwnedSubsiteReferral(ctx, site.ID, owner.Id, user.Id, SubsiteReferralUpdate{RateBPS: new(4000), Version: settings.Version}), gorm.ErrRecordNotFound)
+	require.ErrorIs(t, UpdateOwnedSubsiteReferral(ctx, site.ID, owner.Id, inviter.Id, SubsiteReferralUpdate{RateBPS: new(5001), Version: settings.Version}), ErrSubsiteInvalidFinance)
+	require.NoError(t, UpdateOwnedSubsiteReferral(ctx, site.ID, owner.Id, 0, SubsiteReferralUpdate{Enabled: new(true), RateBPS: new(1000), Version: settings.Version}))
+	require.ErrorIs(t, UpdateOwnedSubsiteReferral(ctx, site.ID, owner.Id, inviter.Id, SubsiteReferralUpdate{RateBPS: new(4000), Version: settings.Version}), ErrSubsiteConflict)
+	settings, err = GetOwnedSubsiteReferralSettings(ctx, site.ID, owner.Id)
+	require.NoError(t, err)
+	require.NoError(t, UpdateOwnedSubsiteReferral(ctx, site.ID, owner.Id, inviter.Id, SubsiteReferralUpdate{RateBPS: new(4000), Version: settings.Version}))
+	benefits, err := GetSubsiteReferralSummary(ctx, &site, inviter.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, 4000, benefits.EffectiveRateBPS)
+	assert.Equal(t, "mix-local-code", benefits.InviteCode)
+	assert.EqualValues(t, 1, benefits.Invitees)
+	_, err = GetSubsiteReferralSummary(ctx, &site, user.Id, true)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: invitee.Id, Quota: 20,
 			OrderNo: "mix-paid", Currency: "CNY", PaidMinor: 2000, NetUnits: 20 * SubsiteMoneyScale, ClearedAt: common.GetTimestamp()})
@@ -1157,6 +1396,22 @@ func verifySubsiteMixRebates(t *testing.T, db *gorm.DB, user User) {
 	before, err := GetSubsiteWallet(site.ID, inviter.Id)
 	require.NoError(t, err)
 	assert.Zero(t, before.Available)
+	firstPage := &common.PageInfo{Page: 1, PageSize: 1}
+	require.NoError(t, ListMySubsiteReferralRecords(ctx, site.ID, inviter.Id, firstPage))
+	require.Equal(t, 2, firstPage.Total)
+	pending := firstPage.Items.([]SubsiteReferralRecord)
+	require.Len(t, pending, 1)
+	assert.Equal(t, "pending", pending[0].Status)
+	assert.Equal(t, 4, pending[0].ProposedQuota)
+	assert.Zero(t, pending[0].FinishedAt)
+	require.NoError(t, db.Model(&SubsiteCommissionEntry{}).Where("site_id = ? AND hold_id = ?", site.ID, pending[0].ID).Update("frozen_at", common.GetTimestamp()).Error)
+	require.NoError(t, ListMySubsiteReferralRecords(ctx, site.ID, inviter.Id, firstPage))
+	assert.Equal(t, "frozen", firstPage.Items.([]SubsiteReferralRecord)[0].Status)
+	require.NoError(t, db.Model(&SubsiteCommissionEntry{}).Where("site_id = ? AND hold_id = ?", site.ID, pending[0].ID).Update("frozen_at", 0).Error)
+	require.NoError(t, ListMySubsiteReferralRecords(ctx, site.ID, invitee.Id, firstPage))
+	assert.Empty(t, firstPage.Items)
+	require.ErrorIs(t, ListMySubsiteReferralRecords(ctx, site.ID, user.Id, firstPage), gorm.ErrRecordNotFound)
+	require.ErrorIs(t, ListMySubsiteReferralRecords(ctx, site.ID, inviter.Id, &common.PageInfo{Page: 1, PageSize: -1}), ErrSubsiteInvalid)
 	for range 2 {
 		summary, err := GetSubsiteCommissionSummary(site.ID, owner.Id)
 		require.NoError(t, err)
@@ -1170,7 +1425,24 @@ func verifySubsiteMixRebates(t *testing.T, db *gorm.DB, user User) {
 	require.Len(t, ledger, 2)
 	assert.Equal(t, 3, ledger[0].GrantQuota)
 	assert.Zero(t, ledger[1].GrantQuota)
-	ctx := context.Background()
+	assert.Equal(t, 4, ledger[0].ProposedQuota)
+	settings, err = GetOwnedSubsiteReferralSettings(ctx, site.ID, owner.Id)
+	require.NoError(t, err)
+	require.NoError(t, UpdateOwnedSubsiteReferral(ctx, site.ID, owner.Id, 0, SubsiteReferralUpdate{Enabled: new(false), Version: settings.Version}))
+	benefits, err = GetSubsiteReferralSummary(ctx, &site, inviter.Id, true)
+	require.NoError(t, err)
+	assert.False(t, benefits.Enabled)
+	assert.Empty(t, benefits.InviteCode)
+	assert.EqualValues(t, 3, benefits.CreditedQuota)
+	require.NoError(t, ListMySubsiteReferralRecords(ctx, site.ID, inviter.Id, firstPage))
+	assert.Equal(t, "ungranted", firstPage.Items.([]SubsiteReferralRecord)[0].Status)
+	secondPage := &common.PageInfo{Page: 2, PageSize: 1}
+	require.NoError(t, ListMySubsiteReferralRecords(ctx, site.ID, inviter.Id, secondPage))
+	credited := secondPage.Items.([]SubsiteReferralRecord)
+	require.Len(t, credited, 1)
+	assert.Equal(t, "credited", credited[0].Status)
+	assert.Equal(t, 3, credited[0].CreditedQuota)
+	assert.Positive(t, credited[0].FinishedAt)
 	team, err := CreateSubsiteTeam(ctx, site.ID, inviter.Id, "Rebate funding")
 	require.NoError(t, err)
 	require.NoError(t, FundSubsiteTeam(ctx, site.ID, team.ID, inviter.Id, 2, "mix-rebate-team-fund"))
@@ -1185,6 +1457,12 @@ func verifySubsiteMixRebates(t *testing.T, db *gorm.DB, user User) {
 	assert.EqualValues(t, 4*SubsiteMoneyScale, correction.ReversedUnits)
 	assert.EqualValues(t, 2*SubsiteMoneyScale, correction.RebateRecoveredUnits)
 	assert.EqualValues(t, SubsiteMoneyScale, correction.RebateLossUnits)
+	require.NoError(t, ListMySubsiteReferralRecords(ctx, site.ID, inviter.Id, secondPage))
+	reversed := secondPage.Items.([]SubsiteReferralRecord)
+	require.Len(t, reversed, 1)
+	assert.Equal(t, "reversed", reversed[0].Status)
+	assert.Equal(t, 3, reversed[0].ReversedQuota)
+	assert.Zero(t, reversed[0].CreditedQuota)
 	personal, err := GetSubsiteWallet(site.ID, inviter.Id)
 	require.NoError(t, err)
 	assert.Zero(t, personal.Available)
@@ -1479,27 +1757,50 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 		}))
 	}
 	assertQuotes(map[string]float64{})
-	group := SubsiteGroup{GroupName: "default", Authorized: true, Enabled: true, OwnerConfigured: new(true), BaseRatio: 1, RetailRatio: 1}
+	group := SubsiteGroup{GroupName: "default", Authorized: true, BaseRatio: 2.2}
 	other := SubsiteGroup{GroupName: "vip", Authorized: true, BaseRatio: 1, RetailRatio: 1}
 	create := group
 	create.CreateOnly = true
-	create.Enabled = false
 	save(true, create, other)
+	assertQuotes(map[string]float64{"default": 2.2, "vip": 1})
 	_, err = PreviewSubsiteQuoteImpact(ctx, site.ID, []SubsiteGroup{create}, nil)
 	require.ErrorIs(t, err, ErrSubsiteConflict)
 	err = MutateSubsite(ctx, site.ID, owner.Id, false, "groups_update", site.ID, func(tx *gorm.DB, lockedSite *Subsite) error {
 		return UpdateSubsiteGroups(tx, lockedSite, []SubsiteGroup{create}, true)
 	})
 	require.ErrorIs(t, err, ErrSubsiteConflict)
-	assertQuotes(map[string]float64{})
+	// 旧版已授权但尚未手调的组，在首次读取时即可按授权倍率出售。
+	require.NoError(t, db.Model(&SubsiteGroup{}).Where("site_id = ? AND group_name = ?", site.ID, "default").
+		Updates(map[string]any{"enabled": false, "retail_ratio": 1}).Error)
+	assertQuotes(map[string]float64{"default": 2.2, "vip": 1})
 	detail, err = GetSubsiteDetail(ctx, site.ID, owner.Id)
 	require.NoError(t, err)
 	require.Len(t, detail.Groups, 2)
 	require.NotNil(t, detail.Groups[0].OwnerConfigured)
 	assert.False(t, *detail.Groups[0].OwnerConfigured)
-	assert.False(t, detail.Groups[0].Enabled)
+	assert.True(t, detail.Groups[0].Enabled)
+	assert.Equal(t, 2.2, detail.Groups[0].RetailRatio)
+
+	// 授权方调价和撤权使用相同的预览与保存语义，旧客户端的零售价不会覆盖默认值。
+	group.BaseRatio = 1.5
+	impact, err := PreviewSubsiteQuoteImpact(ctx, site.ID, []SubsiteGroup{group}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, impact)
+	save(true, group)
+	assertQuotes(map[string]float64{"default": 1.5, "vip": 1})
+	other.Authorized = false
+	impact, err = PreviewSubsiteQuoteImpact(ctx, site.ID, []SubsiteGroup{other}, nil)
+	require.NoError(t, err)
+	require.Len(t, impact, 1)
+	assert.True(t, impact[0].WillDisable)
+	save(true, other)
+	assertQuotes(map[string]float64{"default": 1.5})
+	other.Authorized = true
+	save(true, other)
+	assertQuotes(map[string]float64{"default": 1.5, "vip": 1})
 
 	group.RetailRatio, group.DisplayName, group.Enabled = 2, "Retail listing", false
+	other.Enabled, other.DisplayName = true, "Renamed listing"
 	save(false, group, other)
 	detail, err = GetSubsiteDetail(ctx, site.ID, owner.Id)
 	require.NoError(t, err)
@@ -1508,10 +1809,13 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	require.NotNil(t, detail.Groups[1].OwnerConfigured)
 	assert.True(t, *detail.Groups[0].OwnerConfigured)
 	assert.False(t, *detail.Groups[1].OwnerConfigured)
-	assertQuotes(map[string]float64{})
+	assertQuotes(map[string]float64{"vip": 1})
 	group.Enabled = true
 	save(false, group)
-	assertQuotes(map[string]float64{"default": 2})
+	assertQuotes(map[string]float64{"default": 2, "vip": 1})
+	group.RetailRatio, group.Enabled, group.BaseRatio = 1.8, false, 1.8
+	save(true, group)
+	assertQuotes(map[string]float64{"default": 2, "vip": 1})
 	stale := group
 	stale.Revision = 1
 	stale.RetailRatio = 1
@@ -1521,12 +1825,14 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 		return UpdateSubsiteGroups(tx, lockedSite, []SubsiteGroup{stale}, true)
 	})
 	require.ErrorIs(t, err, ErrSubsiteConflict)
-	assertQuotes(map[string]float64{"default": 2})
-	group.Enabled = false
+	assertQuotes(map[string]float64{"default": 2, "vip": 1})
+	group.RetailRatio = 2
 	save(false, group)
-	group.Enabled = true
+	group.Enabled, group.Authorized = true, false
 	save(true, group)
-	assertQuotes(map[string]float64{})
+	group.Authorized = true
+	save(true, group)
+	assertQuotes(map[string]float64{"vip": 1})
 }
 
 func verifySubsiteOwnershipAndQuoteImpact(t *testing.T, db *gorm.DB) {
@@ -1549,6 +1855,22 @@ func verifySubsiteOwnershipAndQuoteImpact(t *testing.T, db *gorm.DB) {
 	assert.False(t, impact[0].WillDisable)
 	assert.EqualValues(t, 1, impact[0].AffectedUserCount)
 	assert.Equal(t, []int{user.Id}, impact[0].AffectedUserIDs)
+	// 恢复站点售价后仍须尊重原有禁用状态；只有明确恢复访问才按分站当前价格报价。
+	updateRate := func(enabled bool, ratio float64, previous SubsiteUserGroupRate) error {
+		return MutateSubsite(ctx, site.ID, ownerID, true, "user_group", user.Id, func(tx *gorm.DB, site *Subsite) error {
+			return SetSubsiteUserGroup(tx, site, SubsiteUserGroup{UserID: user.Id, SubsiteGroupID: group.ID, Enabled: enabled, Ratio: ratio}, &previous)
+		})
+	}
+	require.NoError(t, updateRate(false, 1.1, SubsiteUserGroupRate{Enabled: true, Ratio: 1.1}))
+	require.ErrorIs(t, updateRate(true, 0, SubsiteUserGroupRate{Enabled: true, Ratio: 1.1}), ErrSubsiteConflict)
+	require.NoError(t, updateRate(false, 0, SubsiteUserGroupRate{Enabled: false, Ratio: 1.1}))
+	quotes, err := GetSubsiteQuotes(ctx, site.ID, user.Id)
+	require.NoError(t, err)
+	assert.NotContains(t, quotes, group.GroupName)
+	require.NoError(t, updateRate(true, 0, SubsiteUserGroupRate{Enabled: false}))
+	quotes, err = GetSubsiteQuotes(ctx, site.ID, user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, group.RetailRatio, quotes[group.GroupName].UserRatio)
 	proposal.BaseRatio = 2.5
 	impact, err = PreviewSubsiteQuoteImpact(ctx, site.ID, []SubsiteGroup{proposal}, nil)
 	require.NoError(t, err)
@@ -1570,10 +1892,18 @@ func verifySubsiteOwnershipAndQuoteImpact(t *testing.T, db *gorm.DB) {
 	assert.EqualValues(t, 1, status.ActiveCodes)
 	assert.ErrorIs(t, TransferSubsiteOwnership(ctx, site.ID, ownerID, ownerID, nextOwnerID, "handover"), ErrSubsiteConflict)
 	require.NoError(t, db.Model(&code).Update("status", "revoked").Error)
+	account := SubsiteSupplyAccount{SiteID: site.ID, Name: "old-owner", NameKey: "old-owner", Platform: "openai", BaseURL: "https://api.example.com", EncryptedKey: "previous-owner-ciphertext", HasAPIKey: true, Enabled: true, Version: 1}
+	require.NoError(t, db.Create(&account).Error)
 	status, err = GetSubsiteOwnerTransferStatus(ctx, site.ID)
 	require.NoError(t, err)
 	assert.True(t, status.CanTransfer)
+	assert.EqualValues(t, 1, status.SupplyCredentials)
 	require.NoError(t, TransferSubsiteOwnership(ctx, site.ID, ownerID, ownerID, nextOwnerID, "handover"))
+	require.NoError(t, db.First(&account, account.ID).Error)
+	assert.Empty(t, account.EncryptedKey)
+	assert.False(t, account.HasAPIKey)
+	assert.False(t, account.Enabled)
+	assert.EqualValues(t, 2, account.Version)
 	assert.ErrorIs(t, TransferSubsiteOwnership(ctx, site.ID, ownerID, ownerID, nextOwnerID, "stale"), ErrSubsiteConflict)
 	require.NoError(t, db.First(&site, site.ID).Error)
 	assert.Equal(t, nextOwnerID, site.OwnerID)

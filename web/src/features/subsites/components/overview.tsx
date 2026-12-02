@@ -21,6 +21,8 @@ import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
@@ -28,16 +30,49 @@ import { formatNumber } from '@/lib/format'
 
 import { subsites, subsiteKeys } from '../api'
 
-export function SubsiteOverviewPanel({ siteId }: { siteId: number }) {
-  const { t, i18n } = useTranslation()
+export function SubsiteOverviewPanel(props: {
+  siteId: number
+  domainRecheckFailed: boolean
+  onViewDomains: () => void
+}) {
+  const { t } = useTranslation()
   const query = useQuery({
-    queryKey: subsiteKeys.overview(siteId),
-    queryFn: ({ signal }) => subsites.ownerOverview(siteId, signal),
+    queryKey: subsiteKeys.overview(props.siteId),
+    queryFn: ({ signal }) => subsites.ownerOverview(props.siteId, signal),
   })
-  if (query.isPending) return <LoadingState />
-  if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
 
-  const summary = query.data
+  return (
+    <div className='grid gap-4'>
+      {props.domainRecheckFailed && (
+        <Alert>
+          <AlertDescription className='flex flex-wrap items-center gap-2'>
+            {t(
+              'A domain recheck failed. Confirm its DNS records, certificate, and proxy settings.'
+            )}
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={props.onViewDomains}
+            >
+              {t('Domains')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+      {query.isPending && <LoadingState />}
+      {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+      {query.data && <SubsiteUsageOverview summary={query.data} />}
+    </div>
+  )
+}
+
+function SubsiteUsageOverview({
+  summary,
+}: {
+  summary: Awaited<ReturnType<typeof subsites.ownerOverview>>
+}) {
+  const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const metrics = [
     [t('Users'), formatNumber(summary.users, locale)],
