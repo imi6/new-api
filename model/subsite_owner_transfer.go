@@ -32,6 +32,7 @@ type SubsiteOwnerTransferStatus struct {
 	PendingCommissions       int64  `json:"pending_commissions"`
 	AvailableCommissionUnits int64  `json:"available_commission_units"`
 	DebtUnits                int64  `json:"debt_units"`
+	SupplyCredentials        int64  `json:"supply_credentials"`
 }
 
 func GetSubsiteOwnerTransferStatus(ctx context.Context, siteID int) (*SubsiteOwnerTransferStatus, error) {
@@ -88,6 +89,11 @@ func TransferSubsiteOwnership(ctx context.Context, siteID, actorID, currentOwner
 		if err := tx.Model(&site).Update("owner_id", newOwnerID).Error; err != nil {
 			return err
 		}
+		// 站长个人上游凭据不能随站点交接给下一任。保留配置，让新站长自行填写。
+		if err := tx.Model(&SubsiteSupplyAccount{}).Where("site_id = ? AND has_api_key = ?", site.ID, true).
+			Updates(map[string]any{"enabled": false, "has_api_key": false, "encrypted_key": "", "version": gorm.Expr("version + 1")}).Error; err != nil {
+			return err
+		}
 		if err := RecordSubsiteNoticeTx(tx, siteID, currentOwnerID, transfer.ID, "owner_transferred_out", 0); err != nil {
 			return err
 		}
@@ -112,6 +118,7 @@ func readSubsiteOwnerTransferStatus(tx *gorm.DB, site *Subsite) (*SubsiteOwnerTr
 		{tx.Model(&SubscriptionOrder{}).Where("closure_refund IN ?", []string{"review", "processing"}), &result.PendingRefunds},
 		{tx.Model(&SupportTicket{}).Where("status <> ?", SupportTicketClosed), &result.OpenTickets},
 		{tx.Model(&SubsiteRedeemCode{}).Where("status = ?", "unused"), &result.ActiveCodes},
+		{tx.Model(&SubsiteSupplyAccount{}).Where("has_api_key = ?", true), &result.SupplyCredentials},
 		{tx.Model(&SubsiteWithdrawal{}).Where("status IN ?", []string{"pending", "approved", "paying"}), &result.OpenWithdrawals},
 		{tx.Model(&SubsitePaymentDispute{}).Where("status IN ?", []string{"open", "loss_review"}), &result.PendingDisputes},
 		{tx.Model(&SubsiteCommissionEntry{}).Where("owner_id = ? AND confirmed_at = ?", site.OwnerID, 0), &result.PendingCommissions},

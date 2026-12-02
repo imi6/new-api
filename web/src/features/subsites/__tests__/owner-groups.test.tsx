@@ -145,16 +145,17 @@ it('limits bulk selection to the filtered groups and saves just the edited quote
     data: { success: true, data: null },
   })
   renderGroups(false, [
-    { ...groups[0], enabled: false, configured: false },
-    { ...groups[1], enabled: false, configured: true },
+    { ...groups[0], enabled: false, configured: true },
+    { ...groups[1], enabled: true, configured: false },
     groups[2],
   ])
 
   const filter = screen.getByRole('combobox', { name: 'Group visibility' })
   await user.click(filter)
-  await user.click(
-    await screen.findByRole('option', { name: 'Not configured (1)' })
-  )
+  expect(
+    await screen.findByRole('option', { name: 'Visible (2)' })
+  ).toBeVisible()
+  await user.click(screen.getByRole('option', { name: 'Hidden (1)' }))
   expect(screen.getByRole('checkbox', { name: 'Select alpha' })).toBeVisible()
   expect(screen.queryByRole('checkbox', { name: 'Select beta' })).toBeNull()
   expect(screen.queryByRole('checkbox', { name: 'Select gamma' })).toBeNull()

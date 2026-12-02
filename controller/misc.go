@@ -196,6 +196,7 @@ func GetStatus(c *gin.Context) {
 		data["subsite_id"] = site.ID
 		data["subsite_status"] = site.Status
 		data["subsite_commerce_enabled"] = middleware.SubsiteCommerceAvailable(c)
+		data["subsite_referrals_enabled"] = subsiteRewards != nil && subsiteRewards.ReferralsEnabled(site)
 		data["system_name"] = site.Name
 		data["subsite_tagline"] = site.Tagline
 		data["logo"] = site.LogoURL

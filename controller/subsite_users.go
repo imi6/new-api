@@ -2,10 +2,12 @@ package controller
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -77,10 +79,14 @@ func AdminIssueSubsiteAccountRecovery(c *gin.Context) {
 }
 
 type subsiteUserView struct {
-	ID          int    `json:"id"`
-	Username    string `json:"username"`
-	DisplayName string `json:"display_name"`
-	Status      int    `json:"status"`
+	ID             int                             `json:"id"`
+	Username       string                          `json:"username"`
+	DisplayName    string                          `json:"display_name"`
+	Status         int                             `json:"status"`
+	CreatedAt      int64                           `json:"created_at"`
+	KeyCount       int64                           `json:"key_count"`
+	PaidTopUpQuota int64                           `json:"paid_top_up_quota"`
+	Wallet         *model.SubsiteMemberWalletStats `json:"wallet,omitempty" gorm:"-"`
 }
 
 func ownedSubsiteQuery(c *gin.Context, siteID int) *gorm.DB {
@@ -97,6 +103,8 @@ func ListOwnedSubsiteUsers(c *gin.Context) {
 		Where("home_site_id = ? AND home_site_id IN (?)", siteID,
 			model.DB.Model(&model.Subsite{}).Select("id").Where("owner_id = ?", c.GetInt("id")))
 	page := common.GetPageQuery(c)
+	page.Page = min(max(page.Page, 1), 1000000)
+	page.PageSize = min(max(page.PageSize, 1), 100)
 	if name := strings.TrimSpace(c.Query("username")); name != "" {
 		query = query.Where("username = ?", name)
 	}
@@ -106,20 +114,133 @@ func ListOwnedSubsiteUsers(c *gin.Context) {
 		return
 	}
 	items := []subsiteUserView{}
-	if err := query.Select("id", "username", "display_name", "status").Order("id DESC").
+	if err := query.Select("id", "username", "display_name", "status", "created_at").Order("id DESC").
 		Offset(page.GetStartIdx()).Limit(page.GetPageSize()).Find(&items).Error; err != nil {
 		subsiteError(c, err)
 		return
+	}
+	if len(items) > 0 {
+		users := make(map[int]*subsiteUserView, len(items))
+		ids := make([]int, len(items))
+		for i := range items {
+			ids[i] = items[i].ID
+			users[ids[i]] = &items[i]
+		}
+		var counts []struct {
+			UserID int
+			Total  int64
+		}
+		if err := ownedSubsiteQuery(c, siteID).Model(&model.Token{}).Where("user_id IN ?", ids).
+			Select("user_id, COUNT(*) AS total").Group("user_id").Scan(&counts).Error; err != nil {
+			subsiteError(c, err)
+			return
+		}
+		for _, row := range counts {
+			users[row.UserID].KeyCount = row.Total
+		}
+		// 只累计原始支付批次到账的额度，排除团队划拨、纠错、发码、赠送和主站充值。
+		var credits []struct {
+			UserID int
+			Total  int64
+		}
+		if err := ownedSubsiteQuery(c, siteID).Model(&model.SubsiteRechargeBatch{}).
+			Where("user_id IN ? AND source = ? AND origin_batch_id = 0 AND correction_batch_id = 0 AND paid_minor > 0", ids, "payment").
+			Select("user_id, SUM(original_quota) AS total").Group("user_id").Scan(&credits).Error; err != nil {
+			subsiteError(c, err)
+			return
+		}
+		for _, row := range credits {
+			users[row.UserID].PaidTopUpQuota = row.Total
+		}
+		wallets, err := model.ListOwnedSubsiteMemberWalletStats(c.Request.Context(), siteID, c.GetInt("id"), ids)
+		if err != nil {
+			logger.LogWarn(c.Request.Context(), "failed to read subsite %d member wallet statistics: %v", siteID, err)
+		} else {
+			for i := range wallets {
+				users[wallets[i].UserID].Wallet = &wallets[i]
+			}
+		}
 	}
 	page.SetTotal(int(total))
 	page.SetItems(items)
 	common.ApiSuccess(c, page)
 }
 
+type subsitePaymentOrderView struct {
+	ID            int    `json:"id"`
+	UserID        int    `json:"user_id"`
+	OrderNo       string `json:"order_no"`
+	Status        string `json:"status"`
+	Currency      string `json:"currency"`
+	PaidMinor     *int64 `json:"paid_minor"`
+	RefundedMinor *int64 `json:"refunded_minor"`
+	OriginalQuota *int64 `json:"original_quota"`
+	Available     *int64 `json:"available"`
+	CreatedAt     int64  `json:"created_at"`
+}
+
 func ListOwnedSubsiteOrders(c *gin.Context) {
-	if siteID := subsiteParam(c, "id"); siteID > 0 {
-		listSubsiteRows[model.SubsiteRechargeBatch](c, ownedSubsiteQuery(c, siteID).Where("source = ? AND user_id > 0 AND origin_batch_id = 0", "payment"))
+	siteID := subsiteParam(c, "id")
+	if siteID == 0 {
+		return
 	}
+	if c.Query("view") != "payments" {
+		listSubsiteRows[model.SubsiteRechargeBatch](c, ownedSubsiteQuery(c, siteID).Where("source = ? AND user_id > 0 AND origin_batch_id = 0", "payment"))
+		return
+	}
+	db := model.DB.WithContext(c.Request.Context())
+	owned := db.Model(&model.Subsite{}).Select("id").Where("id = ? AND owner_id = ?", siteID, c.GetInt("id"))
+	orders := db.Table(db.NamingStrategy.TableName("TopUp")+" AS o").Where("o.site_id IN (?)", owned)
+	if orderNo := strings.TrimSpace(c.Query("order_no")); orderNo != "" {
+		if len(orderNo) > 255 {
+			subsiteError(c, model.ErrSubsiteInvalid)
+			return
+		}
+		orders = orders.Where("o.trade_no = ?", orderNo)
+	}
+	if value := strings.TrimSpace(c.Query("user_id")); value != "" {
+		userID, err := strconv.Atoi(value)
+		if err != nil || userID <= 0 {
+			subsiteError(c, model.ErrSubsiteInvalid)
+			return
+		}
+		orders = orders.Where("o.user_id = ?", userID)
+	}
+	// 原支付单贯穿所有支付状态。只有原单已到账时，才展示真实入账和退款金额。
+	orders = orders.Joins("LEFT JOIN "+db.NamingStrategy.TableName("SubsiteRechargeBatch")+
+		" AS b ON b.site_id = o.site_id AND b.user_id = o.user_id AND b.order_no = o.trade_no AND b.source = ? AND b.origin_batch_id = 0 AND b.correction_batch_id = 0 AND o.status = ?", "payment", common.TopUpStatusSuccess)
+	refunds := db.Table(db.NamingStrategy.TableName("SubsiteRefund")+" AS r").
+		Where("r.batch_id = b.id AND r.site_id = b.site_id AND r.user_id = b.user_id AND r.currency = b.currency AND r.status = ?", "refunded")
+	switch status := strings.TrimSpace(c.Query("status")); status {
+	case "":
+	case common.TopUpStatusPending, common.TopUpStatusSuccess, common.TopUpStatusFailed, common.TopUpStatusExpired:
+		orders = orders.Where("o.status = ?", status)
+	case "refunded":
+		orders = orders.Where("EXISTS (?)", refunds.Session(&gorm.Session{}).Select("1"))
+	default:
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	page := common.GetPageQuery(c)
+	page.Page = min(max(page.Page, 1), 1000000)
+	page.PageSize = min(max(page.PageSize, 1), 100)
+	var total int64
+	if err := orders.Count(&total).Error; err != nil {
+		subsiteError(c, err)
+		return
+	}
+	rows := []subsitePaymentOrderView{}
+	err := orders.Select(`o.id, o.user_id, o.trade_no AS order_no, o.status, o.create_time AS created_at,
+		COALESCE(b.currency, o.paid_currency, '') AS currency, b.paid_minor, b.original_quota, b.available,
+		CASE WHEN b.id IS NOT NULL THEN (?) END AS refunded_minor`, refunds.Select("COALESCE(SUM(r.paid_minor), 0)")).
+		Order("o.id DESC").Offset(page.GetStartIdx()).Limit(page.GetPageSize()).Scan(&rows).Error
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	page.SetTotal(int(total))
+	page.SetItems(rows)
+	common.ApiSuccess(c, page)
 }
 
 func ListOwnedSubsiteUserGroups(c *gin.Context) {
@@ -195,13 +316,16 @@ func SetOwnedSubsiteUserGroup(c *gin.Context) {
 	if siteID == 0 {
 		return
 	}
-	var req model.SubsiteUserGroup
+	var req struct {
+		model.SubsiteUserGroup
+		Previous *model.SubsiteUserGroupRate `json:"previous"`
+	}
 	if err := c.ShouldBindJSON(&req); err != nil || req.UserID <= 0 || req.SubsiteGroupID <= 0 {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
 	err := model.MutateSubsite(c.Request.Context(), siteID, c.GetInt("id"), true, "user_group", req.UserID, func(tx *gorm.DB, site *model.Subsite) error {
-		return model.SetSubsiteUserGroup(tx, site, req)
+		return model.SetSubsiteUserGroup(tx, site, req.SubsiteUserGroup, req.Previous)
 	})
 	subsiteMutationResult(c, err)
 }

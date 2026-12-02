@@ -39,6 +39,7 @@ const walletNotice =
   'You can save these settings. Paid applications will resume when the main site wallet can process payments.'
 const freeApplicationsNotice =
   'Users who meet the free application threshold can still apply.'
+const automaticApprovalLabel = 'Automatically approve subsite applications'
 
 function renderPolicy(minimumPaidQuota: number, fundingEnabled?: boolean) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
@@ -161,7 +162,7 @@ it.each([
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith(
         feePath,
-        `{"application_enabled":true,"version":0,"enabled":true,"minimum_paid_quota":${storedThreshold},"fee_quota":94000000,"default_mixed_rebates":false}`,
+        `{"application_enabled":true,"automatic_approval":true,"version":0,"enabled":true,"minimum_paid_quota":${storedThreshold},"fee_quota":94000000,"default_mixed_rebates":false}`,
         {
           headers: {
             'Content-Type': 'application/json',
@@ -173,7 +174,7 @@ it.each([
   }
 )
 
-it('allows administrators to enable combined rebates for newly created subsites independently of charging an application fee', async () => {
+it('allows administrators to configure approval and combined rebates independently of the application fee', async () => {
   vi.stubGlobal('crypto', webcrypto)
   const user = userEvent.setup()
   renderPolicy(0)
@@ -198,6 +199,12 @@ it('allows administrators to enable combined rebates for newly created subsites 
   expect(setting).not.toBeChecked()
   await user.click(setting)
   expect(setting).toBeChecked()
+  const automaticApproval = screen.getByRole('switch', {
+    name: automaticApprovalLabel,
+  })
+  expect(automaticApproval).toBeChecked()
+  await user.click(automaticApproval)
+  expect(automaticApproval).not.toBeChecked()
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   await user.type(
     await screen.findByLabelText('Password', { selector: 'input' }),
@@ -207,7 +214,7 @@ it('allows administrators to enable combined rebates for newly created subsites 
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith(
       feePath,
-      '{"application_enabled":true,"version":0,"enabled":false,"minimum_paid_quota":0,"fee_quota":0,"default_mixed_rebates":true}',
+      '{"application_enabled":true,"automatic_approval":false,"version":0,"enabled":false,"minimum_paid_quota":0,"fee_quota":0,"default_mixed_rebates":true}',
       {
         headers: {
           'Content-Type': 'application/json',
