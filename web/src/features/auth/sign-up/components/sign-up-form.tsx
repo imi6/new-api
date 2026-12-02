@@ -71,6 +71,10 @@ export function SignUpForm({
   const [wechatCode, setWeChatCode] = useState('')
   const [isWeChatDialogOpen, setIsWeChatDialogOpen] = useState(false)
   const [isWeChatSubmitting, setIsWeChatSubmitting] = useState(false)
+  const [affiliateCode, setAffiliateCode] = useState(() => {
+    const fromLink = new URLSearchParams(window.location.search).get('aff')
+    return (fromLink ?? '').trim().slice(0, 32)
+  })
   const legalConsentErrorMessage = t('Please agree to the legal terms first')
 
   const { status } = useStatus()
@@ -186,12 +190,16 @@ export function SignUpForm({
 
     setIsLoading(true)
     try {
+      let affCode = getAffiliateCode()
+      if (status?.subsite_id) {
+        affCode = status.subsite_referrals_enabled ? affiliateCode.trim() : ''
+      }
       const res = await register({
         username: data.username,
         password: data.password,
         email: data.email || undefined,
         verification_code: verificationCode || undefined,
-        aff_code: getAffiliateCode(),
+        aff_code: affCode,
         turnstile: submittedTurnstileToken,
       })
 
@@ -418,6 +426,20 @@ export function SignUpForm({
               <AuthCaptcha key={turnstileWidgetKey} {...turnstileProps} />
             </div>
           )}
+        {status?.subsite_referrals_enabled && (
+          <div className='grid gap-2'>
+            <Label htmlFor='sign-up-affiliate'>{t('Invite code')}</Label>
+            <Input
+              id='sign-up-affiliate'
+              autoComplete='off'
+              spellCheck={false}
+              maxLength={32}
+              value={affiliateCode}
+              onChange={(event) => setAffiliateCode(event.currentTarget.value)}
+              placeholder={t('Optional')}
+            />
+          </div>
+        )}
         <LegalConsent
           status={status}
           checked={agreedToLegal}
@@ -445,6 +467,7 @@ export function SignUpForm({
         {oauthRegisterEnabled && (
           <OAuthProviders
             status={status}
+            affiliateCode={status?.subsite_id ? affiliateCode : undefined}
             turnstile={status?.subsite_id ? turnstileToken : undefined}
             onTurnstileSubmitted={consumeTurnstileToken}
             disabled={

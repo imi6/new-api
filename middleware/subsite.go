@@ -239,7 +239,7 @@ func subsitePublicOrSecurityRoute(method, route, path, status string) bool {
 		}
 		switch path {
 		case "/", "/favicon.ico", "/logo.png", "/pay-apple.png", "/pay-card.png", "/pay-google.png", "/waffo-logo-dark.svg", "/waffo-logo-light.svg",
-			"/sign-in", "/login", "/otp", "/forgot-password", "/reset", "/user/reset", "/about", "/contact", "/privacy-policy", "/user-agreement", "/security", "/profile", "/support-tickets", "/system-announcements", "/usage-logs":
+			"/sign-in", "/login", "/otp", "/forgot-password", "/reset", "/user/reset", "/about", "/contact", "/privacy-policy", "/user-agreement", "/security", "/profile", "/support-tickets", "/system-announcements", "/usage-logs", "/referral":
 			return true
 		}
 		if status == model.SubsiteActive && (path == "/sign-up" || path == "/register") {
@@ -356,8 +356,8 @@ func subsiteAfterSalesRoute(method, route string) bool {
 	switch method {
 	case http.MethodGet:
 		switch route {
-		case "/api/user/topup/self", "/api/invoice/self", "/api/invoice/self/:id", "/api/invoice/self/:id/file",
-			"/api/subscription/self",
+		case "/api/user/topup/self", "/api/invoice/self", "/api/invoice/self/:id", "/api/invoice/self/:id/file", "/api/user/self/subsite-referrals",
+			"/api/user/self/subsite-referrals/records", "/api/subscription/self",
 			"/api/log/self", "/api/log/self/stat", "/api/log/self/export",
 			"/api/support/tickets", "/api/support/tickets/reminders", "/api/support/tickets/:id", "/api/support/tickets/:id/attachments/:attachment_id":
 			return true

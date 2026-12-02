@@ -17,13 +17,24 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterContextProvider,
+} from '@tanstack/react-router'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import type { Subsite, SubsiteDomain } from '../api'
+import {
+  domainActivationPollInterval,
+  type Subsite,
+  type SubsiteDomain,
+} from '../api'
 import { SubsiteDomains } from '../components/domains'
 
 const site: Subsite = {
@@ -59,24 +70,84 @@ const domain: SubsiteDomain = {
   platform: false,
 }
 
-function renderDomains(cnameTarget = '', entry = domain) {
+function renderDomains(
+  cnameTarget = '',
+  entry = domain,
+  cnameClaimEnabled = false
+) {
   const client = new QueryClient()
-  return render(
+  const root = createRootRoute()
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({ getParentRoute: () => root, path: '/support-tickets' }),
+    ]),
+    history: createMemoryHistory(),
+  })
+  const component = (current: SubsiteDomain) => (
     <QueryClientProvider client={client}>
-      <SubsiteDomains site={site} domains={[entry]} cnameTarget={cnameTarget} />
+      <RouterContextProvider router={router}>
+        <SubsiteDomains
+          site={site}
+          domains={[current]}
+          cnameTarget={cnameTarget}
+          cnameClaimEnabled={cnameClaimEnabled}
+        />
+      </RouterContextProvider>
     </QueryClientProvider>
   )
+  const view = render(component(entry))
+  return {
+    updateDomain: (updated: SubsiteDomain) => view.rerender(component(updated)),
+  }
 }
+
+it('offers a domain-specific CNAME with TXT available as an alternative', async () => {
+  const user = userEvent.setup()
+  renderDomains('edge.example.net', domain, true)
+
+  await user.click(screen.getByRole('button', { name: 'Continue setup' }))
+  await user.click(screen.getByRole('button', { name: 'Copy CNAME target' }))
+  await expect(navigator.clipboard.readText()).resolves.toBe(
+    'newapi-test-proof.edge.example.net'
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Copy TXT record name' })
+  ).not.toBeInTheDocument()
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'DNS setup method' }),
+    'shared'
+  )
+  expect(
+    screen.getByRole('button', { name: 'Copy TXT record name' })
+  ).toBeVisible()
+  expect(screen.getByText('edge.example.net')).toBeVisible()
+})
+
+it('prefills the editable subdomain without submitting it', async () => {
+  const post = vi.spyOn(api, 'post')
+  const user = userEvent.setup()
+  renderDomains('edge.example.net', {
+    ...domain,
+    host: 'example.co.uk',
+    dns_zone_hint: 'example.co.uk',
+  })
+  await user.click(screen.getByRole('button', { name: 'Continue setup' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Use api.example.co.uk' })
+  )
+  const input = screen.getByRole('textbox', { name: 'Custom domain' })
+  expect(input).toHaveValue('api.example.co.uk')
+  expect(input).toHaveFocus()
+  expect(post).not.toHaveBeenCalled()
+})
 
 it('shows both copyable DNS records before verification', async () => {
   const user = userEvent.setup()
   const post = vi.spyOn(api, 'post')
   renderDomains('edge.example.net')
 
-  expect(screen.getByText('DNS configuration')).toBeVisible()
-  expect(
-    screen.getByText('In Cloudflare, set the CNAME record to DNS only.')
-  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Continue setup' }))
+  expect(screen.getByText(/Cloudflare: open your domain/)).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Copy TXT record name' }))
   await expect(navigator.clipboard.readText()).resolves.toBe(domain.txt_name)
   await user.click(
@@ -92,10 +163,47 @@ it('shows both copyable DNS records before verification', async () => {
   expect(post).not.toHaveBeenCalled()
 })
 
+it('refreshes only during a pending activation retry window and shows its deadline', async () => {
+  const user = userEvent.setup()
+  const until = Math.floor(Date.now() / 1000) + 60
+  const queued = {
+    ...domain,
+    verified_at: 1,
+    cname_ready_at: 1,
+    activation_retry_until: until,
+  }
+  const detail = {
+    site,
+    groups: [],
+    domains: [queued],
+    platform_funding_enabled: true,
+  }
+  expect(domainActivationPollInterval(detail)).toBe(15_000)
+  expect(
+    domainActivationPollInterval({
+      ...detail,
+      domains: [{ ...queued, status: 'active' }],
+    })
+  ).toBe(false)
+  expect(
+    domainActivationPollInterval({
+      ...detail,
+      domains: [{ ...queued, activation_retry_until: until - 61 }],
+    })
+  ).toBe(false)
+  renderDomains('edge.example.net', queued)
+  await user.click(screen.getByRole('button', { name: 'Continue setup' }))
+  expect(
+    screen.getByText(/Activation is retried automatically until/)
+  ).toBeVisible()
+})
+
 it.each(['', domain.host])(
   'keeps the TXT record when CNAME target %j is unusable',
-  (target) => {
+  async (target) => {
+    const user = userEvent.setup()
     renderDomains(target)
+    await user.click(screen.getByRole('button', { name: 'Continue setup' }))
 
     expect(
       screen.getByRole('button', { name: 'Copy TXT record name' })
@@ -121,19 +229,96 @@ it('shows the latest routing result independently of the HTTPS status', async ()
         cname_ready: true,
         https_ready: true,
         routing_ready: false,
+        activation_retry_until: Math.floor(Date.now() / 1000) + 60,
         cname_target: 'edge.example.net',
       },
     },
   })
-  renderDomains('edge.example.net', {
+  const { updateDomain } = renderDomains('edge.example.net', {
     ...domain,
     verified_at: 1,
     cname_ready_at: 1,
     https_ready_at: 1,
+    activation_retry_until: Math.floor(Date.now() / 1000) + 60,
   })
 
-  expect(screen.getByText('Domain routing · Not checked')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Continue setup' }))
+  const routing = within(screen.getByText('Domain routing').closest('li')!)
+  expect(routing.getByText('Not checked')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Verify HTTPS' }))
+  expect(await routing.findByText('Pending')).toBeVisible()
+  const https = screen
+    .getAllByRole('listitem')
+    .find((item) => within(item).queryByText('HTTPS'))
+  expect(within(https!).getByText('Verified')).toBeVisible()
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'The certificate is valid. Check that the proxy preserves the domain and forwards requests to NewAPI.'
+  )
+  const link = screen.getByRole<HTMLAnchorElement>('link', {
+    name: 'Contact platform support',
+  })
+  const report = new URL(link.href)
+  expect(report.pathname).toBe('/support-tickets')
+  expect(JSON.parse(report.searchParams.get('domain') ?? 'null')).toEqual({
+    host: domain.host,
+    siteId: site.id,
+    checks: ['Domain routing'],
+  })
+  updateDomain(domain)
+  expect(screen.getByRole('button', { name: 'Verify DNS' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Verify HTTPS' })).toBeNull()
+  expect(
+    screen.queryByText(/Activation is retried automatically until/)
+  ).toBeNull()
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Check the published DNS records'
+  )
+})
+
+it('resumes an existing domain and checks DNS before requesting activation', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post')
+  const readiness = {
+    txt_verified: true,
+    cname_ready: true,
+    https_ready: false,
+    routing_ready: false,
+    cname_target: 'edge.example.net',
+  }
+  post.mockResolvedValueOnce({
+    data: { success: true, data: { ...readiness, cname_ready: false } },
+  })
+  post.mockResolvedValueOnce({ data: { success: true, data: readiness } })
+  post.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: { ...readiness, https_ready: true, routing_ready: true },
+    },
+  })
+  const { updateDomain } = renderDomains('edge.example.net')
+  await user.type(
+    screen.getByRole('textbox', { name: 'Custom domain' }),
+    domain.host
+  )
+  await user.click(screen.getByRole('button', { name: 'Get DNS records' }))
+  expect(post).not.toHaveBeenCalled()
+
   await user.click(screen.getByRole('button', { name: 'Verify DNS' }))
-  expect(await screen.findByText('Domain routing · Pending')).toBeVisible()
-  expect(screen.getByText('HTTPS · Verified')).toBeVisible()
+  const verifyPath = '/api/subsites/7/owner/domains/3/verify-dns'
+  expect(post).toHaveBeenNthCalledWith(1, verifyPath + '?stage=dns')
+  const dnsRouting = await screen.findByText('DNS routing')
+  expect(within(dnsRouting.closest('li')!).getByText('Pending')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Verify HTTPS' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Verify DNS' }))
+  expect(post).toHaveBeenNthCalledWith(2, verifyPath + '?stage=dns')
+  await user.click(await screen.findByRole('button', { name: 'Verify HTTPS' }))
+  expect(post).toHaveBeenNthCalledWith(3, verifyPath)
+  updateDomain({
+    ...domain,
+    verified_at: 1,
+    cname_ready_at: 1,
+    https_ready_at: 1,
+    status: 'active',
+  })
+  expect(await screen.findByRole('button', { name: 'Done' })).toBeVisible()
 })

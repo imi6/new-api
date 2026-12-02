@@ -17,6 +17,7 @@ const (
 	SubsiteDomainRetired               = "retired"
 	SubsiteDomainInitialAuthRevision   = 1
 	SubsiteDomainRecheckInterval       = 5 * time.Minute
+	SubsiteDomainActivationWindow      = 30 * time.Minute
 	subsiteDomainFailureGrace          = 30 * time.Minute
 	subsiteDomainReuseDelay            = 30 * 24 * time.Hour
 )
@@ -43,6 +44,21 @@ func ListDueSubsiteDomains(ctx context.Context, now int64) ([]SubsiteDomain, err
 	err := DB.WithContext(ctx).Where("status = ? AND platform = ? AND recheck_at <= ?", SubsiteActive, false, now).
 		Order("recheck_at, id").Limit(8).Find(&domains).Error
 	return domains, err
+}
+
+// NextSubsiteDomainActivationRetry 独立于在用域名的复查配额，每轮至多处理一个首次登记的域名。
+func NextSubsiteDomainActivationRetry(ctx context.Context, now time.Time) (*SubsiteDomain, error) {
+	db := DB.WithContext(ctx)
+	sites := db.Model(&Subsite{}).Select("id").Where("status = ?", SubsiteActive)
+	var domain SubsiteDomain
+	result := db.Where("status = ? AND platform = ? AND recheck_at > 0 AND recheck_at <= ?", SubsitePending, false, now.Unix()).
+		Where("auth_revision = ? AND verified_at > ? AND cname_ready_at > 0 AND site_id IN (?)",
+			SubsiteDomainInitialAuthRevision, now.Add(-SubsiteDomainActivationWindow).Unix(), sites).
+		Order("recheck_at, id").Limit(1).Find(&domain)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return nil, result.Error
+	}
+	return &domain, nil
 }
 
 func LockSubsiteDomain(tx *gorm.DB, siteID, domainID int) (*SubsiteDomain, error) {

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"math"
 
 	"github.com/QuantumNous/new-api/common"
@@ -74,7 +75,7 @@ func PreviewSubsiteQuoteImpact(ctx context.Context, siteID int, changes []Subsit
 		for _, group := range changes {
 			name := aliases.LiveNameOf(group.GroupName)
 			if _, exists := proposals[name]; exists || name == "auto" || !ratio_setting.ContainsGroupRatio(name) ||
-				!validSubsiteRatio(group.BaseRatio) || !validSubsiteRatio(group.RetailRatio) || group.ProcurementRate != nil && !validSubsiteRatio(*group.ProcurementRate) {
+				!validSubsiteRatio(group.BaseRatio) || group.ProcurementRate != nil && !validSubsiteRatio(*group.ProcurementRate) {
 				return ErrSubsiteInvalid
 			}
 			proposals[name] = group
@@ -86,6 +87,7 @@ func PreviewSubsiteQuoteImpact(ctx context.Context, siteID int, changes []Subsit
 				if err := checkSubsiteGroupRevision(proposal, group); err != nil {
 					return err
 				}
+				proposal = group.withPlatformAuthorization(siteID, proposal)
 			}
 			if !changed {
 				if maxMarkup == nil || markup == site.MaxMarkup {
@@ -93,7 +95,7 @@ func PreviewSubsiteQuoteImpact(ctx context.Context, siteID int, changes []Subsit
 				}
 				proposal = group
 			}
-			if !group.Authorized || !group.Enabled || group.RetailRatio < group.BaseRatio || group.RetailRatio > group.BaseRatio*site.MaxMarkup {
+			if !subsiteGroupHasPublicPrice(group, site.MaxMarkup) {
 				continue
 			}
 			willDisable := !proposal.Authorized || !proposal.Enabled || proposal.RetailRatio < proposal.BaseRatio || proposal.RetailRatio > proposal.BaseRatio*markup
@@ -119,9 +121,6 @@ func PreviewSubsiteQuoteImpact(ctx context.Context, siteID int, changes []Subsit
 			if err := checkSubsiteGroupRevision(proposal, SubsiteGroup{}); err != nil {
 				return err
 			}
-			if proposal.Authorized && proposal.Enabled && (proposal.RetailRatio < proposal.BaseRatio || proposal.RetailRatio > proposal.BaseRatio*markup) {
-				return ErrSubsiteInvalid
-			}
 		}
 		return nil
 	})
@@ -140,13 +139,13 @@ func GetSubsiteQuotes(ctx context.Context, siteID, userID int) (map[string]Subsi
 }
 
 func ListedSubsiteGroups(db *gorm.DB, siteID int) *gorm.DB {
-	return db.Model(&SubsiteGroup{}).Where("site_id = ? AND authorized = ? AND enabled = ? AND (owner_configured IS NULL OR owner_configured = ?)",
-		siteID, true, true, true)
+	return db.Model(&SubsiteGroup{}).Where("site_id = ? AND authorized = ? AND base_ratio > 0 AND base_ratio <= ? AND (enabled = ? OR owner_configured = ?)",
+		siteID, true, 100000, true, false)
 }
 
 // subsiteGroupHasPublicPrice 用于报价和改价提醒，判断当前配置是否可对外展示。
 func subsiteGroupHasPublicPrice(offer SubsiteGroup, maxMarkup float64) bool {
-	return offer.ID > 0 && offer.Authorized && offer.Enabled && (offer.OwnerConfigured == nil || *offer.OwnerConfigured) &&
+	return offer.ID > 0 && offer.Authorized && offer.Enabled &&
 		ratio_setting.ContainsGroupRatio(common.CurrentGroupName(offer.GroupName)) &&
 		validSubsiteRatio(offer.BaseRatio) && validSubsiteRatio(offer.RetailRatio) &&
 		offer.RetailRatio >= offer.BaseRatio && offer.RetailRatio <= offer.BaseRatio*maxMarkup
@@ -198,7 +197,12 @@ func getSubsiteQuotes(db *gorm.DB, siteID, userID int) (map[string]SubsiteQuote,
 	return quotes, nil
 }
 
-func SetSubsiteUserGroup(tx *gorm.DB, site *Subsite, setting SubsiteUserGroup) error {
+type SubsiteUserGroupRate struct {
+	Enabled bool    `json:"enabled"`
+	Ratio   float64 `json:"ratio"`
+}
+
+func SetSubsiteUserGroup(tx *gorm.DB, site *Subsite, setting SubsiteUserGroup, previous *SubsiteUserGroupRate) error {
 	if err := checkSubsiteWalletMember(tx, site.ID, setting.UserID, false); err != nil {
 		return err
 	}
@@ -209,7 +213,28 @@ func SetSubsiteUserGroup(tx *gorm.DB, site *Subsite, setting SubsiteUserGroup) e
 	if setting.Ratio != 0 && (!validSubsiteRatio(setting.Ratio) || setting.Ratio < group.BaseRatio || setting.Ratio > group.BaseRatio*site.MaxMarkup) {
 		return ErrSubsiteInvalid
 	}
-	return tx.Where("site_id = ? AND user_id = ? AND subsite_group_id = ?", site.ID, setting.UserID, group.ID).
-		Assign(map[string]any{"enabled": setting.Enabled, "ratio": setting.Ratio}).
-		FirstOrCreate(&SubsiteUserGroup{SiteID: site.ID, UserID: setting.UserID, SubsiteGroupID: group.ID}).Error
+	// 调用方已锁定分站，在同一事务内比对页面读取的旧值，避免恢复默认价时覆盖另一位操作者的修改。
+	scope := tx.Where("site_id = ? AND user_id = ? AND subsite_group_id = ?", site.ID, setting.UserID, group.ID)
+	var current SubsiteUserGroup
+	err := scope.Take(&current).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	old := SubsiteUserGroupRate{Enabled: true}
+	if current.ID != 0 {
+		old = SubsiteUserGroupRate{Enabled: current.Enabled, Ratio: current.Ratio}
+	}
+	if previous != nil && *previous != old {
+		return ErrSubsiteConflict
+	}
+	if setting.Enabled && setting.Ratio == 0 {
+		if current.ID == 0 {
+			return nil
+		}
+		return tx.Delete(&current).Error
+	}
+	if current.ID != 0 {
+		return tx.Model(&current).Updates(map[string]any{"enabled": setting.Enabled, "ratio": setting.Ratio}).Error
+	}
+	return tx.Create(&SubsiteUserGroup{SiteID: site.ID, UserID: setting.UserID, SubsiteGroupID: group.ID, Enabled: setting.Enabled, Ratio: setting.Ratio}).Error
 }
