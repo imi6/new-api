@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -137,6 +138,9 @@ func GetPricing(c *gin.Context) {
 			}
 		}
 		data["group_presentation"] = presentation
+	}
+	if site := middleware.CurrentSubsite(c); site != nil && site.Status == model.SubsiteActive && site.ModelPlazaDescription != "" {
+		data["model_plaza_description"] = site.ModelPlazaDescription
 	}
 	c.JSON(http.StatusOK, data)
 }

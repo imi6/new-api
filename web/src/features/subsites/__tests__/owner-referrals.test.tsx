@@ -1,0 +1,171 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+
+import type { Subsite } from '../api'
+import { SubsiteReferrals } from '../components/referrals'
+
+vi.mock('../lib/use-subsite-verification', () => ({
+  useSubsiteVerification: () => ({
+    authorize: async (_site: number, _action: string, input: object) => ({
+      body: JSON.stringify(input),
+      token: 'test-proof',
+    }),
+    dialogProps: { state: { phase: 'idle' } },
+    isActive: false,
+  }),
+}))
+
+const site: Subsite = {
+  id: 7,
+  owner_id: 11,
+  slug: 'example',
+  status: 'active',
+  name: 'Example',
+  tagline: '',
+  contact: '',
+  logo_url: '',
+  footer: '',
+  show_main_announcements: true,
+  settlement_days: 7,
+  commission_bps: 0,
+  max_markup: 3,
+  withdrawals_enabled: false,
+  mixed_rebates: true,
+  takeover_enabled: false,
+  daily_operating_limit_units: 0,
+  max_redeem_quota: 0,
+}
+
+function renderReferrals(readOnly = false, initialSiteRate = 150) {
+  const root = '/api/subsites/7/owner/referrals'
+  const policy = {
+    authorized: true,
+    enabled: true,
+    rate_bps: initialSiteRate,
+    max_rate_bps: 200,
+    version: 3,
+  }
+  const member = {
+    id: 19,
+    username: 'test-member',
+    rate_bps: null as number | null,
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === root
+          ? { ...policy }
+          : {
+              page: 1,
+              total: 1,
+              page_size: 20,
+              items: [{ ...member }],
+            },
+    },
+  }))
+  const put = vi
+    .spyOn(api, 'put')
+    .mockImplementation(async (url, body: unknown) => {
+      if (typeof body !== 'string') throw new Error('Expected a signed body')
+      const update = JSON.parse(body)
+      if (url === root) Object.assign(policy, update)
+      if (url === `${root}/users/19`) member.rate_bps = update.rate_bps
+      policy.version++
+      return { data: { success: true } }
+    })
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <SubsiteReferrals site={site} readOnly={readOnly} />
+    </QueryClientProvider>
+  )
+  return put
+}
+
+it('sets a personal rate with the current version and restores the site rate when cleared', async () => {
+  const user = userEvent.setup()
+  const put = renderReferrals()
+  await user.click(await screen.findByRole('button', { name: 'Edit' }))
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Individual rebate rates' })
+  )
+  await user.type(dialog.getByRole('spinbutton'), '0.75')
+  await user.click(dialog.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(screen.getAllByText('0.75%')).toHaveLength(2))
+  expect(put).toHaveBeenLastCalledWith(
+    '/api/subsites/7/owner/referrals/users/19',
+    JSON.stringify({ rate_bps: 75, version: 3 }),
+    expect.objectContaining({
+      headers: {
+        'X-Security-Proof': 'test-proof',
+        'Content-Type': 'application/json',
+      },
+    })
+  )
+  await user.click(screen.getByRole('button', { name: 'Edit' }))
+  const nextDialog = within(
+    await screen.findByRole('dialog', { name: 'Individual rebate rates' })
+  )
+  await user.clear(nextDialog.getByRole('spinbutton'))
+  await user.click(nextDialog.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(screen.getByText('1.5%')).toBeVisible())
+  expect(screen.getByText('Use default')).toBeVisible()
+  expect(put).toHaveBeenLastCalledWith(
+    '/api/subsites/7/owner/referrals/users/19',
+    JSON.stringify({ rate_bps: null, version: 4 }),
+    expect.anything()
+  )
+})
+
+it('allows pausing when a previous site rate exceeds the new platform maximum', async () => {
+  const user = userEvent.setup()
+  const put = renderReferrals(false, 500)
+  await user.click(
+    await screen.findByRole('switch', { name: 'Enable referral rebates' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/subsites/7/owner/referrals',
+      JSON.stringify({ enabled: false, rate_bps: 200, version: 3 }),
+      expect.anything()
+    )
+  )
+})
+
+it('keeps the policy and individual rates read-only for a locked subsite', async () => {
+  const put = renderReferrals(true)
+  expect(await screen.findByRole('button', { name: 'Edit' })).toBeDisabled()
+  expect(screen.getByRole('switch')).toHaveAttribute('aria-disabled', 'true')
+  expect(screen.getByRole('spinbutton')).toBeDisabled()
+  expect(
+    screen.queryByRole('button', { name: 'Save changes' })
+  ).not.toBeInTheDocument()
+  expect(put).not.toHaveBeenCalled()
+})

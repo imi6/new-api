@@ -77,6 +77,7 @@ const groups: SubsiteGroup[] = [
     description: '',
     authorized: false,
     enabled: false,
+    configured: false,
     base_ratio: 2,
     retail_ratio: 2,
   },
@@ -134,7 +135,7 @@ it('filters by authorization and group ID while preserving hidden row edits', as
   expect(input).toHaveValue(1.5)
 })
 
-it('includes new platform groups in authorization without publishing them', async () => {
+it('authorizes only the matched groups and publishes defaults at their individual base multipliers', async () => {
   const user = userEvent.setup()
   renderGroups({ 'Claude reserve premium': 1.5, 'GPT stable': 1, auto: 1 })
   const post = vi.spyOn(api, 'post').mockResolvedValue({
@@ -156,13 +157,13 @@ it('includes new platform groups in authorization without publishing them', asyn
   expect(await screen.findByRole('alertdialog')).toBeVisible()
   expect(post).toHaveBeenCalledWith('/api/admin/subsites/7/groups/preview', {
     groups: [
-      { ...groups[2], authorized: true, enabled: false },
+      { ...groups[2], authorized: true, enabled: true },
       {
         group_name: 'Claude reserve premium',
         display_name: '',
         description: '',
         authorized: true,
-        enabled: false,
+        enabled: true,
         base_ratio: 1.5,
         retail_ratio: 1.5,
         create_only: true,
@@ -170,6 +171,50 @@ it('includes new platform groups in authorization without publishing them', asyn
     ],
   })
 })
+
+it.each([
+  { editBase: false, authorize: true, ratio: 2.2 },
+  { editBase: true, authorize: true, ratio: 2.5 },
+  { editBase: false, authorize: false, ratio: 2.2 },
+])(
+  'opens an authorized draft using the platform multiplier and previews only the chosen values ($editBase, $authorize)',
+  async ({ editBase, authorize, ratio }) => {
+    const user = userEvent.setup()
+    renderGroups({ 'New group': 2.2 })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+    const save = vi.spyOn(api, 'put')
+    await user.type(screen.getByRole('searchbox'), 'New group')
+    await user.click(await screen.findByRole('button', { name: 'Configure' }))
+    const base = screen.getByRole('spinbutton', { name: 'Base multiplier' })
+    expect(base).toHaveValue(2.2)
+    expect(screen.getByText('Not configured')).toBeVisible()
+    const authorization = screen.getByRole('switch', { name: 'Authorized' })
+    expect(authorization).toBeChecked()
+    expect(post).not.toHaveBeenCalled()
+    if (!authorize) await user.click(authorization)
+    if (editBase) {
+      await user.clear(base)
+      await user.type(base, String(ratio))
+    }
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(await screen.findByRole('alertdialog')).toBeVisible()
+    expect(post).toHaveBeenCalledWith('/api/admin/subsites/7/groups/preview', {
+      groups: [
+        expect.objectContaining({
+          group_name: 'New group',
+          base_ratio: ratio,
+          retail_ratio: ratio,
+          authorized: authorize,
+          enabled: authorize,
+          create_only: true,
+        }),
+      ],
+    })
+    expect(save).not.toHaveBeenCalled()
+  }
+)
 
 it('limits a bulk revocation to matched authorizations and verifies before saving', async () => {
   vi.stubGlobal('crypto', webcrypto)

@@ -66,18 +66,8 @@ import { TextField } from './text-field'
 
 type GroupValues = z.infer<typeof subsiteGroupsSchema>
 type GroupChanges = Parameters<typeof subsites.saveGroups>[1]
-type GroupVisibility = 'visible' | 'hidden' | 'unconfigured'
-type GroupSort =
-  | 'visible'
-  | 'unconfigured'
-  | 'multiplier'
-  | 'spread'
-  | 'default'
-
-function groupVisibility(group: SubsiteGroup): GroupVisibility {
-  if (group.configured === false) return 'unconfigured'
-  return group.authorized && group.enabled ? 'visible' : 'hidden'
-}
+type GroupVisibility = 'visible' | 'hidden'
+type GroupSort = 'visible' | 'multiplier' | 'spread' | 'default'
 
 function hasGroupChanges(
   group: GroupValues['groups'][number],
@@ -155,8 +145,7 @@ export function OwnerGroups(props: {
           group.enabled &&
           original &&
           !original.enabled &&
-          (original.configured === false ||
-            group.retail_ratio <= original.base_ratio)
+          group.retail_ratio <= original.base_ratio
         )
       })
       if (newListings.length > 0) {
@@ -166,7 +155,7 @@ export function OwnerGroups(props: {
       }
     }
   }
-  const counts = { visible: 0, hidden: 0, unconfigured: 0 }
+  const counts = { visible: 0, hidden: 0 }
   const groupPlatforms = new Map(
     props.groups.map((group) => [
       group.group_name,
@@ -180,7 +169,8 @@ export function OwnerGroups(props: {
   const rows = fields.flatMap((group, index) => {
     const original = groupsByName.get(group.group_name)
     if (!original) return []
-    const status = groupVisibility(original)
+    const status: GroupVisibility =
+      original.authorized && original.enabled ? 'visible' : 'hidden'
     const groupPlatform = groupPlatforms.get(group.group_name)
     counts[status]++
     if (
@@ -207,7 +197,7 @@ export function OwnerGroups(props: {
       },
     ]
   })
-  if (sort === 'visible' || sort === 'unconfigured') {
+  if (sort === 'visible') {
     rows.sort(
       (first, second) =>
         Number(second.status === sort) - Number(first.status === sort)
@@ -233,11 +223,9 @@ export function OwnerGroups(props: {
   const visibilityLabels = {
     visible: t('Visible'),
     hidden: t('Hidden'),
-    unconfigured: t('Not configured'),
   }
   const sortLabels = {
     visible: t('Visible groups first'),
-    unconfigured: t('Unconfigured groups first'),
     multiplier: t('Highest retail multiplier first'),
     spread: t('Largest multiplier spread first'),
     default: t('Default order'),
@@ -320,13 +308,11 @@ export function OwnerGroups(props: {
                       <SelectItem value='all'>
                         {t('All')} ({fields.length})
                       </SelectItem>
-                      {(['visible', 'hidden', 'unconfigured'] as const).map(
-                        (status) => (
-                          <SelectItem key={status} value={status}>
-                            {visibilityLabels[status]} ({counts[status]})
-                          </SelectItem>
-                        )
-                      )}
+                      {(['visible', 'hidden'] as const).map((status) => (
+                        <SelectItem key={status} value={status}>
+                          {visibilityLabels[status]} ({counts[status]})
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                   {platforms.length > 0 && (
@@ -367,9 +353,6 @@ export function OwnerGroups(props: {
                       <SelectItem value='visible'>
                         {sortLabels.visible}
                       </SelectItem>
-                      <SelectItem value='unconfigured'>
-                        {sortLabels.unconfigured}
-                      </SelectItem>
                       <SelectItem value='multiplier'>
                         {sortLabels.multiplier}
                       </SelectItem>
@@ -391,13 +374,6 @@ export function OwnerGroups(props: {
                     </Button>
                   )}
                 </div>
-                {counts.unconfigured > 0 && (
-                  <p className='text-muted-foreground text-sm'>
-                    {t(
-                      'Newly authorized groups are hidden until you set their price and turn on visibility.'
-                    )}
-                  </p>
-                )}
                 {!props.readOnly && rows.length > 0 && (
                   <div className='bg-muted/40 space-y-2 rounded-lg border p-3'>
                     <div className='flex flex-wrap items-center gap-x-4 gap-y-2'>

@@ -60,6 +60,13 @@ export const siteBrandSchema = z.object({
       'Enter a valid HTTPS URL.'
     ),
   footer: z.string().trim().max(512),
+  model_plaza_description: z
+    .string()
+    .trim()
+    .refine((value) => [...value].length <= 10000 && !value.includes('\0'), {
+      message: 'Enter a pricing description of at most 10,000 characters.',
+    })
+    .optional(),
   show_main_announcements: z.boolean(),
 })
 

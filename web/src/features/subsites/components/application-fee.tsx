@@ -56,6 +56,7 @@ const amount = z
   .nonnegative('Invalid amount')
 const formSchema = z.object({
   application_enabled: z.boolean(),
+  automatic_approval: z.boolean(),
   default_mixed_rebates: z.boolean(),
   version: z.number().int().nonnegative(),
   enabled: z.boolean(),
@@ -128,6 +129,7 @@ function ApplicationFeeForm(props: { settings: SubsiteApplicationFeePolicy }) {
     resolver: zodResolver(schema),
     values: {
       application_enabled: props.settings.application_enabled,
+      automatic_approval: props.settings.automatic_approval ?? true,
       default_mixed_rebates: props.settings.default_mixed_rebates ?? false,
       version: props.settings.version,
       enabled: props.settings.enabled,
@@ -154,7 +156,10 @@ function ApplicationFeeForm(props: { settings: SubsiteApplicationFeePolicy }) {
     feeAmount > 0
   const save = useMutation({
     mutationFn: async (
-      input: SubsiteApplicationFee & { default_mixed_rebates: boolean }
+      input: SubsiteApplicationFee & {
+        automatic_approval: boolean
+        default_mixed_rebates: boolean
+      }
     ) => {
       const proof = await verification.authorize(0, 'application_fee', input)
       if (!proof) return false
@@ -178,6 +183,7 @@ function ApplicationFeeForm(props: { settings: SubsiteApplicationFeePolicy }) {
             onSubmit={form.handleSubmit((input) => {
               save.mutate({
                 application_enabled: input.application_enabled,
+                automatic_approval: input.automatic_approval,
                 version: input.version,
                 enabled: input.enabled,
                 minimum_paid_quota: toApplicationQuota(
@@ -206,6 +212,29 @@ function ApplicationFeeForm(props: { settings: SubsiteApplicationFeePolicy }) {
                       />
                     </FormControl>
                     <FormLabel>{t('Accept subsite applications')}</FormLabel>
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='automatic_approval'
+                render={({ field }) => (
+                  <FormItem className='grid grid-cols-[auto_1fr] items-start gap-x-2 gap-y-1'>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        disabled={save.isPending}
+                      />
+                    </FormControl>
+                    <FormLabel>
+                      {t('Automatically approve subsite applications')}
+                    </FormLabel>
+                    <FormDescription className='col-start-2'>
+                      {t(
+                        'Eligible new applications are approved automatically. If approval fails, they stay pending for manual review.'
+                      )}
+                    </FormDescription>
                   </FormItem>
                 )}
               />
