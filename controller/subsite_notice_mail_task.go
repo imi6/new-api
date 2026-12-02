@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"gorm.io/gorm"
@@ -80,14 +81,15 @@ func deliverPendingSubsiteNotices(ctx context.Context, send func(context.Context
 func sendSubsiteOperatorNotice(ctx context.Context, notice model.SubsiteNotice, send func(context.Context, *model.Subsite, string, string, string) error) (string, error) {
 	var site model.Subsite
 	err := model.DB.WithContext(ctx).Where("id = ? AND owner_id = ?", notice.SiteID, notice.RecipientID).Take(&site).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && site.MailMode == service.SubsiteSecurityOff {
+	approval := notice.Action == "application_approved"
+	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && !approval && site.MailMode == service.SubsiteSecurityOff {
 		return "skipped", nil
 	}
 	if err != nil {
 		return "", err
 	}
 	var owner model.User
-	err = model.DB.WithContext(ctx).Select("email").Where("id = ? AND home_site_id = 0 AND status = ?", site.OwnerID, common.UserStatusEnabled).Take(&owner).Error
+	err = model.DB.WithContext(ctx).Select("email", "setting").Where("id = ? AND home_site_id = 0 AND status = ?", site.OwnerID, common.UserStatusEnabled).Take(&owner).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "skipped", nil
 	}
@@ -97,6 +99,16 @@ func sendSubsiteOperatorNotice(ctx context.Context, notice model.SubsiteNotice, 
 	address, err := mail.ParseAddress(owner.Email)
 	if err != nil || address.Address != owner.Email {
 		return "skipped", nil
+	}
+	if approval {
+		lang := owner.GetSetting().Language
+		subject := i18n.Translate(lang, "subsite.mail.approved_subject")
+		message := i18n.Translate(lang, "subsite.mail.approved_body", map[string]any{"Application": notice.SubjectID, "Site": site.Name})
+		// 申请人在主站提交开站申请，审核结果通过主站的邮件服务送达。
+		if err := send(ctx, nil, subject, address.Address, "<p>"+html.EscapeString(message)+"</p>"); err != nil {
+			return "", err
+		}
+		return "sent", nil
 	}
 	var message string
 	switch notice.Action {
