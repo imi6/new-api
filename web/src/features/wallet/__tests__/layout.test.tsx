@@ -33,10 +33,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { formatQuota } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { Wallet } from '..'
 import { BillingHistoryCard } from '../components/billing-history-card'
+import { WalletStatsCard } from '../components/wallet-stats-card'
 
 const i18n = createInstance()
 const queryClient = new QueryClient({
@@ -71,6 +73,35 @@ beforeEach(async () => {
 afterEach(() => {
   queryClient.clear()
   useAuthStore.getState().auth.reset()
+})
+
+it('shows bonus credit separately from the spendable balance for subsite members', () => {
+  const member = {
+    id: 8,
+    username: 'subsite-member',
+    quota: 0,
+    used_quota: 0,
+    request_count: 0,
+    aff_quota: 0,
+    aff_history_quota: 0,
+    aff_count: 0,
+    group: 'default',
+  }
+  const view = render(<WalletStatsCard user={member} />, {
+    wrapper: ({ children }) => (
+      <I18nextProvider i18n={i18n}>{children}</I18nextProvider>
+    ),
+  })
+  expect(screen.queryByText(i18n.t('Subsite bonus balance'))).toBeNull()
+  view.rerender(
+    <WalletStatsCard
+      user={{ ...member, disputed_quota: 0, subsite_bonus_quota: 500000 }}
+    />
+  )
+  expect(screen.getByText(i18n.t('Subsite bonus balance'))).toHaveTextContent(
+    formatQuota(500000)
+  )
+  expect(screen.getByText(i18n.t('Available balance'))).toBeVisible()
 })
 
 it('shows separate recharge cards above inline billing and refreshes history after redeeming', async () => {

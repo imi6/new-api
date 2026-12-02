@@ -17,6 +17,24 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  Banknote,
+  Coins,
+  Gift,
+  Globe,
+  Headphones,
+  Layers,
+  LayoutDashboard,
+  Megaphone,
+  Palette,
+  Receipt,
+  ScrollText,
+  Server,
+  ShieldCheck,
+  UserPlus,
+  Users,
+  Wallet,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -363,41 +381,46 @@ export function OwnerConsole(props: { detail: SubsiteDetail }) {
   const failedDomains = (props.detail.domains ?? []).filter(
     (domain) => domain.status !== 'retired' && (domain.failed_since ?? 0) > 0
   )
+  const tabs = [
+    { value: 'overview', label: t('Overview'), icon: LayoutDashboard },
+    { value: 'brand', label: t('Branding'), icon: Palette },
+    { value: 'domains', label: t('Domains'), icon: Globe },
+    { value: 'groups', label: t('Group pricing'), icon: Layers },
+    { value: 'supply', label: t('Self-operated channels'), icon: Server },
+    { value: 'users', label: t('Users'), icon: Users },
+    { value: 'orders', label: t('Recharge orders'), icon: Receipt },
+    { value: 'tickets', label: t('Support tickets'), icon: Headphones },
+    { value: 'announcements', label: t('Announcements'), icon: Megaphone },
+    { value: 'commission', label: t('Commission'), icon: Coins },
+    { value: 'referrals', label: t('Referral rebates'), icon: UserPlus },
+    { value: 'credit', label: t('Operating funds'), icon: Wallet },
+    { value: 'bonus', label: t('Bonus codes'), icon: Gift },
+    { value: 'withdrawals', label: t('Withdrawals'), icon: Banknote },
+    { value: 'audit', label: t('Audit Logs'), icon: ScrollText },
+    { value: 'security', label: t('Security'), icon: ShieldCheck },
+  ]
   return (
     <div className='grid gap-4'>
       <div className='flex min-w-0 flex-wrap items-center gap-3 px-1'>
         <h3 className='text-lg font-semibold break-all'>{site.name}</h3>
         <SubsiteStatusBadge status={site.status} />
       </div>
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className='max-w-full justify-start overflow-x-auto'>
-          <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
-          <TabsTrigger value='brand'>{t('Branding')}</TabsTrigger>
-          <TabsTrigger value='domains'>
-            {t('Domains')}
-            {failedDomains.length > 0 && (
-              <Badge variant='warning' title={t('Domain recheck failed')}>
-                {formatNumber(
-                  failedDomains.length,
-                  toIntlLocale(i18n.language)
-                )}
-              </Badge>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value='groups'>{t('Group pricing')}</TabsTrigger>
-          <TabsTrigger value='supply'>
-            {t('Self-operated channels')}
-          </TabsTrigger>
-          <TabsTrigger value='users'>{t('Users')}</TabsTrigger>
-          <TabsTrigger value='orders'>{t('Recharge orders')}</TabsTrigger>
-          <TabsTrigger value='tickets'>{t('Support tickets')}</TabsTrigger>
-          <TabsTrigger value='announcements'>{t('Announcements')}</TabsTrigger>
-          <TabsTrigger value='commission'>{t('Commission')}</TabsTrigger>
-          <TabsTrigger value='referrals'>{t('Referral rebates')}</TabsTrigger>
-          <TabsTrigger value='credit'>{t('Operating funds')}</TabsTrigger>
-          <TabsTrigger value='withdrawals'>{t('Withdrawals')}</TabsTrigger>
-          <TabsTrigger value='audit'>{t('Audit Logs')}</TabsTrigger>
-          <TabsTrigger value='security'>{t('Security')}</TabsTrigger>
+      <Tabs value={tab} onValueChange={setTab} className='min-w-0'>
+        <TabsList className='w-full flex-wrap justify-start gap-y-1 group-data-horizontal/tabs:h-auto'>
+          {tabs.map(({ value, label, icon: Icon }) => (
+            <TabsTrigger key={value} value={value} className='h-8 flex-none'>
+              <Icon aria-hidden='true' />
+              {label}
+              {value === 'domains' && failedDomains.length > 0 && (
+                <Badge variant='warning' title={t('Domain recheck failed')}>
+                  {formatNumber(
+                    failedDomains.length,
+                    toIntlLocale(i18n.language)
+                  )}
+                </Badge>
+              )}
+            </TabsTrigger>
+          ))}
         </TabsList>
         <TabsContent value='overview'>
           <SubsiteOverviewPanel
@@ -464,9 +487,13 @@ export function OwnerConsole(props: { detail: SubsiteDetail }) {
         </TabsContent>
         <TabsContent value='credit'>
           <SubsiteOperatingCredit
+            key={site.id}
             site={site}
             platformFundingEnabled={props.detail.platform_funding_enabled}
           />
+        </TabsContent>
+        <TabsContent value='bonus'>
+          <SubsiteOperatingCredit key={site.id} site={site} kind='bonus' />
         </TabsContent>
         <TabsContent value='withdrawals'>
           <SubsiteWithdrawals site={site} admin={false} />

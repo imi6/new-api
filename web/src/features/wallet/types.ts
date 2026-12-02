@@ -33,7 +33,7 @@ export interface ApiResponse<T = unknown> {
  * Standard API response types
  */
 export type TopupInfoResponse = ApiResponse<TopupInfo>
-export type RedemptionResponse = ApiResponse<number>
+export type RedemptionResponse = ApiResponse<number> & { kind?: string }
 export type AmountResponse = ApiResponse<string>
 export type PaymentResponse = ApiResponse<Record<string, unknown>> & {
   url?: string
@@ -241,6 +241,7 @@ export interface UserWalletData {
   /** Current quota balance */
   quota: number
   disputed_quota?: number
+  subsite_bonus_quota?: number
   /** Total used quota */
   used_quota: number
   /** Total request count */

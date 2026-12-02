@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strconv"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -21,6 +23,16 @@ const (
 	subsiteDomainFailureGrace          = 30 * time.Minute
 	subsiteDomainReuseDelay            = 30 * 24 * time.Hour
 )
+
+type SubsiteDomainCooldown struct {
+	HostHash   string `gorm:"size:64;primaryKey"`
+	ReuseAfter int64  `gorm:"not null;index"`
+}
+
+func subsiteDomainHostHash(host string) string {
+	digest := sha256.Sum256([]byte(host))
+	return hex.EncodeToString(digest[:])
+}
 
 func (domain SubsiteDomain) authScope() string {
 	digest := sha256.Sum256([]byte(domain.Host + "\x00" + strconv.Itoa(domain.ID) + "/" + strconv.FormatInt(domain.AuthRevision, 10)))
@@ -88,11 +100,30 @@ func AddSubsiteDomainTx(tx *gorm.DB, domain *SubsiteDomain, now time.Time) error
 		if previous.Status != SubsiteDomainRetired || previous.RetiredAt <= 0 || now.Unix()-previous.RetiredAt < int64(subsiteDomainReuseDelay/time.Second) {
 			return ErrSubsiteConflict
 		}
-		if err := tx.Model(&previous).Update("host", "retired-"+strconv.Itoa(previous.ID)+".invalid").Error; err != nil {
+		// 兼容尚未迁移的旧绑定。到期后连同旧验证记录一起移除。
+		if err := tx.Delete(&previous).Error; err != nil {
 			return err
 		}
 	}
-	return tx.Create(domain).Error
+	// 先取得 host 的唯一索引，再读取冷却记录。并发删除提交后才能插入同名绑定。
+	candidate := *domain
+	if err := tx.Create(&candidate).Error; err != nil {
+		return err
+	}
+	var cooldown SubsiteDomainCooldown
+	err = lockForUpdate(tx).Where("host_hash = ?", subsiteDomainHostHash(domain.Host)).Take(&cooldown).Error
+	if err == nil {
+		if now.Unix() < cooldown.ReuseAfter {
+			return ErrSubsiteConflict
+		}
+		if err := tx.Delete(&cooldown).Error; err != nil {
+			return err
+		}
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	*domain = candidate
+	return nil
 }
 
 func RetireSubsiteDomainTx(tx *gorm.DB, site *Subsite, domain *SubsiteDomain, platform bool, now time.Time) error {
@@ -109,11 +140,59 @@ func RetireSubsiteDomainTx(tx *gorm.DB, site *Subsite, domain *SubsiteDomain, pl
 			return ErrSubsiteConflict
 		}
 	}
-	return tx.Model(domain).Updates(map[string]any{
-		"status": SubsiteDomainRetired, "retired_host": domain.Host, "retired_at": now.Unix(),
-		"auth_revision": gorm.Expr("auth_revision + ?", 1),
-		"verified_at":   0, "cname_ready_at": 0, "https_ready_at": 0, "txt_value": "", "txt_name": "",
-	}).Error
+	if err := reserveDeletedSubsiteHost(tx, domain.Host, now.Add(subsiteDomainReuseDelay).Unix()); err != nil {
+		return err
+	}
+	return tx.Delete(domain).Error
+}
+
+// 隔离记录仅保存主机名摘要，已有的更长隔离期优先。
+func reserveDeletedSubsiteHost(tx *gorm.DB, host string, reuseAfter int64) error {
+	cooldown := SubsiteDomainCooldown{HostHash: subsiteDomainHostHash(host), ReuseAfter: reuseAfter}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&cooldown).Error; err != nil {
+		return err
+	}
+	return tx.Model(&cooldown).Where("reuse_after < ?", reuseAfter).Update("reuse_after", reuseAfter).Error
+}
+
+// 旧版把删除记录留在绑定表。每批先保留剩余隔离期，再删除旧记录。
+func migrateRetiredSubsiteDomains(db *gorm.DB, now int64) error {
+	for {
+		var domains []SubsiteDomain
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := lockForUpdate(tx).Where("status = ?", SubsiteDomainRetired).Order("id").Limit(100).Find(&domains).Error; err != nil {
+				return err
+			}
+			for _, domain := range domains {
+				// 域名已复用时，旧版会将历史行的主机改为保留的 .invalid 占位名。
+				if domain.Host == "retired-"+strconv.Itoa(domain.ID)+".invalid" {
+					continue
+				}
+				// 旧版对缺少退役时间的域名一直禁止重绑。
+				reuseAfter := int64(math.MaxInt64)
+				delay := int64(subsiteDomainReuseDelay / time.Second)
+				if domain.RetiredAt > 0 && domain.RetiredAt <= math.MaxInt64-delay {
+					reuseAfter = domain.RetiredAt + delay
+				}
+				if reuseAfter > now {
+					if err := reserveDeletedSubsiteHost(tx, domain.Host, reuseAfter); err != nil {
+						return err
+					}
+				}
+			}
+			if len(domains) == 0 {
+				return nil
+			}
+			return tx.Delete(&domains).Error
+		})
+		if err != nil {
+			return err
+		}
+		if len(domains) < 100 {
+			break
+		}
+	}
+	return db.Where("reuse_after <= ?", now).Delete(&SubsiteDomainCooldown{}).Error
 }
 
 // RecordSubsiteDomainRecheck 仅应用当前启用版本的检查结果，并为短暂故障保留缓冲时间。

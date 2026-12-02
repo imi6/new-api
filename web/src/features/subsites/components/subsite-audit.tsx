@@ -70,6 +70,8 @@ export function SubsiteAuditPanel({
     operating_transfer: t('Transfer to subsite user'),
     redeem_create: t('Create redemption codes'),
     redeem_revoke: t('Revoke redemption codes'),
+    bonus_create: t('Create bonus codes'),
+    bonus_revoke: t('Revoke bonus code'),
     security_update: t('Subsite security'),
     security_reset: t('Reset subsite security'),
     mail_test: t('Send test email'),
