@@ -28,9 +28,11 @@ import { ServiceCenterMenu } from '@/components/service-center-menu'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { canShowSignUp } from '@/features/auth/lib/registration'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { TrialRewardAction } from '@/features/telegram-bot/trial-reward-action'
 import { useNotifications } from '@/hooks/use-notifications'
+import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
 import { cn } from '@/lib/utils'
@@ -85,6 +87,7 @@ export function PublicHeader(props: PublicHeaderProps) {
   const [authPromptSecondsLeft, setAuthPromptSecondsLeft] =
     useState(AUTH_PROMPT_SECONDS)
   const { auth } = useAuthStore()
+  const { status } = useStatus()
   const {
     systemName,
     logo: systemLogo,
@@ -98,6 +101,8 @@ export function PublicHeader(props: PublicHeaderProps) {
 
   const user = auth.user
   const isAuthenticated = !!user
+  const showSubsiteSignUp =
+    !loading && !isAuthenticated && !!status?.subsite_id && canShowSignUp(status)
   const displaySiteName = customSiteName || systemName
   const links = (dynamicLinks.length > 0 ? dynamicLinks : navLinks).filter(
     (link) => link.external || link.href.replace(/\/+$/, '') !== '/about'
@@ -315,6 +320,16 @@ export function PublicHeader(props: PublicHeaderProps) {
                 <>
                   <div className='bg-border/40 mx-1 h-4 w-px' />
                   {authContent}
+                  {showSubsiteSignUp && (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      className='ml-1 h-8 rounded-lg px-3.5 text-xs'
+                      render={<Link to='/sign-up' />}
+                    >
+                      {t('Sign up')}
+                    </Button>
+                  )}
                 </>
               )}
             </div>
@@ -439,6 +454,15 @@ export function PublicHeader(props: PublicHeaderProps) {
               >
                 {isAuthenticated ? t('Go to Dashboard') : t('Sign in')}
               </Link>
+            )}
+            {showAuthButtons && showSubsiteSignUp && (
+              <Button
+                variant='outline'
+                render={<Link to='/sign-up' />}
+                onClick={() => setMobileOpen(false)}
+              >
+                {t('Sign up')}
+              </Button>
             )}
           </div>
         </div>

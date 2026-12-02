@@ -24,7 +24,7 @@ import {
   createRouter,
   RouterContextProvider,
 } from '@tanstack/react-router'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
@@ -181,7 +181,7 @@ it('shows both copyable DNS records before verification', async () => {
   expect(post).not.toHaveBeenCalled()
 })
 
-it('refreshes only during a pending activation retry window and shows its deadline', async () => {
+it('refreshes more frequently while a pending domain is in its activation retry window', async () => {
   const user = userEvent.setup()
   const until = Math.floor(Date.now() / 1000) + 60
   const queued = {
@@ -211,9 +211,33 @@ it('refreshes only during a pending activation retry window and shows its deadli
   ).toBe(false)
   renderDomains('edge.example.net', queued)
   await user.click(screen.getByRole('button', { name: 'Continue setup' }))
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'New custom domains go live on active or pending subsites'
+  )
+})
+
+it('keeps refreshing while an eligible domain awaits its background check', () => {
+  const detail = {
+    site,
+    groups: [],
+    domains: [{ ...domain, status: 'active', activation_recheck_pending: true }],
+    platform_funding_enabled: true,
+  }
+  expect(domainActivationPollInterval(detail)).toBe(60_000)
   expect(
-    screen.getByText(/Activation is retried automatically until/)
-  ).toBeVisible()
+    domainActivationPollInterval({
+      ...detail,
+      site: { ...site, status: 'active' },
+      domains: [{ ...domain, activation_recheck_pending: true }],
+    })
+  ).toBe(60_000)
+  expect(
+    domainActivationPollInterval({
+      ...detail,
+      site: { ...site, status: 'active' },
+      domains: [{ ...domain, status: 'active' }],
+    })
+  ).toBe(false)
 })
 
 it.each(['', domain.host])(
@@ -285,15 +309,15 @@ it('shows the latest routing result independently of the HTTPS status', async ()
   updateDomain(domain)
   expect(screen.getByRole('button', { name: 'Verify DNS' })).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Verify HTTPS' })).toBeNull()
-  expect(
-    screen.queryByText(/Activation is retried automatically until/)
-  ).toBeNull()
   expect(screen.getByRole('alert')).toHaveTextContent(
     'Check the published DNS records'
   )
+  expect(screen.getByRole('alert')).not.toHaveTextContent(
+    'New custom domains go live on active or pending subsites'
+  )
 })
 
-it('resumes an existing domain and checks DNS before requesting activation', async () => {
+it('automatically checks HTTPS after DNS succeeds and shows all steps complete when the domain goes live', async () => {
   const user = userEvent.setup()
   const post = vi.spyOn(api, 'post')
   const readiness = {
@@ -329,8 +353,7 @@ it('resumes an existing domain and checks DNS before requesting activation', asy
   expect(screen.queryByRole('button', { name: 'Verify HTTPS' })).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Verify DNS' }))
   expect(post).toHaveBeenNthCalledWith(2, verifyPath + '?stage=dns')
-  await user.click(await screen.findByRole('button', { name: 'Verify HTTPS' }))
-  expect(post).toHaveBeenNthCalledWith(3, verifyPath)
+  await waitFor(() => expect(post).toHaveBeenNthCalledWith(3, verifyPath))
   updateDomain({
     ...domain,
     verified_at: 1,
@@ -339,4 +362,7 @@ it('resumes an existing domain and checks DNS before requesting activation', asy
     status: 'active',
   })
   expect(await screen.findByRole('button', { name: 'Done' })).toBeVisible()
+  const steps = screen.getByRole('list', { name: 'Bind a domain' })
+  expect(within(steps).queryByRole('listitem', { current: 'step' })).toBeNull()
+  expect(within(screen.getByRole('table')).getByText('Active')).toBeVisible()
 })
