@@ -183,6 +183,7 @@ export type SubsiteGroupImpact = {
 
 export type SubsiteDetail = {
   site: Subsite | null
+  opening_application_id?: number
   domains: SubsiteDomain[]
   groups: SubsiteGroup[]
   platform_funding_enabled: boolean
@@ -865,6 +866,21 @@ export const subsites = {
     read<SubsitePage<Subsite>>(api.get(adminPath, { signal, params })),
   adminDetail: (id: number, signal: AbortSignal) =>
     read<SubsiteDetail>(api.get(`${adminPath}/${id}`, { signal })),
+  deleteSubsite: (id: number, proof: SubsiteProof) =>
+    read<{ refunded_quota: number }>(
+      api.delete(`${adminPath}/${id}`, {
+        ...proofConfig(proof),
+        data: proof.body,
+      })
+    ),
+  revokeOpening: (id: number, proof: SubsiteProof) =>
+    read<{ refunded_quota: number }>(
+      api.post(
+        `${adminPath}/${id}/revoke-opening`,
+        proof.body,
+        proofConfig(proof)
+      )
+    ),
   closure: (id: number, signal: AbortSignal) =>
     read<SubsiteClosure>(api.get(`${adminPath}/${id}/closure`, { signal })),
   reconcileClosure: (id: number, proof: SubsiteProof) =>
