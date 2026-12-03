@@ -421,7 +421,7 @@ function SupplyPanel(props: SupplyPanelProps) {
           name,
           description: values.description.trim(),
           platform,
-          billing_mode: values.billing_mode,
+          billing_mode: row?.billing_mode ?? values.billing_mode,
           ratio: values.ratio,
           enabled,
           version,
@@ -600,9 +600,6 @@ function SupplyPanel(props: SupplyPanelProps) {
           <CardDescription>
             {t(
               'A self-operated group uses the subsite owner’s upstream accounts. The owner pays the upstream provider for usage.'
-            )}{' '}
-            {t(
-              'These settings are saved for this subsite. User requests and billing are not yet available for self-operated groups.'
             )}
           </CardDescription>
         </CardHeader>
@@ -846,6 +843,10 @@ function SupplyEditor(props: {
                   <NativeSelect
                     id={id + '-mode'}
                     {...form.register('billing_mode')}
+                    disabled={group != null}
+                    aria-describedby={
+                      group ? id + '-mode-description' : undefined
+                    }
                   >
                     <NativeSelectOption value='balance_only'>
                       {t('Personal balance')}
@@ -854,6 +855,14 @@ function SupplyEditor(props: {
                       {t('Subsite bonus balance')}
                     </NativeSelectOption>
                   </NativeSelect>
+                  {group && (
+                    <p
+                      id={id + '-mode-description'}
+                      className='text-muted-foreground text-xs'
+                    >
+                      {t('Create a new group to use a different funding source.')}
+                    </p>
+                  )}
                 </div>
                 <TextField
                   control={form.control}

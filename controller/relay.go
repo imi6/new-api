@@ -178,7 +178,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	generalSettings := operation_setting.GetGeneralSetting()
-	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
+	if relayInfo.SubsiteID == 0 && relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
 		stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
 		defer stopKeepAlive()
 	}
@@ -189,6 +189,17 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() {
 		newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
 	}()
+
+	var response *subsiteRelayResponse
+	if relayInfo.SubsiteID != 0 && relayFormat != types.RelayFormatOpenAIRealtime {
+		original := c.Writer
+		defer func() {
+			c.Writer = original
+			if response != nil {
+				response.close()
+			}
+		}()
+	}
 
 	retryParam := &service.RetryParam{
 		Ctx:         c,
@@ -235,6 +246,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
 
+		if relayInfo.SubsiteID != 0 && relayFormat != types.RelayFormatOpenAIRealtime {
+			writer := c.Writer
+			response = &subsiteRelayResponse{
+				ResponseWriter: writer, header: writer.Header().Clone(), status: writer.Status(), size: -1,
+			}
+			c.Writer = response
+		}
+
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.
 		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
@@ -249,6 +268,24 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			newAPIError = relayHandler(c, relayInfo)
 		}
 		finishReply()
+
+		if response != nil && response.err != nil {
+			newAPIError = types.NewErrorWithStatusCode(response.err, types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			return
+		}
+		if response != nil && newAPIError == nil {
+			if response.Status() < http.StatusBadRequest && !service.SubsiteBillingSettled(relayInfo) {
+				newAPIError = types.NewErrorWithStatusCode(
+					errors.New("Subsite usage has not settled. See the request ID for reconciliation."),
+					types.ErrorCodeUpdateDataError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			} else if err := response.deliver(); err != nil {
+				logger.LogError(c, common.LogText("error delivering settled subsite response: %s", err.Error()))
+			}
+			if newAPIError != nil {
+				// 本地结算或暂存故障不参与渠道禁用和重试。
+				return
+			}
+		}
 
 		if newAPIError == nil {
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
@@ -265,6 +302,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if decision.Action != "retry" {
 			break
+		}
+		if response != nil {
+			c.Writer = response.ResponseWriter
+			response.close()
+			response = nil
+			c.Set("event_stream_headers_set", false)
 		}
 	}
 
@@ -607,8 +650,8 @@ func executeTaskSubmissionWith(
 		// work, so the submission is billed instead of refunded.
 		if !durable && relayInfo.Billing != nil && !c.Writer.Written() {
 			// 上游已接单时保留分站预扣，入库失败的请求由财务复核。
-			if relayInfo.BillingSource == service.BillingSourceSubsiteWallet && result != nil &&
-				(result.Immediate == nil || result.Immediate.Status != model.TaskStatusFailure) {
+			if relayInfo.SubsiteID > 0 && (relayInfo.SubsiteTaskSubmissionID != 0 ||
+				result != nil && (result.Immediate == nil || result.Immediate.Status != model.TaskStatusFailure)) {
 				return
 			}
 			diagnostics.refund(stage)
@@ -708,7 +751,8 @@ func executeTaskSubmissionWith(
 
 		stage = "submit"
 		result, taskErr = submit(c, relayInfo)
-		if requestErr := c.Request.Context().Err(); requestErr != nil {
+		if requestErr := c.Request.Context().Err(); requestErr != nil &&
+			(relayInfo.SubsiteID == 0 || result == nil && relayInfo.SubsiteTaskSubmissionID == 0) {
 			diagnostics.cancelled("after_submit", retryParam.GetRetry()+1)
 			taskErr = service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
 			break
@@ -756,14 +800,14 @@ func executeTaskSubmissionWith(
 		diagnostics.failed("submit", "missing_result", taskErr, false)
 		return nil, taskErr
 	}
-	if requestErr := c.Request.Context().Err(); requestErr != nil {
+	if requestErr := c.Request.Context().Err(); requestErr != nil && relayInfo.SubsiteID == 0 {
 		diagnostics.cancelled("before_reserve", retryParam.GetRetry()+1)
 		return nil, service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
 	}
 
 	// 入库前补足提交后调整的预扣，使后续结算通常无须再补扣。
 	// 流式响应已经交付时，预扣失败也应按结算流程处理。
-	if relayInfo.Billing != nil {
+	if relayInfo.Billing != nil && relayInfo.SubsiteID == 0 {
 		stage = "reserve"
 		diagnostics.reserve("reserve_start", result.Quota)
 		if reserveErr := relayInfo.Billing.Reserve(result.Quota); reserveErr != nil {
@@ -777,7 +821,7 @@ func executeTaskSubmissionWith(
 			diagnostics.reserve("reserve_complete", result.Quota)
 		}
 	}
-	if requestErr := c.Request.Context().Err(); requestErr != nil {
+	if requestErr := c.Request.Context().Err(); requestErr != nil && relayInfo.SubsiteID == 0 {
 		diagnostics.cancelled("before_insert", retryParam.GetRetry()+1)
 		return nil, service.TaskErrorWrapperLocal(requestErr, "request_cancelled", http.StatusRequestTimeout)
 	}
@@ -847,16 +891,45 @@ func executeTaskSubmissionWith(
 	}
 	if pluginruntime.DiscardsImmediateResult(c) {
 		if immediateTerminal {
-			task.PrivateData.ResultDiscarded = true
-			insertOmits = append(insertOmits, "data")
+			if task.SiteID != 0 && task.Status == model.TaskStatusSuccess {
+				task.SubsiteResultExpiresAt = -1
+			} else {
+				task.PrivateData.ResultDiscarded = true
+				insertOmits = append(insertOmits, "data")
+			}
 		} else if pinned, ok := common.GetContextKeyType[pluginruntime.PinnedRoute](c, pluginruntime.ContextKeyPinnedRoute); ok {
 			logger.LogWarn(c, common.LogText("task plugin route %s %s declares retainResult: false but returned an asynchronous result; retaining task %s", pinned.Route.Method, pinned.Route.Path, task.TaskID))
 		}
 	}
 	diagnostics.insertStart(task)
-	if insertErr := task.InsertWithContext(c.Request.Context(), insertOmits...); insertErr != nil {
+	insertCtx := c.Request.Context()
+	if task.SiteID != 0 {
+		var cancel context.CancelFunc
+		insertCtx, cancel = context.WithTimeout(context.WithoutCancel(insertCtx), 15*time.Second)
+		defer cancel()
+	}
+	var insertErr error
+	if id := relayInfo.SubsiteTaskSubmissionID; id != 0 {
+		c.Header("X-New-Api-Task-Id", task.TaskID)
+		receiptTask := *task
+		if task.PrivateData.ResultDiscarded {
+			receiptTask.Data = nil
+			receiptTask.PrivateData.ResultURL = ""
+		}
+		insertErr = model.SaveSubsiteTaskReceipt(insertCtx, id, &receiptTask)
+		if insertErr == nil {
+			insertErr = model.RecoverSubsiteTaskReceipt(insertCtx, id, task)
+		}
+	} else {
+		insertErr = task.InsertWithContext(insertCtx, insertOmits...)
+	}
+	if insertErr != nil {
 		common.SysError(common.LogText("insert task error: %s", insertErr.Error()))
 		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to persist task"), "task_insert_failed", http.StatusInternalServerError)
+		if relayInfo.SubsiteTaskSubmissionID != 0 {
+			taskErr.Data = map[string]string{"task_id": task.TaskID}
+			taskErr.NoRetry = true
+		}
 		diagnostics.failed("insert", "database_error", taskErr, false)
 		// The client of a relayed event stream already holds the vendor's
 		// work, so it is settled and logged without a task row.
@@ -886,7 +959,7 @@ func executeTaskSubmissionWith(
 		settleErr = service.FinishSubsiteTaskSettlement(context.WithoutCancel(c.Request.Context()), task)
 	}
 	if settleErr != nil {
-		if task.SiteID != 0 && errors.Is(settleErr, model.ErrSubsiteInsufficientQuota) {
+		if task.SiteID != 0 {
 			logger.LogWarn(c, common.LogText("task %s is waiting for settlement: %v", task.TaskID, settleErr))
 			return &taskSubmissionOutcome{Result: result, Task: task, RelayInfo: relayInfo}, nil
 		}
@@ -913,6 +986,18 @@ func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 	diagnostics := newTaskPluginSubmitDiagnostics(c)
 	// A native route that relayed the vendor's event stream has answered.
 	if c.Writer.Written() {
+		diagnostics.present(outcome.Task, "native_stream")
+		return
+	}
+	if outcome.Task.SubsiteSettlementPending && outcome.Task.Status == model.TaskStatusSuccess {
+		respondPendingSubsiteTask(c, outcome.Task)
+		return
+	}
+	if outcome.Result.DeferredSSE != "" && !outcome.Task.SubsiteResultWithheld() {
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("Cache-Control", "no-store")
+		c.Header("X-Accel-Buffering", "no")
+		_, _ = c.Writer.WriteString(outcome.Result.DeferredSSE)
 		diagnostics.present(outcome.Task, "native_stream")
 		return
 	}

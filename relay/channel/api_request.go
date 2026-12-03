@@ -15,6 +15,7 @@ import (
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -25,6 +26,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
+
+var ErrSubsiteTaskSubmissionIntent = errors.New("could not persist task submission intent")
 
 // ApplyUpstreamBodyMetadata restores metadata that net/http cannot infer from
 // a ReplayableBody. Callers pass the body given to NewRequest, which wraps a
@@ -392,8 +395,10 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	}
 	// 在 SetupRequestHeader 之后应用 Header Override，确保用户设置优先级最高
 	// 这样可以覆盖默认的 Authorization header 设置
-	if err = ApplyHeaderOverride(info, c, req); err != nil {
-		return nil, err
+	if !info.SubsiteQuote.SelfOperated {
+		if err = ApplyHeaderOverride(info, c, req); err != nil {
+			return nil, err
+		}
 	}
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
@@ -449,6 +454,9 @@ type WebSocketPreparer interface {
 // request context, and reports a rejected handshake as a *types.NewAPIError
 // carrying the upstream status code (types.NewError preserves it).
 func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*websocket.Conn, error) {
+	if info.SubsiteQuote.SelfOperated {
+		return nil, errors.New("subsite upstream does not support WebSocket relay")
+	}
 	if preparer, ok := a.(WebSocketPreparer); ok {
 		if err := preparer.PrepareWebSocket(c, info); err != nil {
 			return nil, err
@@ -536,7 +544,16 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 }
 
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
-	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
+	var client *http.Client
+	var err error
+	if info.SubsiteQuote.SelfOperated {
+		client, err = service.SubsiteSupplyHTTPClient(req, info.ChannelBaseUrl)
+		if err == nil {
+			req = req.WithContext(c.Request.Context())
+		}
+	} else {
+		client, err = service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
@@ -567,6 +584,13 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	if info.SubsiteID > 0 && info.TaskRelayInfo != nil && info.PublicTaskID != "" {
+		id, err := model.BeginSubsiteTaskSubmission(req.Context(), info.SubsiteID, info.UserId, info.ChannelId, info.PublicTaskID, info.RequestId)
+		if err != nil {
+			return nil, errors.Join(ErrSubsiteTaskSubmissionIntent, err)
+		}
+		info.SubsiteTaskSubmissionID = id
+	}
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		// A url.Error quotes the request URL, whose query may carry a

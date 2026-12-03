@@ -3,10 +3,24 @@ package service
 import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 )
+
+// SetSubsiteLocalTextUsage 仅记录平台从转发请求和已见文本取得的计费用量。
+func SetSubsiteLocalTextUsage(info *relaycommon.RelayInfo, output string) {
+	if !info.SubsiteQuote.UsesLocalTextUsage() {
+		return
+	}
+	prompt := info.GetEstimatePromptTokens()
+	completion := tokenkit.Count(info.GetBillingModelName(), output)
+	info.SubsiteLocalUsage = &dto.Usage{
+		PromptTokens: prompt, CompletionTokens: completion, TotalTokens: prompt + completion,
+		UsageSemantic: "openai",
+	}
+}
 
 //func GetPromptTokens(textRequest dto.GeneralOpenAIRequest, relayMode int) (int, error) {
 //	switch relayMode {
