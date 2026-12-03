@@ -69,6 +69,8 @@ function renderReferrals(
     rate_bps: initialSiteRate,
     base_rate_bps: 1000,
     max_rate_bps: 10000,
+    available_commission_units: 1250000,
+    owner_available_quota: 0,
     version: 3,
   }
   const member = {
@@ -112,6 +114,37 @@ function renderReferrals(
   return put
 }
 
+it('groups settings and subsidy funds in the responsive row above individual rates', async () => {
+  renderReferrals()
+
+  const settings = await screen.findByRole('region', {
+    name: 'Subsite referral rebate settings',
+  })
+  const funds = screen.getByRole('region', { name: 'Owner subsidy funds' })
+  const overrides = screen.getByRole('region', {
+    name: 'Individual rebate rates',
+  })
+  const overview = settings.parentElement
+
+  expect(overview).toHaveClass(
+    'grid',
+    'lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]'
+  )
+  expect(overview).toContainElement(funds)
+  expect(overview).not.toContainElement(overrides)
+  expect(
+    within(settings).getByRole('switch', {
+      name: 'Enable subsite referral rebates',
+    })
+  ).toBeChecked()
+  expect(within(funds).getByText('Available subsite commission')).toBeVisible()
+  expect(within(funds).getByText("Owner's available balance")).toBeVisible()
+  expect(
+    within(funds).getByText('Commission settlement period: 7 days')
+  ).toBeVisible()
+  expect(within(funds).getAllByRole('listitem')).toHaveLength(4)
+})
+
 it('sets a personal rate with the current version and restores the site rate when cleared', async () => {
   const user = userEvent.setup()
   const put = renderReferrals()
@@ -154,7 +187,7 @@ it('inherits the main site rate and previews the owner contribution above it', a
     await screen.findByText('Platform share 10% · Your share 0%')
   ).toBeVisible()
   const rate = screen.getByRole('spinbutton', {
-    name: 'Subsite rebate rate (%)',
+    name: 'Default subsite rebate rate (%)',
   })
   await user.type(rate, '11')
   expect(screen.getByText('Platform share 10% · Your share 1%')).toBeVisible()
@@ -170,7 +203,7 @@ it('inherits the main site rate and previews the owner contribution above it', a
     expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled()
   )
   await user.clear(
-    screen.getByRole('spinbutton', { name: 'Subsite rebate rate (%)' })
+    screen.getByRole('spinbutton', { name: 'Default subsite rebate rate (%)' })
   )
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() =>
