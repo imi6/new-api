@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -96,6 +97,27 @@ func replySupportTicketReminderTestTicket(t *testing.T, ticketID, userID int, ad
 func TestSupportTicketRemindersDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
+			t.Run("分站关闭开票后保留原工单并拒绝新申请", func(t *testing.T) {
+				fixture := setupSupportTicketReminderTest(t, dialect)
+				t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+				settings := operation_setting.GetInvoiceSetting()
+				oldEnabled := settings.Enabled
+				t.Cleanup(func() { settings.Enabled = oldEnabled })
+				settings.Enabled = true
+				site := Subsite{OwnerID: fixture.firstAdmin.Id, Name: "Invoice site", Slug: "invoice-site", Status: SubsiteActive, InvoiceEnabled: true}
+				require.NoError(t, fixture.db.Create(&site).Error)
+				require.NoError(t, fixture.db.Model(&fixture.user).Update("home_site_id", site.ID).Error)
+				id, hash := uuid.NewString(), strings.Repeat("d", 64)
+				ticket, _, err := CreateSupportTicket(fixture.user.Id, "invoice", "申请发票", nil, id, hash)
+				require.NoError(t, err)
+				require.NoError(t, fixture.db.Model(&site).Update("invoice_enabled", false).Error)
+				_, _, err = CreateSupportTicket(fixture.user.Id, "invoice", "新发票申请", nil, uuid.NewString(), hash)
+				require.ErrorIs(t, err, ErrInvoiceDisabled)
+				existing, replay, err := CreateSupportTicket(fixture.user.Id, "invoice", "申请发票", nil, id, hash)
+				require.NoError(t, err)
+				assert.True(t, replay)
+				assert.Equal(t, ticket.ID, existing.ID)
+			})
 			t.Run("站长报障与用户工单独立送达", func(t *testing.T) {
 				fixture := setupSupportTicketReminderTest(t, dialect)
 				require.NoError(t, fixture.db.AutoMigrate(&SupportTicketReminderBaseline{}, &SupportTicketRead{}, &SupportTicketUserRead{}))

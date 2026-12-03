@@ -79,6 +79,7 @@ export interface InvoiceOrder {
 export interface Invoice {
   id: number
   user_id: number
+  site_id?: number
   status: InvoiceStatus
   invoice_type: InvoiceType
   title_type: InvoiceTitleType

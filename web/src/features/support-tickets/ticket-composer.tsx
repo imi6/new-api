@@ -53,11 +53,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { ticketCategoryLabel } from './labels'
 import { ScreenshotPicker } from './screenshot-picker'
-import {
-  TICKET_CATEGORIES,
-  type TicketCategory,
-  type TicketSubmission,
-} from './types'
+import { TICKET_CATEGORIES, type TicketSubmission } from './types'
 
 const CATEGORY_ICONS = {
   api_error: AlertTriangle,
@@ -73,7 +69,6 @@ interface TicketComposerProps {
   invoiceAvailable?: boolean
   platformReport?: boolean
   allowImageOnly?: boolean
-  initialCategory?: TicketCategory
   initialContent?: string
   disabled?: boolean
   submit: (payload: TicketSubmission) => Promise<unknown>
@@ -112,7 +107,7 @@ export function TicketComposer(props: TicketComposerProps) {
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
     defaultValues: {
-      category: props.initialCategory ?? 'other',
+      category: 'other',
       content: props.initialContent ?? '',
     },
   })

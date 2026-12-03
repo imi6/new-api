@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -126,6 +127,51 @@ func TestResendDeliversThroughSelectedProvider(t *testing.T) {
 	})
 	require.NoError(t, common.SendEmail("验证码", "one@example.com; two@example.com", "<p>123456</p>"))
 	assert.Equal(t, 1, calls, "no SMTP configuration is needed and no duplicate request is made")
+}
+
+func TestVerificationEmailUsesSubsiteBrand(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	configureEmailDelivery(t, map[string]string{
+		"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "Platform Mail <sender@example.com>",
+	})
+	originalName := common.SystemName
+	common.SystemName = "主站"
+	t.Cleanup(func() { common.SystemName = originalName })
+
+	var deliveries []struct{ From, Subject, HTML string }
+	http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
+		var body struct{ From, Subject, HTML string }
+		require.NoError(t, common.DecodeJson(request.Body, &body))
+		deliveries = append(deliveries, body)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"email-1"}`))}, nil
+	})
+	for _, test := range []struct {
+		site              *model.Subsite
+		senderName, brand string
+	}{
+		{nil, "Platform Mail", "主站"},
+		{&model.Subsite{Name: "香香 AI & <云>", MailMode: service.SubsiteSecurityCustom}, "香香 AI & <云>", "香香 AI & <云>"},
+		{nil, "Platform Mail", "主站"},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/verification", nil)
+		c.Request.Header.Set("Accept-Language", "zh-CN")
+		c.Request = c.Request.WithContext(model.WithSubsiteRequest(c.Request.Context(), model.SubsiteRequest{Site: test.site}))
+		before := len(deliveries)
+		require.NoError(t, deliverAccountEmailVerification(c, "user@example.com", "123456"))
+		require.Len(t, deliveries, before+1)
+		message := deliveries[before]
+		from, err := mail.ParseAddress(message.From)
+		require.NoError(t, err)
+		assert.Equal(t, test.senderName, from.Name)
+		assert.Equal(t, "sender@example.com", from.Address)
+		assert.Equal(t, test.brand+"邮箱验证邮件", message.Subject)
+		assert.Contains(t, message.HTML, html.EscapeString(test.brand))
+	}
+	before := len(deliveries)
+	err := common.SendEmailWithSenderName(t.Context(), "verification", "user@example.com", "123456", "分站\r\nOther: value")
+	require.Error(t, err)
+	assert.Len(t, deliveries, before)
 }
 
 func TestResendFailuresDoNotRetryFallbackOrExposeSensitiveContent(t *testing.T) {

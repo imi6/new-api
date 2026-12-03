@@ -48,6 +48,7 @@ type Subsite struct {
 	CommissionBPS            int     `json:"commission_bps"`
 	MaxMarkup                float64 `json:"max_markup"` // 保留旧版接口字段和存储值，现行报价规则不再读取它。
 	WithdrawalsEnabled       bool    `json:"withdrawals_enabled"`
+	InvoiceEnabled           bool    `json:"invoice_enabled"`
 	MixedRebates             bool    `json:"mixed_rebates"`
 	TakeoverEnabled          bool    `json:"takeover_enabled"`
 	DailyOperatingLimitUnits int64   `json:"daily_operating_limit_units" gorm:"type:bigint"`

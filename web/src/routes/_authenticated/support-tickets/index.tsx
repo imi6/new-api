@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { SupportTickets } from '@/features/support-tickets'
 import {
@@ -32,15 +32,19 @@ export const Route = createFileRoute('/_authenticated/support-tickets/')({
     const domain = domainTicketSchema.safeParse(search.domain)
     return domain.success ? { domain: domain.data } : {}
   },
+  beforeLoad: ({ search }) => {
+    if (search.category === 'invoice') {
+      throw redirect({ to: '/invoice', replace: true })
+    }
+  },
   component: SupportTicketsPage,
 })
 
 function SupportTicketsPage() {
-  const { category, domain } = Route.useSearch()
+  const { domain } = Route.useSearch()
   const navigate = Route.useNavigate()
   return (
     <SupportTickets
-      invoiceRequested={category === 'invoice'}
       domainReport={domain}
       onRequestClose={() => void navigate({ search: {}, replace: true })}
     />
