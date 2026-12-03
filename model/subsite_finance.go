@@ -752,8 +752,16 @@ func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...sub
 		}
 		spread := subsiteProportion(max(0, sales-input.FloorUnits), int64(paidQuota), int64(input.Quota))
 		gross := subsiteProportion(spread, int64(hold.CommissionBPS), 10000)
-		if gross == 0 && (!hold.RebatePlatformFunded || hold.RebateInviterID == 0 ||
-			!IsGroupRebateEligible(input.GroupName) || subsiteProportion(int64(paidQuota), int64(hold.RebateBPS), 10000) == 0) {
+		var rebateQuota int
+		var downstreamMinimum int
+		if hold.RebateInviterID > 0 && hold.RebateBPS > 0 {
+			rules := subsiteReferralRequirements()
+			if matchesRebateGroup(input.GroupName, rules.RebateGroups) {
+				rebateQuota = int(subsiteProportion(int64(paidQuota), int64(hold.RebateBPS), 10000))
+				downstreamMinimum = rules.DownstreamMinimum
+			}
+		}
+		if gross == 0 && (!hold.RebatePlatformFunded || rebateQuota == 0) {
 			return nil
 		}
 		commission := SubsiteCommissionEntry{SiteID: input.SiteID, OwnerID: hold.OwnerID, HoldID: hold.ID,
@@ -762,7 +770,7 @@ func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...sub
 		if err := tx.Create(&commission).Error; err != nil {
 			return err
 		}
-		return recordSubsiteRebateTx(tx, hold, &commission, paidQuota, input.GroupName)
+		return recordSubsiteRebateTx(tx, hold, &commission, rebateQuota, downstreamMinimum)
 	})
 	if err == nil {
 		syncSubsiteTokenQuota(tokenKey)
