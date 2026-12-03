@@ -16,10 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { PublicKeyUsagePage } from '@/features/key-usage'
+import { statusQueryOptions } from '@/lib/status-query'
 
 export const Route = createFileRoute('/key-usage/')({
+  beforeLoad: async ({ context }) => {
+    const status = await context.queryClient
+      .fetchQuery(statusQueryOptions)
+      .catch(() => null)
+    if (status?.subsite_id && status.subsite_commerce_enabled !== true) {
+      throw redirect({ to: '/' })
+    }
+  },
   component: PublicKeyUsagePage,
 })

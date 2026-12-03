@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"math"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -52,6 +54,7 @@ type partnerSiteRequest struct {
 	Contact     string                `json:"contact"`
 	Remark      string                `json:"remark"`
 	Offers      []partnerOfferRequest `json:"offers"`
+	Turnstile   string                `json:"turnstile"`
 }
 
 // boundedText trims a field and checks it is within limit characters.
@@ -166,6 +169,18 @@ func validatePartnerSite(req partnerSiteRequest) (*model.PartnerSite, []model.Pa
 	return site, offers, nil
 }
 
+// RequireSubsitePartnerSession 要求分站内的供货商申请使用本站的浏览器会话。
+func RequireSubsitePartnerSession(c *gin.Context) {
+	if middleware.CurrentSubsiteID(c) != 0 {
+		if _, ok := middleware.GetSessionAuthIdentity(c); !ok {
+			c.Abort()
+			common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Unauthorized"))
+			return
+		}
+	}
+	c.Next()
+}
+
 // GetPartnerConfig serves what the application page needs before a submit.
 // Access follows the "partner" top navigation switch.
 func GetPartnerConfig(c *gin.Context) {
@@ -184,6 +199,13 @@ func SubmitPartnerSite(c *gin.Context) {
 	var req partnerSiteRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	proof := req.Turnstile
+	if proof == "" {
+		proof = c.Query("turnstile")
+	}
+	if !middleware.VerifyTurnstileRequest(c, proof) {
 		return
 	}
 	site, offers, err := validatePartnerSite(req)

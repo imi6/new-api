@@ -20,7 +20,10 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useStatus } from '@/hooks/use-status'
-import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
+import {
+  getPublicDocsUrl,
+  parseHeaderNavModulesFromStatus,
+} from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
 export type TopNavLink = {
@@ -46,7 +49,7 @@ export type TopNavLink = {
 export function useTopNavLinks(): TopNavLink[] {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const { auth } = useAuthStore()
+  const user = useAuthStore((state) => state.auth.user)
 
   // Parse HeaderNavModules
   const modules = useMemo(() => {
@@ -55,10 +58,11 @@ export function useTopNavLinks(): TopNavLink[] {
     )
   }, [status])
 
-  // Documentation link (may be external)
-  const docsLink: string | undefined = status?.docs_link as string | undefined
-
-  const isAuthed = !!auth?.user
+  const isSubsite = Boolean(status?.subsite_id)
+  const afterSalesOnly =
+    user?.subsite_after_sales_only ||
+    (isSubsite && status?.subsite_commerce_enabled !== true)
+  const isAuthed = Boolean(user)
 
   const links: TopNavLink[] = []
 
@@ -67,23 +71,22 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Home'), href: '/' })
   }
 
-  // Console -> /dashboard (new console path)
   if (modules?.console !== false) {
     links.push({
       title: t('Console'),
-      href: auth.user?.subsite_after_sales_only ? '/profile' : '/dashboard',
+      href: afterSalesOnly ? '/profile' : '/dashboard',
     })
   }
 
   // Pricing
-  const pricing = modules?.pricing
-  if (pricing && typeof pricing === 'object' && pricing.enabled) {
+  const pricing = modules.pricing
+  if (pricing.enabled) {
     const requiresAuth = pricing.requireAuth && !isAuthed
     links.push({ title: t('Model Square'), href: '/pricing', requiresAuth })
   }
 
-  const groupHealth = modules?.groupHealth
-  if (groupHealth && typeof groupHealth === 'object' && groupHealth.enabled) {
+  const groupHealth = modules.groupHealth
+  if (groupHealth.enabled) {
     const requiresAuth = groupHealth.requireAuth && !isAuthed
     links.push({
       title: t('Channel Status'),
@@ -92,34 +95,34 @@ export function useTopNavLinks(): TopNavLink[] {
     })
   }
 
-  const partner = modules?.partner
-  if (partner && typeof partner === 'object' && partner.enabled) {
+  const partner = modules.partner
+  if (partner.enabled) {
     const requiresAuth = partner.requireAuth && !isAuthed
     links.push({
       title: t('Supplier application'),
-      href: '/partner',
+      href: isSubsite ? '/partner-apply' : '/partner',
       requiresAuth,
     })
   }
 
-  if (status?.public_key_usage_enabled === true) {
+  if (
+    status?.public_key_usage_enabled === true &&
+    (!isSubsite || status.subsite_commerce_enabled === true)
+  ) {
     links.push({ title: t('Usage lookup'), href: '/key-usage' })
   }
 
   // Rankings
-  const rankings = modules?.rankings
-  if (rankings && typeof rankings === 'object' && rankings.enabled) {
+  const rankings = modules.rankings
+  if (rankings.enabled) {
     const requiresAuth = rankings.requireAuth && !isAuthed
     links.push({ title: t('Rankings'), href: '/rankings', requiresAuth })
   }
 
   // Docs (supports external links)
   if (modules?.docs !== false) {
-    if (docsLink) {
-      links.push({ title: t('Docs'), href: docsLink, external: true })
-    } else {
-      links.push({ title: t('Docs'), href: '/docs' })
-    }
+    const href = getPublicDocsUrl(status?.docs_link)
+    links.push({ title: t('Docs'), href, external: /^https?:\/\//i.test(href) })
   }
 
   // About
