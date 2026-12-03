@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,6 +29,7 @@ type fakeSMTPServer struct {
 	cert              tls.Certificate
 	advertiseSTARTTLS bool
 	authMechanisms    []string
+	mailFrom          string
 	messages          chan string
 	authCommands      chan string
 	startTLSCommands  chan string
@@ -167,6 +170,7 @@ func (s *fakeSMTPServer) serve() {
 				return
 			}
 		case strings.HasPrefix(upperCommand, "MAIL FROM:"):
+			s.mailFrom = strings.TrimPrefix(command, "MAIL FROM:")
 			if err := writeSMTPLine(rw, "250 2.1.0 Sender OK"); err != nil {
 				return
 			}
@@ -292,6 +296,48 @@ func TestSendEmailUsesExplicitStartTLSWithInsecureCertificate(t *testing.T) {
 		require.Contains(t, message, "<p>123456</p>")
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for SMTP DATA")
+	}
+}
+
+func TestSMTPSenderBranding(t *testing.T) {
+	withSMTPSettings(t)
+	SystemName = "平台邮件"
+	SMTPAccount = "service@example.com"
+	SMTPFrom = "verified@example.com"
+	SMTPToken = ""
+	SMTPSSLEnabled = false
+	SMTPStartTLSEnabled = false
+
+	for _, brand := range []string{"星河 & AI", ""} {
+		wantName := brand
+		if wantName == "" {
+			wantName = SystemName
+		}
+		t.Run(wantName, func(t *testing.T) {
+			server := newFakeSMTPServerWithSTARTTLSAdvertisement(t, false)
+			defer server.close()
+			SMTPServer, SMTPPort = server.host, server.port
+
+			if brand == "" {
+				require.NoError(t, SendEmail("Verification", "receiver@example.com", "<p>123456</p>"))
+			} else {
+				require.NoError(t, SendEmailWithSenderName(t.Context(), "Verification", "receiver@example.com", "<p>123456</p>", brand))
+			}
+
+			var raw string
+			select {
+			case raw = <-server.messages:
+			default:
+				t.Fatal("未收到 SMTP 邮件")
+			}
+			message, err := mail.ReadMessage(strings.NewReader(raw))
+			require.NoError(t, err)
+			from, err := mail.ParseAddress(message.Header.Get("From"))
+			require.NoError(t, err)
+			assert.Equal(t, wantName, from.Name)
+			assert.Equal(t, SMTPFrom, from.Address)
+			assert.Equal(t, "<"+SMTPFrom+">", server.mailFrom)
+		})
 	}
 }
 

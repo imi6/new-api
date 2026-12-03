@@ -195,6 +195,8 @@ func subsiteCommerceDashboardRoute(method, route string) bool {
 			return true
 		case "/api/partner/config", "/api/partner/sites":
 			return true
+		case "/api/invoice/config", "/api/invoice/summary", "/api/invoice/orders":
+			return true
 		case "/api/perf-metrics", "/api/perf-metrics/summary", "/api/task/self", "/api/task/:task_id/artifacts":
 			return true
 		case "/api/token/", "/api/token/search", "/api/token/auto-groups", "/api/token/:id", "/api/token/:id/usage", "/api/token/:id/usage/export",
@@ -207,6 +209,8 @@ func subsiteCommerceDashboardRoute(method, route string) bool {
 			"/api/subsite-teams/:id/close", "/api/subsite-teams/:id/transfer-owner":
 			return true
 		case "/api/partner/sites":
+			return true
+		case "/api/invoice", "/api/invoice/:id/pay":
 			return true
 		case "/api/token/", "/api/token/:id/key", "/api/token/batch", "/api/token/batch/keys", "/api/user/pay", "/api/user/amount", "/api/user/topup", "/api/user/checkin", "/api/subscription/epay/pay", "/api/user/self/group-watches", "/api/user/self/group-watches/read":
 			return true
@@ -368,7 +372,7 @@ func subsiteAfterSalesRoute(method, route string) bool {
 		}
 	case http.MethodPost:
 		switch route {
-		case "/api/announcements/read", "/api/support/tickets", "/api/support/tickets/:id/messages", "/api/support/tickets/:id/read", "/api/support/tickets/:id/close":
+		case "/api/invoice/:id/cancel", "/api/announcements/read", "/api/support/tickets", "/api/support/tickets/:id/messages", "/api/support/tickets/:id/read", "/api/support/tickets/:id/close":
 			return true
 		}
 	}

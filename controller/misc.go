@@ -140,7 +140,7 @@ func GetStatus(c *gin.Context) {
 		"user_agreement_enabled":      legalSetting.UserAgreement != "",
 		"privacy_policy_enabled":      legalSetting.PrivacyPolicy != "",
 		"checkin_enabled":             operation_setting.GetCheckinSetting().Enabled,
-		"invoice_enabled":             operation_setting.GetInvoiceSetting().Enabled,
+		"invoice_enabled":             invoiceApplicationsEnabled(c),
 		// The API keys page shows the intelligence test entry when this is on.
 		"intelligence_user_test_enabled": operation_setting.GetIntelligenceCheckSetting().UserTestEnabled,
 		"log_export_enabled":             operation_setting.GetLogSetting().UserExportEnabled,
@@ -211,7 +211,7 @@ func GetStatus(c *gin.Context) {
 		data["turnstile_check"], data["turnstile_site_key"] = service.SubsiteTurnstileSettings(site)
 		data["captcha_provider"] = service.SubsiteCaptchaProvider(site)
 		data["captcha_prefix"] = site.CaptchaPrefix
-		for _, key := range []string{"github_oauth", "discord_oauth", "linuxdo_oauth", "telegram_oauth", "wechat_login", "oidc_enabled", "passkey_login", "checkin_enabled", "invoice_enabled"} {
+		for _, key := range []string{"github_oauth", "discord_oauth", "linuxdo_oauth", "telegram_oauth", "wechat_login", "oidc_enabled", "passkey_login", "checkin_enabled"} {
 			data[key] = false
 		}
 		data["github_oauth"] = subsiteOAuthAvailable(site, "github")
@@ -358,18 +358,19 @@ func deliverAccountEmailVerification(c *gin.Context, email, code string) error {
 	// The address may not belong to an account yet, so the mail follows the
 	// request language.
 	name := common.SystemName
+	senderName := ""
 	if site := middleware.CurrentSubsite(c); site != nil {
-		name = html.EscapeString(site.Name)
+		name = site.Name
+		senderName = site.Name
 	}
-	systemName := map[string]any{"SystemName": name}
-	subject := i18n.T(c, i18n.MsgEmailVerificationSubject, systemName)
+	subject := i18n.T(c, i18n.MsgEmailVerificationSubject, map[string]any{"SystemName": name})
 	content := fmt.Sprintf("<p>%s</p>"+
 		"<p>%s</p>"+
 		"<p>%s</p>",
-		i18n.T(c, i18n.MsgEmailVerificationGreeting, systemName),
+		i18n.T(c, i18n.MsgEmailVerificationGreeting, map[string]any{"SystemName": html.EscapeString(name)}),
 		i18n.T(c, i18n.MsgEmailVerificationCode, map[string]any{"Code": code}),
 		i18n.T(c, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
-	return common.SendEmail(subject, email, content)
+	return common.SendEmailWithSenderName(c.Request.Context(), subject, email, content, senderName)
 }
 
 func SendPasswordResetEmail(c *gin.Context) {
