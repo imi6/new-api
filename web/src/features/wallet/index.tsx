@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Navigate } from '@tanstack/react-router'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
@@ -209,9 +210,15 @@ function FullWallet(
       topupAmountInitializedRef.current = true
       const minTopup = getMinTopupAmount(topupInfo)
       setTopupAmount(minTopup)
-      if (props.subsite && !topupInfo.enable_online_topup) return
-
       const method = topupInfo.pay_methods?.[0]
+      if (
+        !method &&
+        !topupInfo.enable_stripe_topup &&
+        !topupInfo.enable_waffo_topup &&
+        !topupInfo.enable_waffo_pancake_topup
+      ) {
+        return
+      }
       const defaultPaymentType =
         method?.type || getDefaultPaymentType(topupInfo)
       calculatePaymentAmount(
@@ -220,7 +227,7 @@ function FullWallet(
         method ? paymentMethodGateway(method) : 'epay'
       )
     }
-  }, [topupInfo, calculatePaymentAmount, props.subsite])
+  }, [topupInfo, calculatePaymentAmount])
 
   // Get current payment type (selected or default)
   const getCurrentPaymentSelection = useCallback(() => {
@@ -270,11 +277,15 @@ function FullWallet(
       }
 
       // Calculate payment amount and show confirmation dialog
-      await calculatePaymentAmount(
+      const quote = await calculatePaymentAmount(
         topupAmount,
         method.type,
         paymentMethodGateway(method)
       )
+      if (!(quote > 0)) {
+        toast.error(t('Payment request failed'))
+        return
+      }
       setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
@@ -354,7 +365,11 @@ function FullWallet(
     setPaymentLoading(loadingKey)
 
     try {
-      await calculatePaymentAmount(topupAmount, PAYMENT_TYPES.WAFFO)
+      const quote = await calculatePaymentAmount(topupAmount, PAYMENT_TYPES.WAFFO)
+      if (!(quote > 0)) {
+        toast.error(t('Payment request failed'))
+        return
+      }
       setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)

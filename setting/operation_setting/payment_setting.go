@@ -2,6 +2,7 @@ package operation_setting
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
@@ -25,6 +26,77 @@ type PaymentSetting struct {
 }
 
 const CurrentComplianceTermsVersion = "v1"
+
+const (
+	PaymentMethodStripe       = "stripe"
+	PaymentMethodCreem        = "creem"
+	PaymentMethodWaffo        = "waffo"
+	PaymentMethodWaffoPancake = "waffo_pancake"
+)
+
+var payMethodsMu sync.RWMutex
+
+// 每次更新都会替换整份配置，读取方只读这个快照。
+func GetPayMethods() []map[string]string {
+	payMethodsMu.RLock()
+	defer payMethodsMu.RUnlock()
+	return PayMethods
+}
+
+func IsEpayMethodType(typ string) bool {
+	switch strings.TrimSpace(typ) {
+	case "", PaymentMethodStripe, PaymentMethodCreem, PaymentMethodWaffo, PaymentMethodWaffoPancake:
+		return false
+	default:
+		return true
+	}
+}
+
+func payMethodSiteScope(method map[string]string) string {
+	if scope, set := method["site_scope"]; set {
+		return scope
+	}
+	if IsEpayMethodType(method["type"]) {
+		return "all"
+	}
+	return "main"
+}
+
+func PayMethodAvailableOnSite(method map[string]string, siteID int) bool {
+	if strings.TrimSpace(method["type"]) == "" {
+		return false
+	}
+	switch payMethodSiteScope(method) {
+	case "main":
+		return siteID == 0
+	case "subsite":
+		return siteID > 0 && IsEpayMethodType(method["type"])
+	case "all":
+		return IsEpayMethodType(method["type"])
+	default:
+		return false
+	}
+}
+
+func ValidatePayMethodsJSON(raw string) error {
+	var methods []map[string]string
+	if err := common.UnmarshalJsonStr(raw, &methods); err != nil || methods == nil {
+		return common.NewMessage("Invalid parameters")
+	}
+	scopes := make(map[[2]string]string, len(methods))
+	for _, method := range methods {
+		if !PayMethodAvailableOnSite(method, 0) && !PayMethodAvailableOnSite(method, 1) {
+			return common.NewMessage("Invalid payment method site scope")
+		}
+		key := [2]string{strings.TrimSpace(method["type"]), payMethodSite(method)}
+		scope := payMethodSiteScope(method)
+		if previous, ok := scopes[key]; ok && previous != scope {
+			return common.NewMessage("Payment methods with the same type and gateway must use the same site scope")
+		}
+		scopes[key] = scope
+	}
+	return nil
+}
 
 const (
 	EpaySignTypeMD5 = "MD5"
