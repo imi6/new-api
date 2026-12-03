@@ -110,6 +110,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/admin/subsites/applications":                                     accessTokenSessionRule,
 	"GET /api/admin/subsites/application-fee":                                  accessTokenSessionRule,
 	"GET /api/admin/subsites/:id":                                              accessTokenSessionRule,
+	"GET /api/admin/subsites/:id/users":                                        accessTokenSessionRule,
 	"GET /api/admin/subsites/:id/audit":                                        accessTokenSessionRule,
 	"GET /api/admin/subsites/:id/withdrawals":                                  accessTokenSessionRule,
 	"GET /api/admin/subsites/:id/closure":                                      accessTokenSessionRule,
