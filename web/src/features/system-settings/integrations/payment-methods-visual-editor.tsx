@@ -36,7 +36,9 @@ import { safeJsonParseWithValidation } from '../utils/json-parser'
 import { isArray } from '../utils/json-validators'
 import {
   PaymentMethodDialog,
+  PaymentSiteScopeSelect,
   type PaymentMethodData,
+  usesEpaySite,
 } from './payment-method-dialog'
 
 type PaymentMethodsVisualEditorProps = {
@@ -69,15 +71,6 @@ function epaySiteLabel(
   const site = sites.find((item) => item.id === gateway)
   if (site?.name.trim()) return site.name.trim()
   return gateway
-}
-
-function skipsEpaySite(type: string) {
-  return (
-    type === 'stripe' ||
-    type === 'waffo_pancake' ||
-    type === 'waffo' ||
-    type === 'creem'
-  )
 }
 
 export function PaymentMethodsVisualEditor({
@@ -134,15 +127,18 @@ export function PaymentMethodsVisualEditor({
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editData, setEditData] = useState<PaymentMethodData | null>(null)
 
+  const entries = useMemo(
+    () =>
+      safeJsonParseWithValidation<unknown[]>(value, {
+        fallback: [],
+        validator: isArray,
+        validatorMessage: 'Payment methods must be a JSON array',
+        context: 'payment methods',
+      }),
+    [value]
+  )
   const paymentMethods = useMemo(() => {
-    const parsed = safeJsonParseWithValidation<unknown[]>(value, {
-      fallback: [],
-      validator: isArray,
-      validatorMessage: 'Payment methods must be a JSON array',
-      context: 'payment methods',
-    })
-
-    return parsed.filter(
+    return entries.filter(
       (item): item is PaymentMethodData =>
         typeof item === 'object' &&
         item !== null &&
@@ -155,9 +151,10 @@ export function PaymentMethodsVisualEditor({
         (!('color' in item) || typeof item.color === 'string') &&
         (!('gateway' in item) || typeof item.gateway === 'string') &&
         (!('bonus_percent' in item) || typeof item.bonus_percent === 'string') &&
-        (!('hidden' in item) || typeof item.hidden === 'string')
+        (!('hidden' in item) || typeof item.hidden === 'string') &&
+        (!('site_scope' in item) || typeof item.site_scope === 'string')
     )
-  }, [value])
+  }, [entries])
 
   const filteredMethods = useMemo(() => {
     if (!searchText) return paymentMethods
@@ -170,57 +167,20 @@ export function PaymentMethodsVisualEditor({
     )
   }, [paymentMethods, searchText])
 
+  const writeMethods = (methods: unknown[]) => {
+    onChange(JSON.stringify(methods, null, 2))
+  }
+
   const handleSave = (data: PaymentMethodData) => {
-    const parsed = safeJsonParseWithValidation<unknown[]>(value, {
-      fallback: [],
-      validator: isArray,
-      silent: true,
-    })
-
-    const updatedArray = [...parsed]
-
     if (editData) {
-      const index = updatedArray.findIndex(
-        (item): item is PaymentMethodData =>
-          typeof item === 'object' &&
-          item !== null &&
-          'name' in item &&
-          'type' in item &&
-          item.name === editData.name &&
-          item.type === editData.type
-      )
-      if (index !== -1) {
-        updatedArray[index] = data
-      } else {
-        updatedArray.push(data)
-      }
+      writeMethods(entries.map((item) => (item === editData ? data : item)))
     } else {
-      updatedArray.push(data)
+      writeMethods([...entries, data])
     }
-
-    onChange(JSON.stringify(updatedArray, null, 2))
   }
 
   const handleDelete = (method: PaymentMethodData) => {
-    const parsed = safeJsonParseWithValidation<unknown[]>(value, {
-      fallback: [],
-      validator: isArray,
-      silent: true,
-    })
-
-    const updatedArray = parsed.filter(
-      (item) =>
-        !(
-          typeof item === 'object' &&
-          item !== null &&
-          'name' in item &&
-          'type' in item &&
-          item.name === method.name &&
-          item.type === method.type
-        )
-    )
-
-    onChange(JSON.stringify(updatedArray, null, 2))
+    writeMethods(entries.filter((item) => item !== method))
   }
 
   const handleEdit = (method: PaymentMethodData) => {
@@ -234,47 +194,36 @@ export function PaymentMethodsVisualEditor({
   }
 
   const handleInsertTemplate = (template: PaymentMethodData) => {
-    const parsed = safeJsonParseWithValidation<unknown[]>(value, {
-      fallback: [],
-      validator: isArray,
-      silent: true,
-    })
-
-    // Check if template already exists
-    const exists = parsed.some(
-      (item) =>
-        typeof item === 'object' &&
-        item !== null &&
-        'type' in item &&
-        'name' in item &&
-        item.type === template.type &&
-        item.name === template.name
+    const exists = paymentMethods.some(
+      (method) =>
+        method.type === template.type &&
+        (!method.gateway || method.gateway === 'epay') &&
+        method.name === template.name
     )
 
     if (!exists) {
-      parsed.push(template)
-      onChange(JSON.stringify(parsed, null, 2))
+      writeMethods([
+        ...entries,
+        { ...template, site_scope: usesEpaySite(template.type) ? 'all' : 'main' },
+      ])
     }
-  }
-
-  const writeMethods = (methods: PaymentMethodData[]) => {
-    onChange(JSON.stringify(methods, null, 2))
   }
 
   const moveMethod = (method: PaymentMethodData, direction: -1 | 1) => {
     const index = paymentMethods.indexOf(method)
     const target = index + direction
     if (index < 0 || target < 0 || target >= paymentMethods.length) return
-    const next = [...paymentMethods]
-    const [item] = next.splice(index, 1)
-    next.splice(target, 0, item)
+    const next = [...entries]
+    const targetItem = paymentMethods[target]
+    next[entries.indexOf(method)] = targetItem
+    next[entries.indexOf(targetItem)] = method
     writeMethods(next)
   }
 
   const setMethodHidden = (method: PaymentMethodData, hidden: boolean) => {
-    const next = paymentMethods.map((item) => {
+    const next = entries.map((item) => {
       if (item !== method) return item
-      const updated = { ...item }
+      const updated = { ...method }
       if (hidden) {
         updated.hidden = 'true'
       } else {
@@ -285,7 +234,19 @@ export function PaymentMethodsVisualEditor({
     writeMethods(next)
   }
 
-  const methodHidden = (method: PaymentMethodData) => method.hidden === 'true'
+  const methodHidden = (method: PaymentMethodData) =>
+    ['1', 'true', 'yes'].includes(method.hidden?.trim().toLowerCase() ?? '')
+
+  const siteScopeSelect = (method: PaymentMethodData) => (
+    <PaymentSiteScopeSelect
+      paymentType={method.type}
+      value={method.site_scope}
+      onChange={(event) => {
+        const updated = { ...method, site_scope: event.currentTarget.value }
+        writeMethods(entries.map((item) => (item === method ? updated : item)))
+      }}
+    />
+  )
 
   return (
     <div className='space-y-4'>
@@ -415,7 +376,7 @@ export function PaymentMethodsVisualEditor({
                 id: 'epay-site',
                 header: t('Epay site'),
                 cell: (method) =>
-                  skipsEpaySite(method.type) ? (
+                  !usesEpaySite(method.type) ? (
                     <span className='text-muted-foreground text-sm'>—</span>
                   ) : (
                     <span className='text-sm'>
@@ -450,6 +411,11 @@ export function PaymentMethodsVisualEditor({
                   ) : (
                     <span className='text-muted-foreground text-sm'>—</span>
                   ),
+              },
+              {
+                id: 'site-scope',
+                header: t('Applicable sites'),
+                cell: siteScopeSelect,
               },
               {
                 id: 'visible',
@@ -633,7 +599,7 @@ export function PaymentMethodsVisualEditor({
                         <span className='text-muted-foreground text-xs'>—</span>
                       )}
                     </div>
-                    {skipsEpaySite(method.type) ? null : (
+                    {usesEpaySite(method.type) && (
                       <div className='flex items-center gap-2'>
                         <span className='text-muted-foreground min-w-20'>
                           {t('Epay site')}
@@ -647,6 +613,12 @@ export function PaymentMethodsVisualEditor({
                         </span>
                       </div>
                     )}
+                    <div className='flex items-center gap-2'>
+                      <span className='text-muted-foreground min-w-20'>
+                        {t('Applicable sites')}
+                      </span>
+                      {siteScopeSelect(method)}
+                    </div>
                     {method.min_topup && (
                       <div className='flex items-center gap-2'>
                         <span className='text-muted-foreground min-w-20'>

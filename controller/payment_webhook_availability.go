@@ -3,9 +3,38 @@ package controller
 import (
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/gin-gonic/gin"
 )
+
+// 内置网关没有配置付款方式行时，由主站的网关设置决定是否开放。
+func nativePayMethodAvailable(typ string, siteID int) bool {
+	if siteID != 0 {
+		return false
+	}
+	configured := false
+	for _, method := range operation_setting.GetPayMethods() {
+		if strings.TrimSpace(method["type"]) != typ {
+			continue
+		}
+		configured = true
+		if operation_setting.PayMethodAvailableOnSite(method, siteID) && !operation_setting.PayMethodHidden(method) {
+			return true
+		}
+	}
+	return !configured
+}
+
+func requireNativeTopUpMethod(c *gin.Context, typ string) bool {
+	if nativePayMethodAvailable(typ, middleware.CurrentSubsiteID(c)) {
+		return true
+	}
+	paymentError(c, common.NewMessage("Payment method does not exist"))
+	return false
+}
 
 func isPaymentComplianceConfirmed() bool {
 	return operation_setting.IsPaymentComplianceConfirmed()
@@ -96,7 +125,7 @@ func isEpayTopUpEnabled() bool {
 	if !isPaymentComplianceConfirmed() {
 		return false
 	}
-	return isEpayWebhookConfigured() && len(operation_setting.PayMethods) > 0
+	return isEpayWebhookConfigured() && len(operation_setting.GetPayMethods()) > 0
 }
 
 func isEpayWebhookConfigured() bool {
