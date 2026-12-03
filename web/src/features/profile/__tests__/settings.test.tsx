@@ -16,12 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 
+import { Profile } from '..'
 import { updateUserSettings } from '../api'
 import { NotificationTab } from '../components/tabs/notification-tab'
 import type { UserProfile } from '../types'
@@ -57,6 +59,27 @@ const settings = {
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+it('shows language preferences but no unsupported notification settings on a subsite', async () => {
+  const client = new QueryClient()
+  client.setQueryData(['status'], {
+    subsite_id: 7,
+    subsite_commerce_enabled: true,
+  })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { ...profile, home_site_id: 7 } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <Profile />
+    </QueryClientProvider>
+  )
+
+  expect(await screen.findByRole('heading', { name: 'Alice' })).toBeVisible()
+  expect(screen.getByText('Language Preferences')).toBeVisible()
+  expect(screen.queryByText('Notification Method')).not.toBeInTheDocument()
+  client.clear()
+})
 
 /** The body a PUT sends over the wire: undefined fields are left out. */
 function sentBody(put: { mock: { calls: unknown[][] } }): unknown {
