@@ -33,6 +33,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import type { SubsiteApplication, SubsiteApplicationOffer } from '../api'
 import { MySubsite } from '../owner-page'
+import { SubsiteSetupGuide } from '../setup-guide'
 
 const applicationPath = '/api/user/self/subsite-application'
 const offerPath = `${applicationPath}/fee`
@@ -111,14 +112,19 @@ function renderApplication(
   const routeTree = root.addChildren([
     createRoute({
       getParentRoute: () => root,
-      path: '/',
+      path: '/my-subsite',
       component: MySubsite,
+    }),
+    createRoute({
+      getParentRoute: () => root,
+      path: '/my-subsite/guide',
+      component: SubsiteSetupGuide,
     }),
     createRoute({ getParentRoute: () => root, path: '/wallet' }),
   ])
   const router = createRouter({
     routeTree,
-    history: createMemoryHistory({ initialEntries: ['/'] }),
+    history: createMemoryHistory({ initialEntries: ['/my-subsite'] }),
   })
   render(
     <QueryClientProvider client={client}>
@@ -130,6 +136,24 @@ function renderApplication(
 
 afterEach(() => {
   useAuthStore.getState().auth.setUser(null)
+})
+
+it('opens a separate setup guide from My subsite and returns to the application', async () => {
+  const user = userEvent.setup()
+  renderApplication(paidOffer)
+
+  await user.click(
+    await screen.findByRole('link', { name: 'Subsite setup guide' })
+  )
+  expect(
+    await screen.findByRole('heading', { name: 'Subsite setup guide' })
+  ).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'Bind a domain' })).toBeVisible()
+
+  await user.click(screen.getByRole('link', { name: 'Back to My subsite' }))
+  expect(
+    await screen.findByRole('heading', { name: 'My subsite' })
+  ).toBeVisible()
 })
 
 it('uses the standard console content width on the My subsite page', async () => {
