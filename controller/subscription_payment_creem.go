@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -21,6 +22,10 @@ type SubscriptionCreemPayRequest struct {
 
 func SubscriptionRequestCreemPay(c *gin.Context) {
 	if !requirePaymentCompliance(c) {
+		return
+	}
+	if !nativePayMethodAvailable(model.PaymentMethodCreem, middleware.CurrentSubsiteID(c)) {
+		common.ApiErrorT(c, "Payment method does not exist")
 		return
 	}
 
