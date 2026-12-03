@@ -27,7 +27,6 @@ import * as z from 'zod'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { TagInput } from '@/components/tag-input'
-import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import {
@@ -48,6 +47,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { AuthCaptcha } from '@/features/auth/components/auth-captcha'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { ChannelTypeLogo } from '@/features/channels/components/channel-type-badge'
 import { PLATFORM_TYPE_OPTIONS } from '@/features/keys/lib/api-key-group-platforms'
@@ -150,8 +150,8 @@ export function PartnerForm(props: PartnerFormProps) {
   type Values = z.infer<typeof schema>
   // The validated values waiting for the confirmation, or null.
   const [pending, setPending] = useState<Values | null>(null)
-  // A captcha token is good for one request; a new key renders a new widget.
-  const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
+  // 验证凭据只提交一次，每次提交后重新加载验证码。
+  const [captchaWidgetKey, setCaptchaWidgetKey] = useState(0)
 
   const form = useForm<Values>({
     resolver: zodResolver(schema),
@@ -181,7 +181,7 @@ export function PartnerForm(props: PartnerFormProps) {
       const token = turnstile.turnstileToken
       if (turnstile.isTurnstileEnabled) {
         turnstile.setTurnstileToken('')
-        setTurnstileWidgetKey((current) => current + 1)
+        setCaptchaWidgetKey((current) => current + 1)
       }
       return submitPartnerSite(values, token)
     },
@@ -461,8 +461,8 @@ export function PartnerForm(props: PartnerFormProps) {
         </section>
 
         {turnstile.isTurnstileEnabled && (
-          <Turnstile
-            key={turnstileWidgetKey}
+          <AuthCaptcha
+            key={captchaWidgetKey}
             siteKey={turnstile.turnstileSiteKey}
             onVerify={turnstile.setTurnstileToken}
             onExpire={() => turnstile.setTurnstileToken('')}
@@ -488,7 +488,12 @@ export function PartnerForm(props: PartnerFormProps) {
             'A submission cannot be changed or deleted. To correct it, submit again.'
           )}
           handleConfirm={() => {
-            if (pending) submit.mutate(pending)
+            if (!pending) return
+            if (!turnstile.validateTurnstile()) {
+              setPending(null)
+              return
+            }
+            submit.mutate(pending)
           }}
           isLoading={submit.isPending}
           confirmText={t('Submit')}

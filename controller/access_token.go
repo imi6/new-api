@@ -352,6 +352,10 @@ func GetAuditLogs(c *gin.Context) {
 	viewerRole := c.GetInt("role")
 	if c.FullPath() == "/api/audit/self" {
 		filter.UserId = c.GetInt("id")
+		if filter.UserId <= 0 {
+			writeAccessTokenError(c, http.StatusUnauthorized, "AUTH_USER_INVALID", "Unauthorized, invalid user info")
+			return
+		}
 		filter.Username = ""
 		filter.SelfView = true
 	}

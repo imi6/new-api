@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Link as RouterLink } from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
 import {
@@ -53,10 +54,10 @@ import {
 import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
 import { resolveChatUrl, type ChatPreset } from '@/features/chat/lib/chat-links'
 import { sendToFluent } from '@/features/chat/lib/send-to-fluent'
-import { useStatus } from '@/hooks/use-status'
 import { getUserModels } from '@/lib/api'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { handleServerError } from '@/lib/handle-server-error'
+import { statusQueryOptions } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { updateApiKeyStatus } from '../api'
@@ -84,11 +85,12 @@ export function DataTableRowActions<TData>({
     loadingKeys,
   } = useApiKeys()
   const isEnabled = apiKey.status === API_KEY_STATUS.ENABLED
-  const { status } = useStatus()
   const { chatPresets, serverAddress } = useChatPresets()
+  const { data: status } = useQuery(statusQueryOptions)
   const userGroup = useAuthStore((s) => s.auth.user?.group) ?? ''
   const intelligenceTest = useIntelligenceTest()
-  const showIntelligenceTest = status?.intelligence_user_test_enabled === true
+  const showIntelligenceTest =
+    !status?.subsite_id && status?.intelligence_user_test_enabled === true
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
   const [isOpeningAstrLink, setIsOpeningAstrLink] = useState(false)
   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
