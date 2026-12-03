@@ -23,8 +23,9 @@ import { expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import type { Subsite } from '../api'
+import type { Subsite, SubsiteRewardPolicy } from '../api'
 import { SubsiteReferrals } from '../components/referrals'
+import { SubsiteRewardPanel } from '../components/rewards'
 
 vi.mock('../lib/use-subsite-verification', () => ({
   useSubsiteVerification: () => ({
@@ -50,7 +51,6 @@ const site: Subsite = {
   show_main_announcements: true,
   settlement_days: 7,
   commission_bps: 0,
-  max_markup: 3,
   withdrawals_enabled: false,
   mixed_rebates: true,
   takeover_enabled: false,
@@ -58,13 +58,17 @@ const site: Subsite = {
   max_redeem_quota: 0,
 }
 
-function renderReferrals(readOnly = false, initialSiteRate = 150) {
+function renderReferrals(
+  readOnly = false,
+  initialSiteRate: number | null = 150
+) {
   const root = '/api/subsites/7/owner/referrals'
   const policy = {
     authorized: true,
     enabled: true,
     rate_bps: initialSiteRate,
-    max_rate_bps: 200,
+    base_rate_bps: 1000,
+    max_rate_bps: 10000,
     version: 3,
   }
   const member = {
@@ -143,17 +147,36 @@ it('sets a personal rate with the current version and restores the site rate whe
   )
 })
 
-it('allows pausing when a previous site rate exceeds the new platform maximum', async () => {
+it('inherits the main site rate and previews the owner contribution above it', async () => {
   const user = userEvent.setup()
-  const put = renderReferrals(false, 500)
-  await user.click(
-    await screen.findByRole('switch', { name: 'Enable referral rebates' })
-  )
+  const put = renderReferrals(false, null)
+  expect(
+    await screen.findByText('Platform share 10% · Your share 0%')
+  ).toBeVisible()
+  const rate = screen.getByRole('spinbutton', {
+    name: 'Subsite rebate rate (%)',
+  })
+  await user.type(rate, '11')
+  expect(screen.getByText('Platform share 10% · Your share 1%')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() =>
     expect(put).toHaveBeenCalledWith(
       '/api/subsites/7/owner/referrals',
-      JSON.stringify({ enabled: false, rate_bps: 200, version: 3 }),
+      JSON.stringify({ enabled: true, rate_bps: 1100, version: 3 }),
+      expect.anything()
+    )
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled()
+  )
+  await user.clear(
+    screen.getByRole('spinbutton', { name: 'Subsite rebate rate (%)' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenLastCalledWith(
+      '/api/subsites/7/owner/referrals',
+      JSON.stringify({ enabled: true, rate_bps: null, version: 4 }),
       expect.anything()
     )
   )
@@ -168,4 +191,62 @@ it('keeps the policy and individual rates read-only for a locked subsite', async
     screen.queryByRole('button', { name: 'Save changes' })
   ).not.toBeInTheDocument()
   expect(put).not.toHaveBeenCalled()
+})
+
+it('lets an administrator update a rebate budget while displaying the inherited rate', async () => {
+  const user = userEvent.setup()
+  const reward = { enabled: false, quota: 0, daily_limit: 0, total_limit: 0 }
+  const policy: SubsiteRewardPolicy = {
+    site_id: site.id,
+    version: 3,
+    telegram_notifications: false,
+    checkin: reward,
+    telegram_trial: reward,
+    base_rate_bps: 1000,
+    consume_rebate_daily_limit: 800,
+    consume_rebate_total_limit: 1200,
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: policy },
+  })
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true },
+  })
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <SubsiteRewardPanel site={site} />
+    </QueryClientProvider>
+  )
+
+  expect(
+    await screen.findByText('Inherits the main site rebate rate of 10%.')
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('spinbutton', { name: 'Rebate rate (basis points)' })
+  ).not.toBeInTheDocument()
+  const dailyLimit = screen.getByRole('spinbutton', {
+    name: 'Daily budget (quota units)',
+  })
+  await user.clear(dailyLimit)
+  await user.type(dailyLimit, '950')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/admin/subsites/7/rewards',
+      JSON.stringify({
+        telegram_notifications: false,
+        checkin: reward,
+        telegram_trial: reward,
+        consume_rebate_daily_limit: 950,
+        consume_rebate_total_limit: 1200,
+        site_id: site.id,
+        version: 3,
+      }),
+      expect.anything()
+    )
+  )
 })
