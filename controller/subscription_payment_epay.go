@@ -50,13 +50,9 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorT(c, "Plan amount is too low")
 		return
 	}
-	payMethod, ok := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
-	if !ok || siteID != 0 && !isEpayPaymentMethod(payMethod) {
-		common.ApiErrorT(c, "Payment method does not exist")
-		return
-	}
-	if operation_setting.PayMethodHidden(payMethod) {
-		common.ApiErrorT(c, "This payment method is hidden")
+	payMethod, err := resolveEpayPayMethod(req.PaymentMethod, req.Gateway, siteID)
+	if err != nil {
+		common.ApiError(c, err)
 		return
 	}
 

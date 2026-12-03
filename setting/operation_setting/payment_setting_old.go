@@ -75,12 +75,18 @@ var PayMethods = []map[string]string{
 }
 
 func UpdatePayMethodsByJsonString(jsonString string) error {
-	PayMethods = make([]map[string]string, 0)
-	return common.Unmarshal([]byte(jsonString), &PayMethods)
+	var methods []map[string]string
+	if err := common.UnmarshalJsonStr(jsonString, &methods); err != nil {
+		return err
+	}
+	payMethodsMu.Lock()
+	PayMethods = methods
+	payMethodsMu.Unlock()
+	return nil
 }
 
 func PayMethods2JsonString() string {
-	jsonBytes, err := common.Marshal(PayMethods)
+	jsonBytes, err := common.Marshal(GetPayMethods())
 	if err != nil {
 		return "[]"
 	}
@@ -108,7 +114,7 @@ func FindPayMethod(typ, gateway string) (map[string]string, bool) {
 		return nil, false
 	}
 	var first map[string]string
-	for _, method := range PayMethods {
+	for _, method := range GetPayMethods() {
 		if strings.TrimSpace(method["type"]) != typ {
 			continue
 		}

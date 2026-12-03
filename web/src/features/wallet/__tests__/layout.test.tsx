@@ -179,15 +179,27 @@ it.each([false, true])('supports recharge in subsite mode %s', async (subsite) =
     }
     throw new Error(`Unexpected request: ${url}`)
   })
-  vi.spyOn(api, 'post').mockImplementation(async (url) => {
-    if (url === '/api/user/amount') {
-      return { data: { success: true, data: '1' } }
-    }
-    if (url === '/api/user/topup') {
-      return { data: { success: true, data: 500000 } }
-    }
-    throw new Error(`Unexpected request: ${url}`)
-  })
+  const paymentRequests = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (url, body) => {
+      if (url === '/api/user/amount') {
+        if (
+          body &&
+          typeof body === 'object' &&
+          'payment_method' in body &&
+          body.payment_method === 'wxpay'
+        ) {
+          return {
+            data: { message: 'error', data: 'Payment method does not exist' },
+          }
+        }
+        return { data: { success: true, data: '1' } }
+      }
+      if (url === '/api/user/topup') {
+        return { data: { success: true, data: 500000 } }
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
   const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
   const rootRoute = createRootRoute()
   const walletRoute = createRoute({
@@ -256,6 +268,15 @@ it.each([false, true])('supports recharge in subsite mode %s', async (subsite) =
   await waitFor(() => expect(historyLoads()).toBe(beforeRedeem + 1))
   expect(screen.getByLabelText('有兑换码吗？')).toHaveValue('')
   expect(scroll).toHaveBeenCalledOnce()
+  await user.click(within(online).getByRole('button', { name: 'WeChat Pay' }))
+  await waitFor(() =>
+    expect(paymentRequests).toHaveBeenCalledWith(
+      '/api/user/amount',
+      expect.objectContaining({ payment_method: 'wxpay' }),
+      expect.anything()
+    )
+  )
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   await user.click(within(online).getByRole('button', { name: 'Alipay' }))
   expect(await screen.findByRole('alertdialog')).toBeVisible()
   expect(requests.mock.calls.some(([url]) => url === '/api/user/aff')).toBe(

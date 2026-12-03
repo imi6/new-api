@@ -29,23 +29,31 @@ func GetTopUpInfo(c *gin.Context) {
 	complianceConfirmed := operation_setting.IsPaymentComplianceConfirmed()
 	site := middleware.CurrentSubsite(c)
 	subsite := site != nil
-	stripeEnabled := !subsite && isStripeTopUpEnabled()
-	creemEnabled := !subsite && isCreemTopUpEnabled()
-	enableWaffoPancake := !subsite && isWaffoPancakeTopUpEnabled()
-	enableWaffo := !subsite && isWaffoTopUpEnabled()
+	siteID := middleware.CurrentSubsiteID(c)
+	stripeEnabled := isStripeTopUpEnabled() && nativePayMethodAvailable(model.PaymentMethodStripe, siteID)
+	creemEnabled := isCreemTopUpEnabled() && nativePayMethodAvailable(model.PaymentMethodCreem, siteID)
+	enableWaffoPancake := isWaffoPancakeTopUpEnabled() && nativePayMethodAvailable(model.PaymentMethodWaffoPancake, siteID)
+	enableWaffo := isWaffoTopUpEnabled() && nativePayMethodAvailable(model.PaymentMethodWaffo, siteID)
+	nativeEnabled := map[string]bool{
+		model.PaymentMethodStripe: stripeEnabled, model.PaymentMethodCreem: creemEnabled,
+		model.PaymentMethodWaffoPancake: enableWaffoPancake, model.PaymentMethodWaffo: enableWaffo,
+	}
 
 	// 获取支付方式。未填写站点的易支付方式仍走第一套商户。
-	payMethods := operation_setting.PayMethods
+	payMethods := operation_setting.GetPayMethods()
 	if !complianceConfirmed || (subsite && site.Status != model.SubsiteActive) {
 		payMethods = []map[string]string{}
 	} else {
 		visible := make([]map[string]string, 0, len(payMethods))
 		for _, method := range payMethods {
-			if isEpayPaymentMethod(method) {
+			if !operation_setting.PayMethodAvailableOnSite(method, siteID) || operation_setting.PayMethodHidden(method) {
+				continue
+			}
+			if operation_setting.IsEpayMethodType(method["type"]) {
 				if !operation_setting.EpayConfigured(operation_setting.NormalizeEpayGateway(method["gateway"])) {
 					continue
 				}
-			} else if subsite {
+			} else if !nativeEnabled[method["type"]] {
 				continue
 			}
 			if subsite {
@@ -122,17 +130,9 @@ func GetTopUpInfo(c *gin.Context) {
 		}
 	}
 
-	shown := make([]map[string]string, 0, len(payMethods))
-	for _, method := range payMethods {
-		if operation_setting.PayMethodHidden(method) {
-			continue
-		}
-		shown = append(shown, method)
-	}
-	payMethods = shown
 	epayReady := false
 	for _, method := range payMethods {
-		if isEpayPaymentMethod(method) {
+		if operation_setting.IsEpayMethodType(method["type"]) {
 			epayReady = true
 			break
 		}
@@ -153,7 +153,7 @@ func GetTopUpInfo(c *gin.Context) {
 			}
 			return nil
 		}(),
-		"creem_products":          setting.CreemProducts,
+		"creem_products":          "",
 		"pay_methods":             payMethods,
 		"min_topup":               operation_setting.MinTopUp,
 		"stripe_min_topup":        setting.StripeMinTopUp,
@@ -163,19 +163,42 @@ func GetTopUpInfo(c *gin.Context) {
 		"discount":                operation_setting.GetPaymentSetting().AmountDiscount,
 		"topup_link":              common.TopUpLink,
 	}
+	if creemEnabled {
+		data["creem_products"] = setting.CreemProducts
+	}
 	if subsite {
-		data["creem_products"] = ""
 		data["topup_link"] = ""
 	}
 	common.ApiSuccess(c, data)
 }
 
-func isEpayPaymentMethod(method map[string]string) bool {
-	switch method["type"] {
-	case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
-		return false
+// 易支付旧客户端可能省略商户，只能按配置顺序选择本站实际开放的商户。
+func resolveEpayPayMethod(paymentMethod, gateway string, siteID int) (map[string]string, error) {
+	paymentMethod = strings.TrimSpace(paymentMethod)
+	gateway = strings.TrimSpace(gateway)
+	if !operation_setting.IsEpayMethodType(paymentMethod) {
+		return nil, common.NewMessage("Payment method does not exist")
 	}
-	return true
+	var unavailable error
+	for _, method := range operation_setting.GetPayMethods() {
+		merchant := operation_setting.NormalizeEpayGateway(method["gateway"])
+		if strings.TrimSpace(method["type"]) != paymentMethod || (gateway != "" && gateway != merchant) || !operation_setting.PayMethodAvailableOnSite(method, siteID) {
+			continue
+		}
+		if operation_setting.PayMethodHidden(method) {
+			unavailable = common.NewMessage("This payment method is hidden")
+			continue
+		}
+		if !operation_setting.EpayConfigured(merchant) {
+			unavailable = common.NewMessage("Payment information has not been configured by administrator")
+			continue
+		}
+		return method, nil
+	}
+	if unavailable != nil {
+		return nil, unavailable
+	}
+	return nil, common.NewMessage("Payment method does not exist")
 }
 
 type EpayRequest struct {
@@ -403,17 +426,13 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, err)
 		return
 	}
-
 	siteID := middleware.CurrentSubsiteID(c)
-	payMethod, ok := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
-	if !ok || (siteID > 0 && !isEpayPaymentMethod(payMethod)) {
-		paymentError(c, common.NewMessage("Payment method does not exist"))
+	payMethod, err := resolveEpayPayMethod(req.PaymentMethod, req.Gateway, siteID)
+	if err != nil {
+		paymentError(c, err)
 		return
 	}
-	if operation_setting.PayMethodHidden(payMethod) {
-		paymentError(c, common.NewMessage("This payment method is hidden"))
-		return
-	}
+
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
@@ -675,18 +694,14 @@ func RequestAmount(c *gin.Context) {
 		paymentError(c, err)
 		return
 	}
+	payMethod, err := resolveEpayPayMethod(req.PaymentMethod, req.Gateway, middleware.CurrentSubsiteID(c))
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
 	group, err := model.GetUserGroup(id, true)
 	if err != nil {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
-		return
-	}
-	payMethod, ok := operation_setting.FindPayMethod(req.PaymentMethod, req.Gateway)
-	if !ok || (middleware.CurrentSubsiteID(c) > 0 && !isEpayPaymentMethod(payMethod)) {
-		paymentError(c, common.NewMessage("Payment method does not exist"))
-		return
-	}
-	if operation_setting.PayMethodHidden(payMethod) {
-		paymentError(c, common.NewMessage("This payment method is hidden"))
 		return
 	}
 	payMoney := getPayMoney(req.Amount, group, operation_setting.EpayUnitPrice(operation_setting.NormalizeEpayGateway(payMethod["gateway"])))
