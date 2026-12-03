@@ -3,8 +3,10 @@ package model
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -25,6 +27,7 @@ type SubsiteApplicationFeeSettings struct {
 type SubsiteApplicationFeeOffer struct {
 	SubsiteApplicationFeeSettings
 	VerifiedPaidQuota int  `json:"verified_paid_quota"`
+	TotalPaidQuota    int  `json:"total_paid_quota"`
 	ChargeQuota       int  `json:"charge_quota"`
 	CanApply          bool `json:"can_apply"`
 }
@@ -114,7 +117,77 @@ func SaveSubsiteApplicationFeeSettings(ctx context.Context, actor int, settings 
 }
 
 func GetSubsiteApplicationFeeOffer(ctx context.Context, userID int) (SubsiteApplicationFeeOffer, error) {
-	return subsiteApplicationFeeOffer(DB.WithContext(ctx), userID)
+	tx := DB.WithContext(ctx)
+	offer, err := subsiteApplicationFeeOffer(tx, userID)
+	if err != nil || !*offer.ApplicationEnabled {
+		return offer, err
+	}
+	offer.TotalPaidQuota, err = subsiteApplicationRechargeTotal(tx, userID)
+	return offer, err
+}
+
+func subsiteApplicationRechargeTotal(tx *gorm.DB, userID int) (int, error) {
+	subscriptions := tx.Model(&SubscriptionOrder{}).Select("trade_no").
+		Where("user_id = ? AND trade_no IS NOT NULL", userID)
+	rows, err := tx.Model(&TopUp{}).
+		Where("user_id = ? AND site_id = ? AND status = ?", userID, 0, common.TopUpStatusSuccess).
+		Where("(verified_paid_quota > 0 OR amount > 0) AND trade_no NOT IN (?)", subscriptions).
+		Select("COALESCE(amount, 0), COALESCE(money, 0), COALESCE(payment_provider, ''), COALESCE(payment_method, ''), verified_paid_quota").
+		Rows()
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	total := 0
+	for rows.Next() {
+		var order TopUp
+		if err := rows.Scan(&order.Amount, &order.Money, &order.PaymentProvider, &order.PaymentMethod, &order.VerifiedPaidQuota); err != nil {
+			return 0, err
+		}
+		quota := order.VerifiedPaidQuota
+		if quota <= 0 {
+			quota = legacyRechargePrincipal(order)
+		}
+		total += min(quota, common.MaxWalletQuota-total)
+		if total == common.MaxWalletQuota {
+			break
+		}
+	}
+	return total, rows.Err()
+}
+
+// legacyRechargePrincipal 按旧渠道的订单字段还原充值本金，仅用于展示累计充值。
+func legacyRechargePrincipal(order TopUp) int {
+	provider := order.PaymentProvider
+	if provider == "" {
+		switch order.PaymentMethod {
+		case PaymentMethodStripe, PaymentMethodCreem, PaymentMethodBalance:
+			provider = order.PaymentMethod
+		default:
+			provider = PaymentProviderEpay
+		}
+	}
+	var amount decimal.Decimal
+	switch provider {
+	case PaymentProviderCreem:
+		// Creem 订单直接保存额度。
+		return int(min(order.Amount, common.MaxWalletQuota))
+	case PaymentProviderStripe:
+		if order.Money <= 0 || math.IsNaN(order.Money) || math.IsInf(order.Money, 0) {
+			return 0
+		}
+		amount = decimal.NewFromFloat(order.Money)
+	case PaymentProviderEpay, PaymentProviderWaffo, PaymentProviderWaffoPancake:
+		amount = decimal.NewFromInt(order.Amount)
+	default:
+		return 0
+	}
+	quota, err := paidQuotaForUSD(amount)
+	if err != nil {
+		return 0
+	}
+	return quota
 }
 
 func subsiteApplicationFeeOffer(tx *gorm.DB, userID int) (SubsiteApplicationFeeOffer, error) {
