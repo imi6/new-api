@@ -298,7 +298,7 @@ func RedeemSubsiteCodeWithKind(siteID, userID int, code string) (int, string, er
 			if err != nil {
 				return err
 			}
-			if redeem.Quota > common.MaxWalletQuota-wallet.BonusAvailable {
+			if redeem.Quota > common.MaxWalletQuota-wallet.BonusAvailable-wallet.BonusHeld {
 				return ErrWalletQuotaLimitExceeded
 			}
 			if err := tx.Model(wallet).Update("bonus_available", wallet.BonusAvailable+redeem.Quota).Error; err != nil {

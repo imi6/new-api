@@ -163,7 +163,7 @@ func MarkRequestPolicySuccess(c *gin.Context, stream *relaycommon.StreamStatus) 
 		channelID = c.GetInt("channel_id")
 	}
 	state.AddEvent(PolicyEvent{ChannelID: channelID, Decision: decision})
-	if state.Successful && c != nil {
+	if state.Successful && c != nil && channelID > 0 {
 		ClearChannelDisableStreak(channelID, common.GetContextKeyString(c, constant.ContextKeyChannelKey), DisableStreakRequest)
 		MarkChannelRecentSuccess(c, channelID)
 	}

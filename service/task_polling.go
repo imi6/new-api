@@ -749,7 +749,8 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
 	perfmetrics.RecordTaskResult(task, taskResult)
 	if task.SiteID != 0 {
-		if err := FinishSubsiteTaskSettlement(ctx, task); err != nil && !errors.Is(err, model.ErrSubsiteInsufficientQuota) {
+		if err := FinishSubsiteTaskSettlement(ctx, task); err != nil &&
+			!errors.Is(err, model.ErrSubsiteInsufficientQuota) && !errors.Is(err, model.ErrSubsiteTokenQuota) {
 			logger.LogError(ctx, common.LogText("task %s settlement failed: %v", task.TaskID, err))
 		}
 		return

@@ -73,7 +73,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
-	usePassThrough := info.UsePassThroughBody()
+	usePassThrough := info.UsePassThroughBody() && !info.SubsiteQuote.UsesLocalTextUsage()
 	if !usePassThrough &&
 		!info.RouteDisablesPassThrough &&
 		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {

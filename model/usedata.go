@@ -108,6 +108,13 @@ func logQuotaDataCache(quotaData *QuotaData) {
 }
 
 func LogQuotaData(params QuotaDataLogParams) {
+	quotaData := hourlyQuotaData(params)
+	CacheQuotaDataLock.Lock()
+	defer CacheQuotaDataLock.Unlock()
+	logQuotaDataCache(quotaData)
+}
+
+func hourlyQuotaData(params QuotaDataLogParams) *QuotaData {
 	// 只精确到小时
 	createdAt := params.CreatedAt - (params.CreatedAt % 3600)
 	quotaData := &QuotaData{
@@ -130,10 +137,7 @@ func LogQuotaData(params QuotaDataLogParams) {
 		quotaData.InputTokens = params.InputTokens
 		quotaData.CacheRateReadTokens = params.CacheReadTokens
 	}
-
-	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
-	logQuotaDataCache(quotaData)
+	return quotaData
 }
 
 func saveQuotaDataCache(ctx context.Context) {
