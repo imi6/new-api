@@ -60,7 +60,8 @@ const PAGE_SIZE = 10
 const ALL = 'all'
 
 interface MyInvoiceListProps {
-  onChanged?: () => void
+  onChanged: () => void
+  paymentSiteId?: number
 }
 
 export function MyInvoiceList(props: MyInvoiceListProps) {
@@ -102,7 +103,7 @@ export function MyInvoiceList(props: MyInvoiceListProps) {
       }
       if (withBalance) {
         toast.success(t('The tax was paid with your balance'))
-        props.onChanged?.()
+        props.onChanged()
         return
       }
       if (!res.data?.url) {
@@ -131,7 +132,7 @@ export function MyInvoiceList(props: MyInvoiceListProps) {
       }
       toast.success(t('Application cancelled'))
       setCancelTarget(null)
-      props.onChanged?.()
+      props.onChanged()
     } catch (error) {
       handleServerError(error, t('Failed to cancel the application'))
     } finally {
@@ -205,6 +206,9 @@ export function MyInvoiceList(props: MyInvoiceListProps) {
             {invoices.map((invoice) => {
               const meta = INVOICE_STATUS_META[invoice.status]
               const busy = busyId === invoice.id
+              const pendingPayment = invoice.status === 'pending_payment'
+              const canPay =
+                pendingPayment && props.paymentSiteId === (invoice.site_id ?? 0)
               return (
                 <li
                   key={invoice.id}
@@ -246,16 +250,18 @@ export function MyInvoiceList(props: MyInvoiceListProps) {
                     >
                       {t('Details')}
                     </Button>
-                    {props.onChanged && invoice.status === 'pending_payment' && (
+                    {pendingPayment && (
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        disabled={busy}
+                        onClick={() => setCancelTarget(invoice)}
+                      >
+                        {t('Cancel application')}
+                      </Button>
+                    )}
+                    {canPay && (
                       <>
-                        <Button
-                          variant='outline'
-                          size='sm'
-                          disabled={busy}
-                          onClick={() => setCancelTarget(invoice)}
-                        >
-                          {t('Cancel application')}
-                        </Button>
                         <Button
                           variant='outline'
                           size='sm'

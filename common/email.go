@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // A delivery must use the same server, TLS policy and credentials throughout,
@@ -96,6 +98,14 @@ func SendEmail(subject string, receiver string, content string) error {
 }
 
 func SendEmailContext(ctx context.Context, subject, receiver, content string) error {
+	return SendEmailWithSenderName(ctx, subject, receiver, content, "")
+}
+
+// SendEmailWithSenderName 使用平台发信通道，仅为当前邮件指定发件人显示名。
+func SendEmailWithSenderName(ctx context.Context, subject, receiver, content, senderName string) error {
+	if strings.IndexFunc(senderName, unicode.IsControl) >= 0 {
+		return NewMessage("Invalid input")
+	}
 	OptionMapRWMutex.RLock()
 	provider := OptionMap["EmailProvider"]
 	resendKey := OptionMap["ResendApiKey"]
@@ -106,7 +116,7 @@ func SendEmailContext(ctx context.Context, subject, receiver, content string) er
 	// a failed response does not prove that the first provider did not send.
 	switch provider {
 	case "resend":
-		return sendResendEmail(ctx, resendKey, resendFrom, systemName, subject, receiver, content)
+		return sendResendEmail(ctx, resendKey, resendFrom, systemName, subject, receiver, content, senderName)
 	case "", "smtp": // Preserve existing installations without a selector.
 	default:
 		return NewMessage("Email sending method must be SMTP or Resend")
@@ -123,13 +133,17 @@ func SendEmailContext(ctx context.Context, subject, receiver, content string) er
 		return NewMessage("SMTP server is not configured")
 	}
 	encodedSubject := fmt.Sprintf("=?UTF-8?B?%s?=", base64.StdEncoding.EncodeToString([]byte(subject)))
-	mail := []byte(fmt.Sprintf("To: %s\r\n"+
-		"From: %s <%s>\r\n"+
+	if senderName == "" {
+		senderName = systemName
+	}
+	from := mail.Address{Name: senderName, Address: settings.from}
+	message := []byte(fmt.Sprintf("To: %s\r\n"+
+		"From: %s\r\n"+
 		"Subject: %s\r\n"+
 		"Date: %s\r\n"+
 		"Message-ID: %s\r\n"+ // 添加 Message-ID 头
 		"Content-Type: text/html; charset=UTF-8\r\n\r\n%s\r\n",
-		receiver, systemName, settings.from, encodedSubject, time.Now().Format(time.RFC1123Z), id, content))
+		receiver, from.String(), encodedSubject, time.Now().Format(time.RFC1123Z), id, content))
 	addr := net.JoinHostPort(settings.server, strconv.Itoa(settings.port))
 	client, err := settings.newClient(ctx, addr)
 	if err != nil {
@@ -153,7 +167,7 @@ func SendEmailContext(ctx context.Context, subject, receiver, content string) er
 	if err != nil {
 		return err
 	}
-	_, err = w.Write(mail)
+	_, err = w.Write(message)
 	if err != nil {
 		return err
 	}

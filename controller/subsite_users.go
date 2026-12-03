@@ -94,6 +94,29 @@ func ownedSubsiteQuery(c *gin.Context, siteID int) *gorm.DB {
 		model.DB.Model(&model.Subsite{}).Select("id").Where("owner_id = ?", c.GetInt("id")))
 }
 
+func AdminListSubsiteUsers(c *gin.Context) {
+	siteID := subsiteParam(c, "id")
+	if siteID == 0 {
+		return
+	}
+	query := model.DB.Model(&model.User{}).Where("home_site_id = ?", siteID)
+	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
+		if id, err := strconv.Atoi(keyword); err == nil && id > 0 {
+			query = query.Where("(username = ? OR id = ?)", keyword, id)
+		} else {
+			query = query.Where("username = ?", keyword)
+		}
+	}
+	type registeredUser struct {
+		ID          int    `json:"id"`
+		Username    string `json:"username"`
+		DisplayName string `json:"display_name"`
+		Status      int    `json:"status"`
+		CreatedAt   int64  `json:"created_at"`
+	}
+	listSubsiteQueryRows[registeredUser](c, query.Select("id", "username", "display_name", "status", "created_at"))
+}
+
 func ListOwnedSubsiteUsers(c *gin.Context) {
 	siteID := subsiteParam(c, "id")
 	if siteID == 0 {
