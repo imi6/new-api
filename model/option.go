@@ -315,6 +315,9 @@ func validateOptionValue(key string, value string) error {
 	if key == "EpayGateways" {
 		return operation_setting.ValidateEpayGatewaysJSON(value)
 	}
+	if key == "PayMethods" {
+		return operation_setting.ValidatePayMethodsJSON(value)
+	}
 	return nil
 }
 
