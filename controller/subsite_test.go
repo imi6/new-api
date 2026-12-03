@@ -120,6 +120,92 @@ func TestAdminSubsiteActivationRequirements(t *testing.T) {
 	}
 }
 
+func TestClosedSubsiteWithdrawalSwitchCanChangeIndependently(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteAudit{}))
+	site := model.Subsite{Slug: "closed-withdrawals", OwnerID: 12, Status: model.SubsiteClosed}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Model(&site).Update("withdrawals_enabled", false).Error)
+
+	for _, tc := range []struct {
+		body    string
+		status  int
+		enabled bool
+	}{
+		{`{"withdrawals_enabled":true,"commission_bps":1000}`, http.StatusConflict, false},
+		{`{"withdrawals_enabled":true}`, http.StatusOK, true},
+		{`{"withdrawals_enabled":false}`, http.StatusOK, false},
+	} {
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Request = httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(tc.body))
+		c.Set("id", 1)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}}
+		AdminUpdateSubsite(c)
+		require.Equal(t, tc.status, response.Code, response.Body.String())
+		require.NoError(t, db.First(&site, site.ID).Error)
+		assert.Equal(t, tc.enabled, site.WithdrawalsEnabled)
+		assert.Equal(t, model.SubsiteClosed, site.Status)
+		assert.Zero(t, site.CommissionBPS)
+	}
+}
+
+func TestSubsiteWithdrawalHistoryReturnsFormattedAmountsForAuthorizedRows(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteWithdrawal{}))
+	site := model.Subsite{Slug: "withdrawal-history", OwnerID: 12, Status: model.SubsiteClosed}
+	require.NoError(t, db.Create(&site).Error)
+	for i, userID := range []int{site.OwnerID, 17} {
+		require.NoError(t, db.Create(&model.SubsiteWithdrawal{SiteID: site.ID, TransferID: int64(i + 1), AffiliateWithdrawal: model.AffiliateWithdrawal{
+			UserID: userID, RequestID: "history", AmountUnits: 1_500_000, FeeUnits: 100_000, NetUnits: 1_400_000, Status: "completed",
+		}}).Error)
+	}
+	const ownerRoute = "/api/subsites/:id/owner/withdrawals"
+	const adminRoute = "/api/admin/subsites/:id/withdrawals"
+	router := gin.New()
+	for _, route := range []string{ownerRoute, adminRoute} {
+		router.GET(route, func(c *gin.Context) {
+			actorID, err := strconv.Atoi(c.Query("actor"))
+			require.NoError(t, err)
+			c.Set("id", actorID)
+			ListSubsiteWithdrawals(c)
+		})
+	}
+	for _, tc := range []struct {
+		path  string
+		actor int
+		want  []int
+	}{
+		{ownerRoute, site.OwnerID, []int{site.OwnerID}},
+		{ownerRoute, 17, nil},
+		{adminRoute, 1, []int{17, site.OwnerID}},
+	} {
+		response := httptest.NewRecorder()
+		path := strings.Replace(tc.path, ":id", strconv.Itoa(site.ID), 1) + "?actor=" + strconv.Itoa(tc.actor)
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result struct {
+			Data struct {
+				Items []model.SubsiteWithdrawal `json:"items"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.Len(t, result.Data.Items, len(tc.want))
+		for i, row := range result.Data.Items {
+			assert.Equal(t, tc.want[i], row.UserID)
+			assert.Equal(t, "1.5", row.Amount)
+			assert.Equal(t, "0.1", row.Fee)
+			assert.Equal(t, "1.4", row.ActualAmount)
+		}
+	}
+}
+
 func TestOwnerCommissionEntriesKeepOriginalBeneficiaryAndSubsite(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	previousDB := model.DB
@@ -237,7 +323,8 @@ func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
 				model.DB = previousDB
 				common.SetDatabaseTypes(previousMain, previousLog)
 			})
-			require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteGroup{}, &model.SubsiteAudit{}, &model.Option{}))
+			require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteGroup{}, &model.SubsiteAudit{}, &model.Option{},
+				&model.SubsiteSupplyGroup{}, &model.SubsiteSupplyAccount{}, &model.SubsiteSupplyMembership{}))
 			require.NoError(t, db.Save(&model.Option{Key: "GroupRatio", Value: groupRatios}).Error)
 			versionQuery := "SELECT version()"
 			if dialect.typ == common.DatabaseTypeSQLite {

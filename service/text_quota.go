@@ -150,6 +150,9 @@ func mergeToolSurchargeItems(items []ToolSurchargeItem) []ToolSurchargeItem {
 }
 
 func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary) decimal.Decimal {
+	if relayInfo.SubsiteQuote.UsesLocalTextUsage() {
+		return decimal.Zero
+	}
 	dGroupRatio := decimal.NewFromFloat(summary.GroupRatio)
 	dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 
@@ -401,6 +404,13 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 // 可以是正常结果，须将原始用量交给 settleUsageQuota 统一判断是否免扣费。
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
 	usage = usageForSettlement(relayInfo, usage)
+	localSubsiteUsage := relayInfo.SubsiteQuote.UsesLocalTextUsage()
+	if localSubsiteUsage {
+		usage = relayInfo.SubsiteLocalUsage
+		if usage != nil {
+			common.SetContextKey(ctx, constant.ContextKeyLocalCountTokens, true)
+		}
+	}
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
 	if usage == nil {
@@ -459,6 +469,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 
 	billable := summary.hasBillableUsage()
+	if localSubsiteUsage && relayInfo.SubsiteID > 0 && relayInfo.Billing != nil && usage == nil {
+		summary.Quota = 0
+		billable = false
+	}
 	charged, settlementAdmin := settleUsageQuota(ctx, relayInfo, originUsage, summary.Quota, billable)
 	subsitePending := relayInfo.SubsiteID != 0 && settlementAdmin != nil
 	if !billable && charged == 0 {
@@ -495,6 +509,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetPublic("billing_pending", true)
 		other.SetAdmin("subsite_expected_quota", summary.Quota)
 		loggedQuota = 0
+	}
+	if relayInfo.SubsiteID != 0 {
+		loggedQuota = subsiteLoggedQuota(other, relayInfo, settlementAdmin != nil, summary.Quota)
 	}
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)

@@ -104,5 +104,6 @@ func isEpayWebhookConfigured() bool {
 }
 
 func isEpayWebhookEnabled() bool {
-	return isEpayTopUpEnabled()
+	// 停止新订单后，已付款订单仍需通过原易支付站点验签入账。
+	return isEpayWebhookConfigured()
 }

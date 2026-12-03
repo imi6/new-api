@@ -650,7 +650,7 @@ function CreditForm({
         {isBonus && (
           <CardDescription>
             {t(
-              'Subsite members can redeem these codes for bonus balance. Spending it on self-operated channels is currently unavailable.'
+              'Bonus balance can only be spent in self-operated groups that use bonus balance.'
             )}
           </CardDescription>
         )}

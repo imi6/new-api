@@ -523,17 +523,22 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("unexpected SSE response for a JSON submission"), "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
 	replyLimit := submitReplyLimit(c)
+	var deferredEvents strings.Builder
 	if eventStream {
 		// Every failure after accepting this stream is non-retryable: the
 		// upstream may already have performed billable work.
 		defer resp.Body.Close()
-		var client *gin.Context
+		stream := submitEventStream{frameLimit: replyLimit}
 		if relaysSubmitEvents(c) {
-			client = c
+			if info.SubsiteID > 0 {
+				stream.buffer = &deferredEvents
+			} else {
+				stream.client = c
+			}
 		}
 		var stopped bool
-		responseBody, stopped, err = a.readSubmitEvents(c.Request.Context(), resp, a.submitContext(c, info), submitEventStream{client: client, frameLimit: replyLimit})
-		relayed = client != nil && c.Writer.Written()
+		responseBody, stopped, err = a.readSubmitEvents(c.Request.Context(), resp, a.submitContext(c, info), stream)
+		relayed = stream.client != nil && c.Writer.Written()
 		a.keepReservation = stopped
 	} else {
 		// A stream request may get a JSON reply too: a gateway released
@@ -582,11 +587,15 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		)
 		return nil, service.TaskErrorWrapper(invalid.Unwrap(), "plugin_submit_response_invalid", http.StatusBadGateway, common.UpstreamAddresses(c)...)
 	}
-	// Only an immediate terminal result goes unpersisted; any other task data
-	// is stored and keeps the persisted limit.
+	// 原生即时结果可随提交响应返回，分站会对保留的大结果分片。
 	dataLimit := int64(maxTaskPluginPersistedJSONBytes)
 	if parsed.Immediate != nil && (parsed.Immediate.Status == "SUCCESS" || parsed.Immediate.Status == "FAILURE") {
 		dataLimit = replyLimit
+	}
+	pluginState := []byte(parsed.State)
+	if len(pluginState) > maxTaskPluginPersistedJSONBytes {
+		logger.LogWarn(c, common.LogText("task plugin %s rejected oversized submit state (%d bytes)", a.plugin.Meta.Key, len(pluginState)))
+		pluginState = nil
 	}
 	var taskData []byte
 	if parsed.TaskData != nil {
@@ -595,13 +604,12 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 			if err == nil {
 				err = fmt.Errorf("task data exceeds size limit")
 			}
-			return nil, service.TaskErrorWrapper(err, "plugin_submit_response_invalid", http.StatusBadGateway, common.UpstreamAddresses(c)...)
+			failure := service.TaskErrorWrapper(err, "plugin_submit_response_invalid", http.StatusBadGateway, common.UpstreamAddresses(c)...)
+			if info.SubsiteID > 0 && parsed.Immediate == nil && parsed.TaskID != "" {
+				return &channel.TaskSubmitResponse{UpstreamTaskID: parsed.TaskID, PluginState: pluginState}, failure
+			}
+			return nil, failure
 		}
-	}
-	pluginState := []byte(parsed.State)
-	if len(pluginState) > maxTaskPluginPersistedJSONBytes {
-		logger.LogWarn(c, common.LogText("task plugin %s rejected oversized submit state (%d bytes)", a.plugin.Meta.Key, len(pluginState)))
-		pluginState = nil
 	}
 	response := &channel.TaskSubmitResponse{
 		UpstreamTaskID: parsed.TaskID,
@@ -620,6 +628,7 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		CompletionTokens: positiveInt(parsed.Immediate.CompletionTokens), TotalTokens: positiveInt(parsed.Immediate.TotalTokens),
 	}
 	response.Immediate = immediate
+	response.DeferredSSE = deferredEvents.String()
 	if immediate.Status != model.TaskStatusSuccess || !a.hasHook(c.Request.Context(), "extractUsageOnComplete") {
 		return response, nil
 	}
