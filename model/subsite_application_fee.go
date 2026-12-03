@@ -26,10 +26,13 @@ type SubsiteApplicationFeeSettings struct {
 
 type SubsiteApplicationFeeOffer struct {
 	SubsiteApplicationFeeSettings
-	VerifiedPaidQuota int  `json:"verified_paid_quota"`
-	TotalPaidQuota    int  `json:"total_paid_quota"`
-	ChargeQuota       int  `json:"charge_quota"`
-	CanApply          bool `json:"can_apply"`
+	// 兼容旧客户端读取开通费门槛进度的字段。
+	VerifiedPaidQuota     int  `json:"verified_paid_quota"`
+	EligibleRechargeQuota int  `json:"eligible_recharge_quota"`
+	TotalPaidQuota        int  `json:"total_paid_quota"`
+	RedeemedQuota         int  `json:"redeemed_quota"`
+	ChargeQuota           int  `json:"charge_quota"`
+	CanApply              bool `json:"can_apply"`
 }
 
 type SubsiteOpeningFee struct {
@@ -117,13 +120,7 @@ func SaveSubsiteApplicationFeeSettings(ctx context.Context, actor int, settings 
 }
 
 func GetSubsiteApplicationFeeOffer(ctx context.Context, userID int) (SubsiteApplicationFeeOffer, error) {
-	tx := DB.WithContext(ctx)
-	offer, err := subsiteApplicationFeeOffer(tx, userID)
-	if err != nil || !*offer.ApplicationEnabled {
-		return offer, err
-	}
-	offer.TotalPaidQuota, err = subsiteApplicationRechargeTotal(tx, userID)
-	return offer, err
+	return subsiteApplicationFeeOffer(DB.WithContext(ctx), userID, true)
 }
 
 func subsiteApplicationRechargeTotal(tx *gorm.DB, userID int) (int, error) {
@@ -131,7 +128,9 @@ func subsiteApplicationRechargeTotal(tx *gorm.DB, userID int) (int, error) {
 		Where("user_id = ? AND trade_no IS NOT NULL", userID)
 	rows, err := tx.Model(&TopUp{}).
 		Where("user_id = ? AND site_id = ? AND status = ?", userID, 0, common.TopUpStatusSuccess).
-		Where("(verified_paid_quota > 0 OR amount > 0) AND trade_no NOT IN (?)", subscriptions).
+		Where("(verified_paid_quota > 0 OR amount > 0 OR (money > 0 AND (payment_provider = ? OR (COALESCE(payment_provider, '') = '' AND payment_method = ?))))",
+			PaymentProviderStripe, PaymentMethodStripe).
+		Where("trade_no NOT IN (?)", subscriptions).
 		Select("COALESCE(amount, 0), COALESCE(money, 0), COALESCE(payment_provider, ''), COALESCE(payment_method, ''), verified_paid_quota").
 		Rows()
 	if err != nil {
@@ -157,7 +156,31 @@ func subsiteApplicationRechargeTotal(tx *gorm.DB, userID int) (int, error) {
 	return total, rows.Err()
 }
 
-// legacyRechargePrincipal 按旧渠道的订单字段还原充值本金，仅用于展示累计充值。
+func subsiteApplicationRedeemedQuota(tx *gorm.DB, userID int) (int, error) {
+	// 清理兑换码会软删除已使用记录，已到账的历史额度仍应显示。
+	rows, err := tx.Unscoped().Model(&Redemption{}).Select("quota").
+		Where("used_user_id = ? AND redeemed_time > 0 AND quota > 0", userID).
+		Rows()
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	total := 0
+	for rows.Next() {
+		var quota int64
+		if err := rows.Scan(&quota); err != nil {
+			return 0, err
+		}
+		total += int(min(quota, int64(common.MaxWalletQuota-total)))
+		if total == common.MaxWalletQuota {
+			break
+		}
+	}
+	return total, rows.Err()
+}
+
+// legacyRechargePrincipal 按旧渠道的订单字段还原充值本金，沿用各渠道的结算单位。
 func legacyRechargePrincipal(order TopUp) int {
 	provider := order.PaymentProvider
 	if provider == "" {
@@ -190,28 +213,33 @@ func legacyRechargePrincipal(order TopUp) int {
 	return quota
 }
 
-func subsiteApplicationFeeOffer(tx *gorm.DB, userID int) (SubsiteApplicationFeeOffer, error) {
+func subsiteApplicationFeeOffer(tx *gorm.DB, userID int, includeRechargeDetails bool) (SubsiteApplicationFeeOffer, error) {
 	settings, _, err := readSubsiteApplicationFeeSettings(tx)
 	offer := SubsiteApplicationFeeOffer{SubsiteApplicationFeeSettings: settings}
 	offer.DefaultMixedRebates = nil
 	if err != nil || !*settings.ApplicationEnabled {
 		return offer, err
 	}
+	hasThreshold := settings.Enabled && settings.MinimumPaidQuota > 0
+	if hasThreshold || includeRechargeDetails {
+		offer.TotalPaidQuota, err = subsiteApplicationRechargeTotal(tx, userID)
+		if err != nil {
+			return offer, err
+		}
+		offer.RedeemedQuota, err = subsiteApplicationRedeemedQuota(tx, userID)
+		if err != nil {
+			return offer, err
+		}
+		offer.EligibleRechargeQuota = offer.TotalPaidQuota + min(offer.RedeemedQuota, common.MaxWalletQuota-offer.TotalPaidQuota)
+		offer.VerifiedPaidQuota = offer.EligibleRechargeQuota
+	}
 	if !settings.Enabled {
 		offer.CanApply = true
 		return offer, nil
 	}
-	if settings.MinimumPaidQuota > 0 {
-		var paid int64
-		if err := tx.Model(&TopUp{}).Where("user_id = ? AND site_id = ? AND status = ? AND verified_paid_quota > ?", userID, 0, common.TopUpStatusSuccess, 0).
-			Select("COALESCE(SUM(verified_paid_quota), 0)").Scan(&paid).Error; err != nil {
-			return offer, err
-		}
-		offer.VerifiedPaidQuota = int(min(paid, common.MaxWalletQuota))
-		if offer.VerifiedPaidQuota >= settings.MinimumPaidQuota {
-			offer.CanApply = true
-			return offer, nil
-		}
+	if hasThreshold && offer.EligibleRechargeQuota >= settings.MinimumPaidQuota {
+		offer.CanApply = true
+		return offer, nil
 	}
 	offer.ChargeQuota = settings.FeeQuota
 	offer.CanApply = offer.ChargeQuota > 0 && SubsitePlatformFundingAvailable()
@@ -232,7 +260,7 @@ func loadSubsiteOpeningFee(tx *gorm.DB, application *SubsiteApplication) error {
 
 func chargeSubsiteOpeningFeeTx(tx *gorm.DB, application *SubsiteApplication, offer SubsiteApplicationFeeOffer) error {
 	fee := &SubsiteOpeningFee{ApplicationID: application.ID, UserID: application.UserID, MinimumPaidQuota: offer.MinimumPaidQuota,
-		VerifiedPaidQuota: offer.VerifiedPaidQuota, ChargedQuota: offer.ChargeQuota, Status: "waived"}
+		VerifiedPaidQuota: offer.EligibleRechargeQuota, ChargedQuota: offer.ChargeQuota, Status: "waived"}
 	if offer.ChargeQuota > 0 {
 		var user User
 		if err := lockForUpdate(tx).Select("id", "quota", "unpaid_quota_balance").First(&user, application.UserID).Error; err != nil {
