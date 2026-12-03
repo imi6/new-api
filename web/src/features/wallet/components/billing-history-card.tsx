@@ -28,7 +28,7 @@ import { BillingHistoryContent } from './billing-history-content'
 interface BillingHistoryCardProps {
   paymentMethods?: string[]
   refreshKey?: number
-  invoiceSupport?: boolean
+  invoiceEnabled?: boolean
 }
 
 export function BillingHistoryCard(props: BillingHistoryCardProps) {
@@ -42,13 +42,11 @@ export function BillingHistoryCard(props: BillingHistoryCardProps) {
       disableHoverEffect
       className='min-w-0'
       action={
-        props.invoiceSupport && (
+        props.invoiceEnabled && (
           <Button
             size='sm'
             variant='outline'
-            render={
-              <Link to='/support-tickets' search={{ category: 'invoice' }} />
-            }
+            render={<Link to='/invoice' />}
           >
             {t('Invoice application')}
           </Button>
