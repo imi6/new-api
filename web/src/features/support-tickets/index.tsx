@@ -53,7 +53,6 @@ import {
 import { useStatus } from '@/hooks/use-status'
 import { formatDateTimeStr } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
-import { readCachedStatus } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getTickets, submitTicket, ticketQueryKey } from './api'
@@ -80,7 +79,6 @@ const EMPTY_TICKETS: SupportTicket[] = []
 const STATUS_OPTIONS: TicketStatus[] = ['open', 'waiting_user', 'closed']
 
 type TicketRequestProps = {
-  invoiceRequested?: boolean
   domainReport?: DomainTicket
   onRequestClose?: () => void
 }
@@ -126,7 +124,7 @@ function TicketWorkspace(
 ) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const { status } = useStatus()
+  const { status, isPlaceholderData, error } = useStatus()
   const [filters, setFilters] = useState<TicketFilters>({
     page: 1,
     pageSize: 20,
@@ -146,10 +144,13 @@ function TicketWorkspace(
   const [detailId, setDetailId] = useState<number | null>(null)
   const isSubsite = props.siteId !== undefined
   const invoiceAvailable =
-    !props.admin && Boolean((status ?? readCachedStatus())?.subsite_id)
-  const invoiceRequested = invoiceAvailable && props.invoiceRequested
+    !props.admin &&
+    !isPlaceholderData &&
+    !error &&
+    Boolean(status?.subsite_id) &&
+    status?.invoice_enabled === true
   const report = props.domainReport
-  const requested = invoiceRequested || Boolean(report)
+  const requested = Boolean(report)
   const platformSiteId = props.siteId ?? report?.siteId
   const draftContent =
     report &&
@@ -614,12 +615,11 @@ function TicketWorkspace(
           showCloseButton={!createBusy}
         >
           <TicketComposer
-            key={report?.host ?? (invoiceRequested ? 'invoice' : 'default')}
+            key={report?.host}
             creating
             invoiceAvailable={invoiceAvailable}
             platformReport={platformSiteId !== undefined}
             initialContent={draftContent}
-            initialCategory={invoiceRequested ? 'invoice' : undefined}
             submit={(payload) => submitTicket(payload, platformSiteId)}
             onBusyChange={setCreateBusy}
             onCancel={closeComposer}

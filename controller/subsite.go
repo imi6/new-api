@@ -203,11 +203,15 @@ func AdminListSubsiteApplications(c *gin.Context) {
 }
 
 func listSubsiteRows[T any](c *gin.Context, db *gorm.DB) {
+	listSubsiteQueryRows[T](c, db.Model(new(T)))
+}
+
+func listSubsiteQueryRows[T any](c *gin.Context, db *gorm.DB) {
 	page := common.GetPageQuery(c)
 	page.Page = min(max(page.Page, 1), 1000000)
 	page.PageSize = min(max(page.PageSize, 1), 100)
 	rows := []T{}
-	query := db.WithContext(c.Request.Context()).Model(new(T))
+	query := db.WithContext(c.Request.Context())
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		subsiteError(c, err)
@@ -382,19 +386,12 @@ func subsiteDetail(c *gin.Context, siteID, ownerID int) {
 			return
 		}
 	}
-	var addresses *[]string
-	if ownerID > 0 && detail.Site != nil && c.Query("dns_entry") == "1" {
-		// 站长选择 A/AAAA 方式才查平台入口，普通详情刷新直接读取已有状态。
-		resolved := service.SubsiteDNSEntryAddresses(c.Request.Context(), target)
-		addresses = &resolved
-	}
 	common.ApiSuccess(c, struct {
 		*model.SubsiteDetail
-		CNAMETarget          string    `json:"cname_target"`
-		CNAMEClaimEnabled    bool      `json:"cname_claim_enabled"`
-		EntryAddresses       *[]string `json:"entry_addresses,omitempty"`
-		OpeningApplicationID *int      `json:"opening_application_id,omitempty"`
-	}{detail, target, service.SubsiteCNAMEClaimEnabled(), addresses, openingApplicationID})
+		CNAMETarget          string `json:"cname_target"`
+		CNAMEClaimEnabled    bool   `json:"cname_claim_enabled"`
+		OpeningApplicationID *int   `json:"opening_application_id,omitempty"`
+	}{detail, target, service.SubsiteCNAMEClaimEnabled(), openingApplicationID})
 }
 
 type subsiteBrandRequest struct {
@@ -449,6 +446,7 @@ func AdminUpdateSubsite(c *gin.Context) {
 		SettlementDays           *int    `json:"settlement_days" binding:"omitempty,min=0,max=365"`
 		CommissionBPS            *int    `json:"commission_bps" binding:"omitempty,min=0,max=10000"`
 		WithdrawalsEnabled       *bool   `json:"withdrawals_enabled"`
+		InvoiceEnabled           *bool   `json:"invoice_enabled"`
 		MixedRebates             *bool   `json:"mixed_rebates"`
 		TakeoverEnabled          *bool   `json:"takeover_enabled"`
 		DailyOperatingLimitUnits *int64  `json:"daily_operating_limit_units" binding:"omitempty,min=0,max=9007199254740991"`
@@ -459,7 +457,7 @@ func AdminUpdateSubsite(c *gin.Context) {
 		return
 	}
 	action := "policy_update"
-	if req.Status == nil && req.SettlementDays == nil && req.CommissionBPS == nil && req.MixedRebates == nil &&
+	if req.Status == nil && req.SettlementDays == nil && req.CommissionBPS == nil && req.InvoiceEnabled == nil && req.MixedRebates == nil &&
 		req.DailyOperatingLimitUnits == nil && req.MaxRedeemQuota == nil {
 		switch {
 		case req.TakeoverEnabled != nil && req.WithdrawalsEnabled == nil:
@@ -515,6 +513,9 @@ func AdminUpdateSubsite(c *gin.Context) {
 		}
 		if req.WithdrawalsEnabled != nil {
 			site.WithdrawalsEnabled = *req.WithdrawalsEnabled
+		}
+		if req.InvoiceEnabled != nil {
+			site.InvoiceEnabled = *req.InvoiceEnabled
 		}
 		if req.MixedRebates != nil {
 			site.MixedRebates = *req.MixedRebates

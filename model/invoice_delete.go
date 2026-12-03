@@ -15,6 +15,7 @@ import (
 type InvoiceDeletion struct {
 	InvoiceID   int    `gorm:"primaryKey;autoIncrement:false"`
 	UserID      int    `gorm:"index"`
+	SiteID      int    `gorm:"not null;default:0;index"`
 	OrderAmount string `gorm:"type:varchar(32)"`
 	IssuedTime  int64
 	DeletedBy   int
@@ -109,7 +110,7 @@ func DeleteIssuedInvoice(id int, adminID int, reason string) (*InvoiceDeletion, 
 			return common.NewMessage("Only issued invoice applications can be deleted")
 		}
 		*deletion = InvoiceDeletion{
-			InvoiceID: invoice.Id, UserID: invoice.UserId, OrderAmount: invoice.OrderAmount,
+			InvoiceID: invoice.Id, UserID: invoice.UserId, SiteID: invoice.SiteID, OrderAmount: invoice.OrderAmount,
 			IssuedTime: invoice.IssuedTime, DeletedBy: adminID, DeletedAt: common.GetTimestamp(),
 			Reason: reason, FileKey: invoice.FileKey,
 		}
