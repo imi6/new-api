@@ -73,7 +73,8 @@ interface SubscriptionPlansCardProps {
 
 function getEpayMethods(payMethods: PaymentMethod[] = []): PaymentMethod[] {
   return payMethods.filter(
-    (m) => m?.type && m.type !== 'stripe' && m.type !== 'creem'
+    (m) =>
+      m?.type && !['stripe', 'creem', 'waffo', 'waffo_pancake'].includes(m.type)
   )
 }
 
