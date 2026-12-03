@@ -702,8 +702,29 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NotNil(t, defaultSettings.DefaultMixedRebates)
 			assert.False(t, *defaultSettings.DefaultMixedRebates)
 			applicant := createRebateTestUser(t, "applicant", User{Quota: 15, UnpaidQuotaBalance: 2})
-			// 历史订单和人工补单都不能自动免除开站费。
+			// 历史充值显示在总额中，免开站费按已核实本金判断。
 			require.NoError(t, db.Model(historical).Update("user_id", applicant.Id).Error)
+			require.NoError(t, db.Create(&[]TopUp{
+				{UserId: applicant.Id, TradeNo: "applicant-legacy-stripe", Status: common.TopUpStatusSuccess,
+					PaymentMethod: PaymentMethodStripe, Amount: 300, Money: 3.25},
+				{UserId: applicant.Id, TradeNo: "applicant-legacy-creem", Status: common.TopUpStatusSuccess,
+					PaymentProvider: PaymentProviderCreem, Amount: 5, Money: 2},
+				{UserId: applicant.Id, TradeNo: "applicant-legacy-epay", Status: common.TopUpStatusSuccess,
+					PaymentMethod: "wxpay", Amount: 8, Money: 56},
+				{UserId: applicant.Id, TradeNo: "applicant-subscription", Status: common.TopUpStatusSuccess,
+					PaymentMethod: PaymentMethodStripe, Amount: 4, Money: 40},
+				{UserId: applicant.Id, TradeNo: "applicant-failed", Status: common.TopUpStatusFailed, Amount: 1000},
+				{UserId: applicant.Id, TradeNo: "applicant-pending", Status: common.TopUpStatusPending, Amount: 1000},
+				{UserId: applicant.Id, SiteID: site.ID, TradeNo: "applicant-subsite-payment",
+					Status: common.TopUpStatusSuccess, Amount: 1000},
+				{UserId: member.Id, TradeNo: "another-user-payment", Status: common.TopUpStatusSuccess, Amount: 1000},
+			}).Error)
+			require.NoError(t, db.Create(&SubscriptionOrder{UserId: applicant.Id, TradeNo: "applicant-subscription",
+				PaymentMethod: PaymentMethodStripe, Money: 40, Status: common.TopUpStatusSuccess}).Error)
+			const historicalRechargeQuota = 116
+			historicalOffer, err := GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
+			require.NoError(t, err)
+			assert.Equal(t, historicalRechargeQuota, historicalOffer.TotalPaidQuota)
 			input := SubsiteApplication{UserID: applicant.Id, Name: "Applicant", Slug: "applicant",
 				Contact: "applicant@example.com", Reason: "  " + strings.Repeat("申请🚀", 333) + "站\n",
 				RequestID: new("6a73dc90-31b7-4d02-8d6b-a19f1c241505")}
@@ -728,6 +749,8 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, 5, saved.FeeQuota)
 				paidOffer, err := GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
 				require.NoError(t, err)
+				assert.Equal(t, historicalRechargeQuota, paidOffer.TotalPaidQuota)
+				assert.Zero(t, paidOffer.VerifiedPaidQuota)
 				assert.Equal(t, 5, paidOffer.ChargeQuota)
 				assert.False(t, paidOffer.CanApply)
 				blocked := input
@@ -745,9 +768,11 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				exempt := createRebateTestUser(t, "exempt-applicant", User{})
 				require.NoError(t, db.Create(&TopUp{
 					UserId: exempt.Id, TradeNo: "exempt-payment", Status: common.TopUpStatusSuccess, VerifiedPaidQuota: 20,
+					PaymentProvider: PaymentProviderEpay, Amount: 25,
 				}).Error)
 				freeOffer, err := GetSubsiteApplicationFeeOffer(ctx, exempt.Id)
 				require.NoError(t, err)
+				assert.Equal(t, 20, freeOffer.TotalPaidQuota)
 				assert.True(t, freeOffer.CanApply)
 				assert.Zero(t, freeOffer.ChargeQuota)
 				freeApplication := SubsiteApplication{UserID: exempt.Id, Name: "Exempt", Slug: "exempt"}
@@ -860,6 +885,11 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NoError(t, mainPayment.Insert())
 			_, err = RechargeEpay(mainPayment.TradeNo, "alipay", "20", "epay", "", "127.0.0.1")
 			require.NoError(t, err)
+			rechargedOffer, err := GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
+			require.NoError(t, err)
+			assert.Equal(t, historicalRechargeQuota+20, rechargedOffer.TotalPaidQuota)
+			assert.Equal(t, 20, rechargedOffer.VerifiedPaidQuota)
+			assert.Zero(t, rechargedOffer.ChargeQuota)
 			var mainLog Log
 			require.NoError(t, LOG_DB.Where("user_id = ? AND type = ?", applicant.Id, LogTypeTopup).First(&mainLog).Error)
 			assert.Zero(t, mainLog.SiteID)
