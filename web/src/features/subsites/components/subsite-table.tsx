@@ -22,6 +22,7 @@ import {
   type OnChangeFn,
   type PaginationState,
 } from '@tanstack/react-table'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -38,6 +39,7 @@ export function SubsiteTable<T extends { id: number }>(props: {
   pagination: PaginationState
   onPaginationChange: OnChangeFn<PaginationState>
   busy: boolean
+  emptyContent?: ReactNode
 }) {
   const { t } = useTranslation()
   const table = useReactTable({
@@ -55,9 +57,11 @@ export function SubsiteTable<T extends { id: number }>(props: {
         data={props.page.items}
         getRowKey={(row) => row.id}
         columns={props.columns}
-        emptyContent={t('No results found')}
+        emptyContent={props.emptyContent ?? t('No results found')}
       />
-      <DataTablePagination table={table} />
+      {(props.emptyContent === undefined ||
+        props.page.total > 0 ||
+        props.pagination.pageIndex > 0) && <DataTablePagination table={table} />}
     </div>
   )
 }

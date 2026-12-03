@@ -23,13 +23,12 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
 
 import { maxSubsiteGroupBatchSize, type SubsiteGroup } from '../api'
 import {
   clampGroupRatio,
-  groupRatioCeiling,
   markedUpGroupRatio,
+  maxSubsiteGroupRatio,
 } from '../lib/group-pricing'
 
 export type GroupPriceReview = {
@@ -42,7 +41,6 @@ type Visibility = 'keep' | 'show' | 'hide'
 
 export function OwnerGroupBulk(props: {
   groups: SubsiteGroup[]
-  maxMarkup: number
   busy: boolean
   onReview: (review: GroupPriceReview) => void
 }) {
@@ -82,37 +80,32 @@ export function OwnerGroupBulk(props: {
       switch (mode) {
         case 'fixed':
           raw = value
-          retail = clampGroupRatio(value, floor, props.maxMarkup)
+          retail = clampGroupRatio(value, floor)
           break
         case 'base':
           retail = raw = floor
           break
         case 'percent':
           raw = floor * (1 + value / 100)
-          retail = markedUpGroupRatio(floor, value, props.maxMarkup)
+          retail = markedUpGroupRatio(floor, value)
           break
         case 'offset':
           raw = floor + value
-          retail = markedUpGroupRatio(
-            floor,
-            value,
-            props.maxMarkup,
-            'difference'
-          )
+          retail = markedUpGroupRatio(floor, value, 'difference')
           break
         case 'keep':
           if (!group.enabled && enabled) {
-            retail = clampGroupRatio(raw, floor, props.maxMarkup)
+            retail = clampGroupRatio(raw, floor)
           }
           break
       }
       if (retail === group.retail_ratio && enabled === group.enabled) continue
-      const ceiling = groupRatioCeiling(floor, props.maxMarkup)
       // 基于浮点数进行百分比运算时，贴着边界的一个舍入误差不应计为超限。
+      const upperTolerance = maxSubsiteGroupRatio * Number.EPSILON * 2
       if (
         retail !== raw &&
         (raw < floor - Math.abs(floor) * Number.EPSILON * 2 ||
-          raw > ceiling + Math.abs(ceiling) * Number.EPSILON * 2)
+          raw > maxSubsiteGroupRatio + upperTolerance)
       ) {
         clamped++
       }
@@ -199,20 +192,6 @@ export function OwnerGroupBulk(props: {
           {t('Apply to {{count}} groups', { count: props.groups.length })}
         </Button>
       </div>
-      <p className='text-muted-foreground text-xs'>
-        {t(
-          'Prices are limited to the platform floor through {{max}}× the floor.',
-          { max: formatNumber(props.maxMarkup, locale) }
-        )}
-        {props.groups.some(
-          (group) => group.base_ratio * props.maxMarkup > 100000
-        ) && (
-          <>
-            {' '}
-            {t('Maximum multiplier')}: {formatNumber(100000, locale)}x
-          </>
-        )}
-      </p>
       {tooLarge && (
         <p role='alert' className='text-destructive text-xs'>
           {t(
