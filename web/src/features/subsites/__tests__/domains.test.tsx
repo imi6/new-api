@@ -130,10 +130,15 @@ it('offers a domain-specific CNAME with TXT available as an alternative', async 
   expect(
     screen.queryByRole('button', { name: 'Copy TXT record name' })
   ).not.toBeInTheDocument()
-  await user.selectOptions(
-    screen.getByRole('combobox', { name: 'DNS setup method' }),
-    'shared'
-  )
+  const method = screen.getByRole('combobox', { name: 'DNS setup method' })
+  expect(within(method).getAllByRole('option')).toHaveLength(2)
+  expect(
+    within(method).getByRole('option', { name: 'Dedicated CNAME' })
+  ).toBeVisible()
+  expect(
+    within(method).getByRole('option', { name: 'TXT + CNAME' })
+  ).toBeVisible()
+  await user.selectOptions(method, 'shared')
   expect(
     screen.getByRole('button', { name: 'Copy TXT record name' })
   ).toBeVisible()
@@ -149,6 +154,13 @@ it('prefills the editable subdomain without submitting it', async () => {
     dns_zone_hint: 'example.co.uk',
   })
   await user.click(screen.getByRole('button', { name: 'Continue setup' }))
+  expect(screen.queryByRole('combobox', { name: 'DNS setup method' })).toBeNull()
+  expect(
+    screen.getByRole('button', { name: 'Copy CNAME target' })
+  ).toBeVisible()
+  expect(
+    screen.getByText(/If your provider cannot publish a CNAME at the root/)
+  ).toBeVisible()
   await user.click(
     screen.getByRole('button', { name: 'Use api.example.co.uk' })
   )
@@ -239,7 +251,7 @@ it('keeps refreshing while an eligible domain awaits its background check', () =
   ).toBe(false)
 })
 
-it.each(['', domain.host])(
+it.each(['', domain.host, '192.0.2.12', '2001:db8::12'])(
   'keeps the TXT record when CNAME target %j is unusable',
   async (target) => {
     const user = userEvent.setup()
