@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -95,7 +95,7 @@ function PaymentFixture(props: { values: PaymentValues }) {
   )
 }
 
-async function openEpayTab(values: Partial<PaymentValues> = {}) {
+async function openPaymentTab(values: Partial<PaymentValues> = {}, tab = 'Epay') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -105,15 +105,56 @@ async function openEpayTab(values: Partial<PaymentValues> = {}) {
     </QueryClientProvider>
   )
   const user = userEvent.setup()
-  await user.click(screen.getByRole('tab', { name: 'Epay' }))
+  await user.click(screen.getByRole('tab', { name: tab }))
   return user
 }
 
 afterEach(() => vi.restoreAllMocks())
 
+it('saves the chosen site scope for just the selected Epay merchant', async () => {
+  const request = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const methods = [
+    { name: 'Alipay', type: 'alipay' },
+    {
+      name: 'Alipay',
+      type: 'alipay',
+      gateway: 'second-merchant',
+      hidden: 'true',
+    },
+    { name: 'Stripe', type: 'stripe' },
+  ]
+  const user = await openPaymentTab(
+    { PayMethods: JSON.stringify(methods) },
+    'General'
+  )
+  const row = screen.getByRole('row', { name: /second-merchant/ })
+  const scope = within(row).getByRole('combobox', { name: 'Applicable sites' })
+  expect(scope).toHaveValue('all')
+  await user.selectOptions(scope, 'subsite')
+  expect(scope).toHaveValue('subsite')
+  const stripe = within(screen.getByRole('row', { name: /Stripe/ })).getByRole(
+    'combobox', { name: 'Applicable sites' }
+  )
+  expect(stripe).toHaveValue('main')
+  expect(stripe).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Save all settings' }))
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith('/api/option/', {
+      key: 'PayMethods',
+      value: JSON.stringify(
+        [methods[0], { ...methods[1], site_scope: 'subsite' }, methods[2]],
+        null,
+        2
+      ),
+    })
+  )
+})
+
 describe('Epay signature type', () => {
   it('shows only the MD5 secret by default and only the RSA keys after choosing RSA', async () => {
-    const user = await openEpayTab()
+    const user = await openPaymentTab()
     expect(
       screen.getByRole('combobox', { name: 'Signature type' })
     ).toHaveTextContent('MD5')
@@ -141,7 +182,7 @@ describe('Epay signature type', () => {
     const request = vi
       .spyOn(api, 'put')
       .mockResolvedValue({ data: { success: true } })
-    const user = await openEpayTab()
+    const user = await openPaymentTab()
     await user.click(screen.getByRole('combobox', { name: 'Signature type' }))
     await user.click(screen.getByRole('option', { name: 'RSA' }))
     await user.type(
@@ -173,7 +214,7 @@ describe('Epay signature type', () => {
     const request = vi
       .spyOn(api, 'put')
       .mockResolvedValue({ data: { success: true } })
-    const user = await openEpayTab({
+    const user = await openPaymentTab({
       EpaySignType: 'RSA',
       EpayPlatformPublicKey: 'saved-platform-public-key',
     })

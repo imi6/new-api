@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Navigate } from '@tanstack/react-router'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
@@ -218,11 +219,21 @@ function FullWallet(
       setTopupAmount(minTopup)
       if (props.subsite && !topupInfo.enable_online_topup) return
 
-      // Calculate initial payment amount with default payment type
+      // Calculate the first available payment method for the minimum amount.
       const method = topupInfo.pay_methods?.find(
         (candidate) => minTopup >= getPaymentMinimum(topupInfo, candidate)
       )
-      const defaultPaymentType = method?.type || getDefaultPaymentType(topupInfo)
+      if (
+        !method &&
+        !topupInfo.enable_stripe_topup &&
+        !topupInfo.enable_creem_topup &&
+        !topupInfo.enable_waffo_topup &&
+        !topupInfo.enable_waffo_pancake_topup
+      ) {
+        return
+      }
+      const defaultPaymentType =
+        method?.type || getDefaultPaymentType(topupInfo, minTopup)
       calculatePaymentAmount(
         minTopup,
         defaultPaymentType,
