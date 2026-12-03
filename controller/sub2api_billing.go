@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -31,19 +32,17 @@ func GetSub2APIKeyBilling(c *gin.Context) {
 		return
 	}
 
-	groupRate, exists := ratio_setting.LookupGroupRatio(usingGroup)
-	if !exists {
-		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("The API key's billing group is unavailable"))
-		return
-	}
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	resolvedRate := groupRate
+	var groupRate, resolvedRate float64
 	var userRateOverride *float64
 	if quotes, err := service.RequestSubsiteQuotes(c); err != nil {
 		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Billing multiplier is unavailable"))
 		return
 	} else if quotes != nil {
-		quote, ok := quotes[common.CurrentGroupName(usingGroup)]
+		if model.SubsiteSupplyGroupID(usingGroup) == 0 {
+			usingGroup = common.CurrentGroupName(usingGroup)
+		}
+		quote, ok := quotes[usingGroup]
 		if !ok {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("The API key's billing group is unavailable"))
 			return
@@ -52,9 +51,18 @@ func GetSub2APIKeyBilling(c *gin.Context) {
 		if groupRate != resolvedRate {
 			userRateOverride = &resolvedRate
 		}
-	} else if userRate, hasOverride := ratio_setting.GetGroupGroupRatio(userGroup, usingGroup); hasOverride {
-		resolvedRate = userRate
-		userRateOverride = &userRate
+	} else {
+		var exists bool
+		groupRate, exists = ratio_setting.LookupGroupRatio(usingGroup)
+		if !exists {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("The API key's billing group is unavailable"))
+			return
+		}
+		resolvedRate = groupRate
+		if userRate, hasOverride := ratio_setting.GetGroupGroupRatio(userGroup, usingGroup); hasOverride {
+			resolvedRate = userRate
+			userRateOverride = &userRate
+		}
 	}
 	for _, rate := range []float64{groupRate, resolvedRate} {
 		if rate < 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {

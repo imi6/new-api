@@ -76,42 +76,26 @@ func CorrectSubsiteUsage(ctx context.Context, siteID, actorID int, input Subsite
 			}
 			return ErrSubsiteFinanceConflict
 		}
-		var allocations []SubsiteWalletAllocation
-		if err := tx.Where("hold_id = ? AND consumed > 0", hold.ID).Order("batch_id ASC").Find(&allocations).Error; err != nil {
-			return err
-		}
 		correction := SubsiteUsageCorrection{SiteID: siteID, HoldID: hold.ID, UserID: hold.UserID, TeamID: hold.TeamID, ActorID: actorID,
 			Reference: hold.Reference, Evidence: input.Evidence, RemainingQuota: input.RemainingQuota, ReturnedQuota: hold.Quota - input.RemainingQuota,
 			FloorUnits: input.FloorUnits, ProcurementUnits: input.ProcurementUnits}
-		remaining, paid := input.RemainingQuota, 0
-		for _, allocation := range allocations {
-			paidPart := min(remaining, allocation.Consumed)
-			remaining -= paidPart
-			var batch SubsiteRechargeBatch
-			if err := lockForUpdate(tx).Where("site_id = ? AND user_id = ?", siteID, wallet.UserID).First(&batch, allocation.BatchID).Error; err != nil {
-				return err
-			}
-			if batch.DisputedAt > 0 {
+		var paid int
+		if hold.BonusOnly {
+			if hold.TeamID != 0 || hold.FloorUnits != 0 || hold.ProcurementUnits != 0 || hold.CommissionEligible ||
+				wallet.BonusAvailable < 0 || wallet.BonusHeld < 0 {
 				return ErrSubsiteFinanceConflict
 			}
-			if batch.Source == "payment" {
-				paid += paidPart
+			if correction.ReturnedQuota > common.MaxWalletQuota-wallet.BonusAvailable-wallet.BonusHeld {
+				return ErrWalletQuotaLimitExceeded
 			}
-			if reversed := allocation.Consumed - paidPart; reversed > 0 {
-				if err := tx.Model(&allocation).Update("reversed_quota", reversed).Error; err != nil {
-					return err
-				}
-				if hold.TeamID > 0 {
-					if err := creditSubsiteTeamCorrectionTx(tx, &team, wallet, &batch, hold.ID, reversed); err != nil {
-						return err
-					}
-				} else if err := creditSubsiteCorrectionBatchTx(tx, wallet, &batch, hold.ID, reversed); err != nil {
-					return err
-				}
+			if err := tx.Model(wallet).Update("bonus_available", wallet.BonusAvailable+correction.ReturnedQuota).Error; err != nil {
+				return err
 			}
-		}
-		if remaining != 0 {
-			return ErrSubsiteFinanceConflict
+		} else {
+			paid, err = reverseSubsiteUsageAllocationsTx(tx, &hold, wallet, &team, correction.RemainingQuota)
+			if err != nil {
+				return err
+			}
 		}
 		if paid > 0 {
 			retail, err := SubsiteQuotaToMoneyUnits(input.RemainingQuota)
@@ -124,8 +108,10 @@ func CorrectSubsiteUsage(ctx context.Context, siteID, actorID int, input Subsite
 		if err := tx.Create(&correction).Error; err != nil {
 			return err
 		}
-		if err := reverseSubsiteUsageCommission(tx, &correction, paid, hold.RebateBPS, walletChanges); err != nil {
-			return err
+		if !hold.BonusOnly {
+			if err := reverseSubsiteUsageCommission(tx, &correction, paid, hold.RebateBPS, walletChanges); err != nil {
+				return err
+			}
 		}
 		tokenKey, err = adjustSubsiteTokenQuotaTx(tx, &hold, -correction.ReturnedQuota, false)
 		if err != nil {
@@ -137,6 +123,47 @@ func CorrectSubsiteUsage(ctx context.Context, siteID, actorID int, input Subsite
 		syncSubsiteTokenQuota(tokenKey)
 	}
 	return err
+}
+
+// reverseSubsiteUsageAllocationsTx 按原扣费顺序保留实收额度，归还超扣部分并返回实付消费额度。
+func reverseSubsiteUsageAllocationsTx(tx *gorm.DB, hold *SubsiteWalletHold, wallet *SubsiteWallet, team *SubsiteTeam, remaining int) (int, error) {
+	var allocations []SubsiteWalletAllocation
+	if err := tx.Where("hold_id = ? AND consumed > 0", hold.ID).Order("batch_id ASC").Find(&allocations).Error; err != nil {
+		return 0, err
+	}
+	paid := 0
+	for _, allocation := range allocations {
+		part := min(remaining, allocation.Consumed)
+		remaining -= part
+		var batch SubsiteRechargeBatch
+		if err := lockForUpdate(tx).Where("site_id = ? AND user_id = ?", hold.SiteID, wallet.UserID).First(&batch, allocation.BatchID).Error; err != nil {
+			return 0, err
+		}
+		if batch.DisputedAt > 0 {
+			return 0, ErrSubsiteFinanceConflict
+		}
+		if batch.Source == "payment" {
+			paid += part
+		}
+		reversed := allocation.Consumed - part
+		if reversed == 0 {
+			continue
+		}
+		if err := tx.Model(&allocation).Update("reversed_quota", reversed).Error; err != nil {
+			return 0, err
+		}
+		if hold.TeamID > 0 {
+			if err := creditSubsiteTeamCorrectionTx(tx, team, wallet, &batch, hold.ID, reversed); err != nil {
+				return 0, err
+			}
+		} else if err := creditSubsiteCorrectionBatchTx(tx, wallet, &batch, hold.ID, reversed); err != nil {
+			return 0, err
+		}
+	}
+	if remaining != 0 {
+		return 0, ErrSubsiteFinanceConflict
+	}
+	return paid, nil
 }
 
 // creditSubsiteCorrectionBatchTx 保存原资金关联，避免同一实付收入重复计提。
