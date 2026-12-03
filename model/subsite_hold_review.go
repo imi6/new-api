@@ -27,17 +27,20 @@ type SubsiteHoldReviewItem struct {
 	KnownResult    bool   `json:"known_result"`
 	CanReview      bool   `json:"can_review"`
 	CanSettle      bool   `json:"can_settle"`
+	CanWaive       bool   `json:"can_waive"`
+	ExpectedQuota  *int   `json:"expected_quota,omitempty"`
 }
 
 type subsiteHoldReview struct {
 	id       int64
 	actor    int
 	evidence string
+	waive    bool
 }
 
 func RenewSubsiteHoldLease(ctx context.Context, siteID, userID int, reference string) (bool, error) {
 	result := DB.WithContext(ctx).Model(&SubsiteWalletHold{}).
-		Where("site_id = ? AND user_id = ? AND reference = ? AND status = ? AND task_id = 0", siteID, userID, reference, "held").
+		Where("site_id = ? AND user_id = ? AND reference = ? AND status = ? AND task_id = 0 AND COALESCE(pending_settlement, '') = ''", siteID, userID, reference, "held").
 		Update("lease_until", common.GetTimestamp()+subsiteHoldLeaseSeconds)
 	return result.RowsAffected == 1, result.Error
 }
@@ -55,16 +58,27 @@ func FormatSubsiteHoldReviews(db *gorm.DB, holds []SubsiteWalletHold, now int64)
 		var linked bool
 		if canReview {
 			var err error
-			linked, err = hasSubsiteLegacyHoldTask(db, &hold)
+			linked, err = hasSubsiteHoldTask(db, &hold)
 			if err != nil {
 				return nil, err
 			}
 			canReview = !linked
 		}
+		var expectedQuota *int
+		if hold.PendingSettlement != "" {
+			var pending SubsiteUsageSettlement
+			if err := common.UnmarshalJsonStr(hold.PendingSettlement, &pending); err != nil {
+				return nil, err
+			}
+			expectedQuota = &pending.Quota
+		}
 		items = append(items, SubsiteHoldReviewItem{ID: hold.ID, UserID: hold.UserID, TeamID: hold.TeamID,
 			Reference: hold.Reference, Quota: hold.Quota, CreatedAt: hold.CreatedAt, Status: hold.Status, ReviewedBy: hold.ReviewedBy,
 			ReviewEvidence: hold.ReviewEvidence, KnownResult: hold.PendingSettlement != "" || linked,
-			CanReview: canReview, CanSettle: canReview && hold.PricingSnapshot != ""})
+			CanReview: canReview, CanSettle: canReview && hold.PricingSnapshot != "",
+			CanWaive: hold.Status == "held" && hold.PricingSnapshot != "" && expectedQuota != nil && *expectedQuota > hold.Quota &&
+				(hold.TaskID != 0 || hold.LeaseUntil <= now),
+			ExpectedQuota: expectedQuota})
 	}
 	return items, nil
 }
@@ -74,8 +88,14 @@ func subsiteUnknownHoldReviewable(hold *SubsiteWalletHold, now int64) bool {
 		hold.CreatedAt <= now-subsiteHoldLeaseSeconds
 }
 
-// 旧版本的任务在私有计费上下文保存请求号。复核前扫描同站同用户的候选任务。
-func hasSubsiteLegacyHoldTask(db *gorm.DB, hold *SubsiteWalletHold) (bool, error) {
+// 复核前检查已收到的提交回执和旧版本仍未显式关联的任务。
+func hasSubsiteHoldTask(db *gorm.DB, hold *SubsiteWalletHold) (bool, error) {
+	var submission SubsiteTaskSubmission
+	result := db.Select("id").Where("site_id = ? AND user_id = ? AND reference = ? AND received_at > 0",
+		hold.SiteID, hold.UserID, hold.Reference).Limit(1).Find(&submission)
+	if result.Error != nil || result.RowsAffected > 0 {
+		return result.RowsAffected > 0, result.Error
+	}
 	if hold.PricingSnapshot != "" {
 		return false, nil
 	}
@@ -110,7 +130,7 @@ func ResolveSubsiteWalletHold(ctx context.Context, siteID int, holdID int64, act
 			return ErrSubsiteInvalidFinance
 		}
 		actual = *quota
-	case "release":
+	case "release", "waive":
 		if quota != nil {
 			return ErrSubsiteInvalidFinance
 		}
@@ -122,7 +142,7 @@ func ResolveSubsiteWalletHold(ctx context.Context, siteID int, holdID int64, act
 		return err
 	}
 	return finishSubsiteHold(SubsiteUsageSettlement{SiteID: siteID, UserID: hold.UserID, Reference: hold.Reference, Quota: actual},
-		action == "release", subsiteHoldReview{id: holdID, actor: actor, evidence: evidence})
+		action == "release", subsiteHoldReview{id: holdID, actor: actor, evidence: evidence, waive: action == "waive"})
 }
 
 // SubsiteUsageForQuote 按原请求的报价折算已核实的实际扣费。
@@ -131,7 +151,9 @@ func SubsiteUsageForQuote(siteID, userID, tokenID int, reference string, actual 
 	if err != nil {
 		return SubsiteUsageSettlement{}, err
 	}
-	if quote.GroupID <= 0 || !validSubsiteRatio(quote.RetailRatio) || !validSubsiteRatio(quote.FloorRatio) ||
+	if quote.GroupID <= 0 || !validSubsiteRatio(quote.RetailRatio) ||
+		(!quote.SelfOperated && (!validSubsiteRatio(quote.FloorRatio) || quote.BonusOnly)) ||
+		(quote.SelfOperated && (quote.FloorRatio != 0 || quote.ProcurementRate != nil)) ||
 		(quote.ProcurementRate != nil && !validSubsiteRatio(*quote.ProcurementRate)) {
 		return SubsiteUsageSettlement{}, ErrSubsiteInvalidFinance
 	}
@@ -158,7 +180,7 @@ func SubsiteUsageForQuote(siteID, userID, tokenID int, reference string, actual 
 	}
 	return SubsiteUsageSettlement{
 		SiteID: siteID, UserID: userID, TokenID: tokenID, Reference: reference, Quota: actual,
-		FloorUnits: int64(floor), ProcurementUnits: int64(procurement), CommissionEligible: quote.ProcurementRate != nil,
+		FloorUnits: int64(floor), ProcurementUnits: int64(procurement), CommissionEligible: quote.ProcurementRate != nil || quote.SelfOperated && !quote.BonusOnly,
 		GroupID: quote.GroupID, GroupName: quote.GroupName, QuoteRevision: quote.Revision,
 		RetailRatio: quote.RetailRatio, FloorRatio: quote.FloorRatio,
 	}, nil

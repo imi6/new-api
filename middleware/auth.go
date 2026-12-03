@@ -702,6 +702,14 @@ func TokenAuth() func(c *gin.Context) {
 }
 
 func setTokenUsingGroup(c *gin.Context, userGroup, tokenGroup string) bool {
+	if service.RequestUsesSubsiteSupplyGroup(c, tokenGroup) {
+		if _, err := service.RequestSubsiteQuote(c, tokenGroup); err != nil {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": tokenGroup}))
+			return false
+		}
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, tokenGroup)
+		return true
+	}
 	usingGroup := userGroup
 	if tokenGroup != "" {
 		if !service.GroupInUserUsableGroups(userGroup, tokenGroup) {

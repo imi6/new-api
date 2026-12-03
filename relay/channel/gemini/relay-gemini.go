@@ -397,6 +397,9 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		logger.LogWarn(c, common.LogText("Gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
 	}
 
+	if responseText.Len() > 0 || info.StreamStatus != nil && info.StreamStatus.IsNormalEnd() {
+		service.SetSubsiteLocalTextUsage(info, responseText.String())
+	}
 	return usage, nil
 }
 
@@ -619,6 +622,9 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
+	if info.SubsiteQuote.UsesLocalTextUsage() {
+		service.SetSubsiteLocalTextUsage(info, geminiResponseUsageText(&geminiResponse))
+	}
 	return &usage, nil
 }
 
@@ -670,6 +676,7 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	}
 
 	service.IOCopyBytesGracefully(c, resp, jsonResponse)
+	service.SetSubsiteLocalTextUsage(info, "")
 	return usage, nil
 }
 

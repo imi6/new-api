@@ -94,6 +94,23 @@ func ListKeyUsageLogs(ctx context.Context, token *Token, filter LogFilter, offse
 		order = clickHouseLogOrder("logs.")
 	}
 	items := make([]KeyUsageLog, 0)
+	if token.SiteID > 0 {
+		var logs []*Log
+		if err := query.Select("created_at", "model_name", "prompt_tokens", "completion_tokens", "quota", "type", "site_id", "user_id", "request_id", "other").
+			Order(order).Limit(limit).Offset(offset).Find(&logs).Error; err != nil {
+			return nil, 0, false, err
+		}
+		if err := refreshSubsiteLogSettlements(logs); err != nil {
+			return nil, 0, false, err
+		}
+		for _, log := range logs {
+			items = append(items, KeyUsageLog{
+				CreatedAt: log.CreatedAt, ModelName: log.ModelName, PromptTokens: log.PromptTokens,
+				CompletionTokens: log.CompletionTokens, Quota: log.Quota, Type: log.Type,
+			})
+		}
+		return items, int(min(total, KeyUsageLogSearchLimit)), total > KeyUsageLogSearchLimit, nil
+	}
 	err := query.Select("created_at", "model_name", "prompt_tokens", "completion_tokens", "quota", "type").
 		Order(order).Limit(limit).Offset(offset).Find(&items).Error
 	return items, int(min(total, KeyUsageLogSearchLimit)), total > KeyUsageLogSearchLimit, err

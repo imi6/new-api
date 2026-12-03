@@ -82,7 +82,7 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
   const { t } = useTranslation()
   const isSubscription = props.other?.billing_source === 'subscription'
   const showToolSurcharge = hasToolSurcharge(props.other)
-  const quota = isSubscription
+  const quota = isSubscription && !props.other?.billing_pending
     ? (props.other?.subscription_consumed ?? props.quota)
     : props.quota
   let source: string | undefined
@@ -134,6 +134,9 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
           ) : null}
           <span className='whitespace-nowrap'>{formatLogQuota(quota)}</span>
         </StatusBadge>
+        {props.other?.billing_pending && (
+          <Badge variant='warning'>{t('Pending settlement')}</Badge>
+        )}
         {showToolSurcharge ? <ToolSurchargeMarker /> : null}
       </div>
     </TooltipProvider>

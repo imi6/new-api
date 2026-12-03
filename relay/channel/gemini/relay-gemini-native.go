@@ -48,6 +48,9 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 
 	// 计算使用量（优先上游 UsageMetadata，缺失时本地估算并保留 Gemini 计费语义）
 	usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
+	if info.SubsiteQuote.UsesLocalTextUsage() && len(geminiResponse.Candidates) > 0 {
+		service.SetSubsiteLocalTextUsage(info, geminiResponseUsageText(&geminiResponse))
+	}
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
@@ -91,6 +94,7 @@ func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *rel
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
+	service.SetSubsiteLocalTextUsage(info, "")
 	return usage, nil
 }
 
