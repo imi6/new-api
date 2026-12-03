@@ -90,7 +90,7 @@ export function SubsiteSetupGuide() {
                   </p>
                   <p className='text-muted-foreground leading-relaxed'>
                     {t(
-                      'Use the DNS method offered by the wizard. A shared CNAME or direct IP addresses require a TXT record. If a dedicated CNAME is offered, that record also verifies domain ownership.'
+                      'A shared CNAME requires a TXT record for ownership verification. A dedicated CNAME also verifies ownership.'
                     )}
                   </p>
                   <p className='text-muted-foreground leading-relaxed'>

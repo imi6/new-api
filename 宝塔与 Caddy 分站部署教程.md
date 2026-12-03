@@ -65,9 +65,11 @@ ss -lntp '( sport = :80 or sport = :443 or sport = :10080 or sport = :10443 or s
 - 下面的 Compose 配置适用于 NewAPI 使用 Docker 网桥网络的情况。若输出为 `host`，按第 3 步末尾的主机网络配置调整。若容器没有公开 HTTP 端口，按实际 Compose 或启动日志核对应用在容器内的 HTTP 端口。
 - 核对宝塔 Nginx 支持 `--with-stream` 或已加载动态 stream 模块，并具备 `--with-stream_ssl_preread_module` 和 `--with-http_realip_module`。未占用时可以使用本文的三个高端口。
 - 在宝塔「网站」盘点同一公网 IP 上所有 HTTPS 站点和域名别名，备份全局 Nginx 配置、涉及的站点配置和 Compose 文件。保留主站及其他站点已有的证书、证书申请配置和反代规则。
-- 如果同一服务器通过公网 IPv6 提供站点服务，把对应 IPv6 的 `443` 监听也纳入迁移。自定义域名的 AAAA 仅在该 IPv6 同样接入分站入口时发布。 [Nginx SNI 分流模块](https://nginx.org/en/docs/stream/ngx_stream_ssl_preread_module.html)
+- 如果同一服务器通过公网 IPv6 提供站点服务，把对应 IPv6 的 `443` 监听也纳入迁移。只有 IPv6 已接入分站入口时，才给平台入口发布 AAAA。 [Nginx SNI 分流模块](https://nginx.org/en/docs/stream/ngx_stream_ssl_preread_module.html)
 
 ## 2. 配置 DNS 和 Docker Compose
+
+公开 DNS 会显示入口域名最终解析到的 IP。需要隐藏源站 IP 时，让入口域名和专属入口通配记录指向独立的公网边缘，由边缘转发分站流量。以下同机示例适用于可以公开入口服务器地址的部署。
 
 在 `zzshu.me` 的 DNS 面板确认以下记录。如果使用 Cloudflare，选择「仅 DNS」（灰云）。
 
@@ -296,7 +298,7 @@ tar -C / -czf "/root/subsite-nginx-before-$(date +%Y%m%d-%H%M%S).tgz" www/server
    | CNAME | `trial01` | `edge.zzshu.me`。Cloudflare 选「仅 DNS」 |
    | TXT | `_newapi-subsite.trial01` | 从本次向导复制完整的 `newapi-…` 值 |
 
-   若你之前已开启专属 CNAME，而且向导显示 `newapi-….edge.zzshu.me`，按向导填写这一条专属 CNAME，依赖第 2 步的泛解析。根域名按向导选择 TXT + A/AAAA。
+   若你之前已开启专属 CNAME，而且向导显示 `newapi-….edge.zzshu.me`，按向导填写这一条专属 CNAME，依赖第 2 节的泛解析。根域名无法添加可公开查询的 CNAME 时，改绑 `www` 或其他子域名。
 
 3. **等待 HTTPS 和域名转发验证。** 后台检测到 DNS 就绪后会连接分站，并触发 Caddy 按需签发证书。四项验证全部通过时，域名和分站自动生效。DNS 传播或签发时间超过半小时，后台仍会定期复查。
 4. **检查最终结果。** 在手机移动网络或服务器以外的浏览器打开 `https://trial01.zzshu.me`。证书应当有效，页面显示这座分站的名称。在自己的终端也可以执行下面三行。如果没有 `dig`，前两行可在 DNS 服务商的公共查询工具中查看。第三行返回 `204`，表示 NewAPI 已收到该域名的验证请求。最后以浏览器能打开分站为准。
@@ -310,10 +312,10 @@ tar -C / -czf "/root/subsite-nginx-before-$(date +%Y%m%d-%H%M%S).tgz" www/server
 | 页面状态或现象 | 优先核对 |
 | --- | --- |
 | 域名归属待确认 | TXT 记录名和值，或专属 CNAME 目标是否与页面一致 |
-| DNS 指向待确认 | 公共 DNS 是否返回平台入口公布的公网地址，专属 CNAME 是否使用灰云并保留 CNAME 结果 |
+| DNS 指向待确认 | 公共 DNS 是否保留 CNAME，并且记录值与向导一致 |
 | HTTPS 待确认 | 公网 TCP 80 的 ACME 路径、443 分流、Caddy 日志及 8445 授权接口 |
 | HTTPS 通过，域名转发失败 | Caddy 是否保留原 Host、是否反代到 NewAPI，以及服务端能否访问入口公网 443 |
-| 根域添加 CNAME 时，DNS 服务商提示冲突 | 在向导第二步使用 TXT 和入口 A/AAAA。希望使用 CNAME 时，可点击建议的子域名，登记后按该子域名的新记录配置 |
+| 根域添加 CNAME 时，DNS 服务商提示冲突 | 点击向导建议的子域名，登记后按该子域名的记录配置 |
 | 自定义域名已生效，分站仍显示待确认 | 部署支持首次自动开通的版本后，后台会在域名复查通过时补开。暂停或关闭的分站由管理员处理 |
 | 主站打开失败或显示分站证书 | 检查宝塔分支的 `server_name` 是否包含该域名，以及 `18443` 是否作为普通 TLS 监听并载入原证书 |
 | 应用日志里显示代理 IP | 核对连接 Caddy 的实际网桥地址、两端 PROXY protocol 设置和 NewAPI 的可信代理配置 |

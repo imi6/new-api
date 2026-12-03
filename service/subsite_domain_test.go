@@ -58,6 +58,8 @@ func TestSubsiteDomainDNS(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		canonical     string
+		status        string
+		httpsReadyAt  int64
 		claimEnabled  bool
 		validTXT      bool
 		edgeIPs       []netip.Addr
@@ -71,10 +73,12 @@ func TestSubsiteDomainDNS(t *testing.T) {
 		{name: "another assignment cannot claim a domain", canonical: "newapi-foreign-proof." + target, claimEnabled: true, edgeIPs: []netip.Addr{ipv4}, domainIPs: []netip.Addr{ipv4}, wantRouting: "cname"},
 		{name: "legacy TXT with shared CNAME", canonical: target, validTXT: true, edgeIPs: []netip.Addr{ipv4}, domainIPs: []netip.Addr{ipv4}, wantOwnership: "txt", wantRouting: "cname"},
 		{name: "legacy TXT with canonical edge alias", canonical: "origin.example.net", validTXT: true, edgeIPs: []netip.Addr{ipv4}, domainIPs: []netip.Addr{ipv4}, wantOwnership: "txt", wantRouting: "cname"},
-		{name: "legacy TXT with a public IPv6 subset", validTXT: true, edgeIPs: []netip.Addr{ipv4, ipv6}, domainIPs: []netip.Addr{ipv6}, wantOwnership: "txt", wantRouting: "address"},
-		{name: "edge IP cannot prove ownership", claimEnabled: true, edgeIPs: []netip.Addr{ipv4, ipv6}, domainIPs: []netip.Addr{ipv4}, wantRouting: "address"},
+		{name: "new binding requires a CNAME even with valid TXT and matching addresses", canonical: domain.Host, status: model.SubsitePending, validTXT: true, edgeIPs: []netip.Addr{ipv4}, domainIPs: []netip.Addr{ipv4}, wantOwnership: "txt"},
+		{name: "legacy HTTPS-verified binding keeps address routing", status: model.SubsiteActive, httpsReadyAt: 1, validTXT: true, edgeIPs: []netip.Addr{ipv4, ipv6}, domainIPs: []netip.Addr{ipv6}, wantOwnership: "txt", wantRouting: "address"},
+		{name: "active status alone does not permit address routing", status: model.SubsiteActive, validTXT: true, edgeIPs: []netip.Addr{ipv4}, domainIPs: []netip.Addr{ipv4}, wantOwnership: "txt"},
+		{name: "legacy addresses still require proof of ownership", status: model.SubsiteActive, httpsReadyAt: 1, claimEnabled: true, edgeIPs: []netip.Addr{ipv4, ipv6}, domainIPs: []netip.Addr{ipv4}, wantRouting: "address"},
 		{name: "TXT without usable edge routing", canonical: target, validTXT: true, edgeIPs: []netip.Addr{ipv4}, wantOwnership: "txt"},
-		{name: "all customer addresses must match", validTXT: true, edgeIPs: []netip.Addr{ipv4, ipv6}, domainIPs: []netip.Addr{ipv4, foreignIP}, wantOwnership: "txt"},
+		{name: "all customer addresses must match", canonical: target, validTXT: true, edgeIPs: []netip.Addr{ipv4, ipv6}, domainIPs: []netip.Addr{ipv4, foreignIP}, wantOwnership: "txt"},
 		{name: "mixed public and loopback customer addresses", canonical: domain.TXTValue + "." + target, claimEnabled: true, edgeIPs: []netip.Addr{ipv4}, domainIPs: []netip.Addr{ipv4, privateIP}, wantOwnership: "cname"},
 		{name: "mixed public and loopback edge addresses", canonical: target, validTXT: true, edgeIPs: []netip.Addr{ipv4, privateIP}, domainIPs: []netip.Addr{ipv4}, wantOwnership: "txt"},
 	} {
@@ -87,7 +91,9 @@ func TestSubsiteDomainDNS(t *testing.T) {
 			if tc.validTXT {
 				resolver.txt[domain.TXTName+"."] = domain.TXTValue
 			}
-			readiness := checkSubsiteDomainDNS(t.Context(), domain, target, resolver, tc.claimEnabled)
+			current := domain
+			current.Status, current.HTTPSReadyAt = tc.status, tc.httpsReadyAt
+			readiness := checkSubsiteDomainDNS(t.Context(), current, target, resolver, tc.claimEnabled)
 			assert.Equal(t, tc.wantOwnership, readiness.DNSMethod)
 			assert.Equal(t, tc.wantOwnership != "", readiness.DNSVerified)
 			assert.Equal(t, tc.wantOwnership == "txt", readiness.TXTVerified)
@@ -155,6 +161,7 @@ func TestSubsiteTLSAskDatabaseMatrix(t *testing.T) {
 				{"pending.example.com", model.SubsitePending, target, active.ID, false, true},
 				{"cname-claim.example.com", model.SubsitePending, "newapi-issued-proof." + target, active.ID, false, false},
 				{"apex.example.com", model.SubsitePending, "apex.example.com", active.ID, false, true},
+				{"existing-address.example.com", model.SubsiteActive, "existing-address.example.com", active.ID, false, true},
 				{"dns-drift.example.com", model.SubsitePending, "wrong.example.com", active.ID, false, true},
 				{"missing-proof.example.com", model.SubsitePending, target, active.ID, false, false},
 				{"disabled.example.com", model.SubsiteDomainDisabled, target, active.ID, false, true},
@@ -167,6 +174,9 @@ func TestSubsiteTLSAskDatabaseMatrix(t *testing.T) {
 					TXTName: "_newapi-subsite." + entry.host, TXTValue: "ownership-" + entry.host, VerifiedAt: 1, CNAMEReadyAt: 1}
 				if entry.host == "cname-claim.example.com" {
 					domain.TXTValue = "newapi-issued-proof"
+				}
+				if entry.host == "existing-address.example.com" {
+					domain.HTTPSReadyAt = 1
 				}
 				require.NoError(t, db.Create(&domain).Error)
 				resolver.cname[entry.host+"."] = entry.cname + "."
@@ -184,7 +194,8 @@ func TestSubsiteTLSAskDatabaseMatrix(t *testing.T) {
 			}{
 				{"?domain=PENDING.Example.COM.", "127.0.0.1:10000", http.MethodGet, http.StatusNoContent},
 				{"?domain=cname-claim.example.com", "127.0.0.1:10000", http.MethodGet, http.StatusNoContent},
-				{"?domain=apex.example.com", "127.0.0.1:10000", http.MethodGet, http.StatusNoContent},
+				{"?domain=apex.example.com", "127.0.0.1:10000", http.MethodGet, http.StatusForbidden},
+				{"?domain=existing-address.example.com", "127.0.0.1:10000", http.MethodGet, http.StatusNoContent},
 				{"?domain=closed-active.example.com", "127.0.0.1:10000", http.MethodGet, http.StatusNoContent},
 				{"?domain=closed-pending.example.com", "127.0.0.1:10000", http.MethodGet, http.StatusForbidden},
 				{"?domain=dns-drift.example.com", "127.0.0.1:10000", http.MethodGet, http.StatusForbidden},
