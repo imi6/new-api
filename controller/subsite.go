@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -446,22 +445,21 @@ func AdminUpdateSubsite(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Status                   *string  `json:"status" binding:"omitempty,oneof=pending active suspended closed"`
-		SettlementDays           *int     `json:"settlement_days" binding:"omitempty,min=0,max=365"`
-		CommissionBPS            *int     `json:"commission_bps" binding:"omitempty,min=0,max=10000"`
-		MaxMarkup                *float64 `json:"max_markup" binding:"omitempty,min=1,max=100"`
-		WithdrawalsEnabled       *bool    `json:"withdrawals_enabled"`
-		MixedRebates             *bool    `json:"mixed_rebates"`
-		TakeoverEnabled          *bool    `json:"takeover_enabled"`
-		DailyOperatingLimitUnits *int64   `json:"daily_operating_limit_units" binding:"omitempty,min=0,max=9007199254740991"`
-		MaxRedeemQuota           *int     `json:"max_redeem_quota" binding:"omitempty,min=0,max=9007199254740991"`
+		Status                   *string `json:"status" binding:"omitempty,oneof=pending active suspended closed"`
+		SettlementDays           *int    `json:"settlement_days" binding:"omitempty,min=0,max=365"`
+		CommissionBPS            *int    `json:"commission_bps" binding:"omitempty,min=0,max=10000"`
+		WithdrawalsEnabled       *bool   `json:"withdrawals_enabled"`
+		MixedRebates             *bool   `json:"mixed_rebates"`
+		TakeoverEnabled          *bool   `json:"takeover_enabled"`
+		DailyOperatingLimitUnits *int64  `json:"daily_operating_limit_units" binding:"omitempty,min=0,max=9007199254740991"`
+		MaxRedeemQuota           *int    `json:"max_redeem_quota" binding:"omitempty,min=0,max=9007199254740991"`
 	}
-	if c.ShouldBindJSON(&req) != nil || req.MaxMarkup != nil && math.IsNaN(*req.MaxMarkup) {
+	if c.ShouldBindJSON(&req) != nil {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
 	action := "policy_update"
-	if req.TakeoverEnabled != nil && req.Status == nil && req.SettlementDays == nil && req.CommissionBPS == nil && req.MaxMarkup == nil &&
+	if req.TakeoverEnabled != nil && req.Status == nil && req.SettlementDays == nil && req.CommissionBPS == nil &&
 		req.WithdrawalsEnabled == nil && req.MixedRebates == nil && req.DailyOperatingLimitUnits == nil && req.MaxRedeemQuota == nil {
 		action = "takeover_policy"
 	}
@@ -509,22 +507,6 @@ func AdminUpdateSubsite(c *gin.Context) {
 		}
 		if req.CommissionBPS != nil {
 			site.CommissionBPS = *req.CommissionBPS
-		}
-		if req.MaxMarkup != nil {
-			site.MaxMarkup = *req.MaxMarkup
-			var affected []model.SubsiteGroup
-			if err := tx.Select("id", "revision").Where("site_id = ? AND authorized = ? AND enabled = ? AND (owner_configured IS NULL OR owner_configured = ?) AND (retail_ratio < base_ratio OR retail_ratio > base_ratio * ?)", id, true, true, true, site.MaxMarkup).Find(&affected).Error; err != nil {
-				return err
-			}
-			for _, group := range affected {
-				revision := group.Revision + 1
-				if err := tx.Model(&group).Updates(map[string]any{"enabled": false, "revision": revision}).Error; err != nil {
-					return err
-				}
-				if err := model.RecordSubsiteNoticeTx(tx, id, site.OwnerID, group.ID, "quote_disabled", revision); err != nil {
-					return err
-				}
-			}
 		}
 		if req.WithdrawalsEnabled != nil {
 			site.WithdrawalsEnabled = *req.WithdrawalsEnabled
@@ -638,8 +620,7 @@ func AdminPreviewSubsiteGroups(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Groups    []model.SubsiteGroup `json:"groups" binding:"max=300"`
-		MaxMarkup *float64             `json:"max_markup"`
+		Groups []model.SubsiteGroup `json:"groups" binding:"required,min=1,max=300"`
 	}
 	if c.ShouldBindJSON(&req) != nil {
 		subsiteError(c, model.ErrSubsiteInvalid)
@@ -651,7 +632,7 @@ func AdminPreviewSubsiteGroups(c *gin.Context) {
 			return
 		}
 	}
-	result, err := model.PreviewSubsiteQuoteImpact(c.Request.Context(), id, req.Groups, req.MaxMarkup)
+	result, err := model.PreviewSubsiteQuoteImpact(c.Request.Context(), id, req.Groups)
 	if err != nil {
 		subsiteError(c, err)
 		return

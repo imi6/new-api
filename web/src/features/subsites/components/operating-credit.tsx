@@ -23,20 +23,24 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { Calculator, Plus, Ticket } from 'lucide-react'
+import { useId, useRef, useState } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
+import { Dialog } from '@/components/dialog'
+import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -99,6 +103,8 @@ export function SubsiteOperatingCredit({
   const verification = useSubsiteVerification()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
   const [revoking, setRevoking] = useState<SubsiteRedeemCode | null>(null)
+  const [creating, setCreating] = useState(false)
+  const canCreateStandard = site.status === 'active' && kind === 'standard'
   const params = {
     p: pagination.pageIndex + 1,
     page_size: pagination.pageSize,
@@ -135,31 +141,38 @@ export function SubsiteOperatingCredit({
   }
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
-    <div className='grid gap-4'>
-      {site.status === 'active' && kind === 'standard' && (
-        <div className='grid gap-4 lg:grid-cols-2'>
-          <CreditForm
-            siteId={site.id}
-            mode='transfer'
-            platformFundingEnabled={platformFundingEnabled}
-          />
-          <CreditForm
-            siteId={site.id}
-            mode='redeem'
-            platformFundingEnabled={platformFundingEnabled}
-          />
-        </div>
+    <div
+      className={
+        canCreateStandard
+          ? 'grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]'
+          : 'grid gap-4'
+      }
+    >
+      {canCreateStandard && (
+        <CreditForm
+          siteId={site.id}
+          mode='transfer'
+          platformFundingEnabled={platformFundingEnabled}
+        />
       )}
       {site.status === 'active' && kind === 'bonus' && (
         <CreditForm siteId={site.id} mode='bonus' />
       )}
-      <Card>
-        <CardHeader>
+      <Card className='min-w-0'>
+        <CardHeader className='flex flex-wrap items-center justify-between gap-2'>
           <CardTitle>
             {kind === 'bonus' ? t('Bonus codes') : t('Redemption Codes')}
           </CardTitle>
+          {canCreateStandard && (
+            <CardAction>
+              <Button type='button' size='sm' onClick={() => setCreating(true)}>
+                <Ticket aria-hidden='true' />
+                {t('Create redemption codes')}
+              </Button>
+            </CardAction>
+          )}
         </CardHeader>
-        <CardContent>
+        <CardContent className='min-w-0'>
           {list.isPending && <LoadingState />}
           {list.isError && <ErrorState onRetry={() => void list.refetch()} />}
           {list.isSuccess && (
@@ -168,6 +181,26 @@ export function SubsiteOperatingCredit({
               pagination={pagination}
               onPaginationChange={setPagination}
               busy={list.isFetching}
+              emptyContent={
+                canCreateStandard ? (
+                  <EmptyState
+                    icon={Ticket}
+                    title={t('No Redemption Codes Found')}
+                    className='min-h-56'
+                    action={
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant='outline'
+                        onClick={() => setCreating(true)}
+                      >
+                        <Plus aria-hidden='true' />
+                        {t('Create redemption codes')}
+                      </Button>
+                    }
+                  />
+                ) : undefined
+              }
               columns={[
                 { id: 'id', header: 'ID', cell: (row) => row.id },
                 {
@@ -230,6 +263,14 @@ export function SubsiteOperatingCredit({
           )}
         </CardContent>
       </Card>
+      {canCreateStandard && (
+        <CreditForm
+          siteId={site.id}
+          mode='redeem'
+          platformFundingEnabled={platformFundingEnabled}
+          redeemDialog={{ open: creating, onClose: () => setCreating(false) }}
+        />
+      )}
       <ConfirmDialog
         open={revoking !== null && !verification.isActive}
         onOpenChange={(open) => {
@@ -261,10 +302,12 @@ function CreditForm({
   siteId,
   mode,
   platformFundingEnabled = false,
+  redeemDialog,
 }: {
   siteId: number
   mode: 'transfer' | 'redeem' | 'bonus'
   platformFundingEnabled?: boolean
+  redeemDialog?: { open: boolean; onClose: () => void }
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -275,6 +318,7 @@ function CreditForm({
   const createTitle = isBonus
     ? t('Create bonus codes')
     : t('Create redemption codes')
+  const formId = useId()
   const [generated, setGenerated] = useState<string[] | null>(null)
   const retry = useRef<{ payload: string; reference: string } | null>(null)
   const form = useForm({
@@ -392,6 +436,211 @@ function CreditForm({
       toast.success(t('Saved successfully'))
     },
   })
+  const [amount, count] = useWatch({
+    control: form.control,
+    name: ['amount', 'count'],
+    disabled: !redeemDialog?.open,
+  })
+  const validCount = creditSchema.shape.count.safeParse(count)
+  const quota = parseQuotaFromDollars(amount)
+  const estimatedQuota = validCount.success ? quota * validCount.data : 0
+  const estimate =
+    estimatedQuota > 0 && Number.isSafeInteger(estimatedQuota)
+      ? formatQuotaWithCurrency(estimatedQuota, { locale, abbreviate: false })
+      : '—'
+
+  const fields = (
+    <Form {...form}>
+      <form
+        id={formId}
+        onSubmit={form.handleSubmit((values) => {
+          if (!submit.isPending) submit.mutate(values)
+        })}
+      >
+        <fieldset
+          className={
+            redeemDialog ? 'grid min-w-0 gap-3 sm:grid-cols-2' : 'grid gap-3'
+          }
+          disabled={submit.isPending}
+        >
+          {isTransfer && (
+            <TextField
+              control={form.control}
+              name='target_user_id'
+              label={t('User ID')}
+              type='number'
+              required
+            />
+          )}
+          <TextField
+            control={form.control}
+            name='amount'
+            type='number'
+            step={String(getEditableQuotaStep())}
+            label={`${t('Amount')} (${getCurrencyLabel()})`}
+            required
+          />
+          {!isTransfer && (
+            <>
+              <TextField
+                control={form.control}
+                name='count'
+                label={t('Count')}
+                type='number'
+                required
+              />
+              <TextField
+                control={form.control}
+                name='expires'
+                label={t('Expiration Time')}
+                type='datetime-local'
+              />
+              <TextField
+                control={form.control}
+                name='remark'
+                label={t('Remark')}
+              />
+            </>
+          )}
+          {!isBonus && platformFundingEnabled && (
+            <FormField
+              control={form.control}
+              name='source'
+              render={({ field }) => (
+                <FormItem className={redeemDialog ? 'sm:col-span-2' : undefined}>
+                  <FormLabel>{t('Source')}</FormLabel>
+                  <Select
+                    value={field.value}
+                    onValueChange={(value) => {
+                      if (value) field.onChange(value)
+                    }}
+                    items={[
+                      {
+                        value: 'commission',
+                        label: t('Available commission'),
+                      },
+                      { value: 'platform', label: t('Platform balance') },
+                    ]}
+                  >
+                    <FormControl>
+                      <SelectTrigger className='w-full'>
+                        <SelectValue />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      <SelectItem value='commission'>
+                        {t('Available commission')}
+                      </SelectItem>
+                      <SelectItem value='platform'>
+                        {t('Platform balance')}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FormItem>
+              )}
+            />
+          )}
+          {!isBonus && !platformFundingEnabled && (
+            <p className='text-muted-foreground text-sm sm:col-span-full'>
+              {t('Funds come from available commission.')}
+            </p>
+          )}
+          {redeemDialog && (
+            <div className='bg-muted/60 flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-sm sm:col-span-2'>
+              <span className='text-muted-foreground flex items-center gap-2'>
+                <Calculator className='size-4 shrink-0' aria-hidden='true' />
+                {t('Estimated cost')}
+              </span>
+              <output className='text-end font-semibold break-all tabular-nums'>
+                {estimate}
+              </output>
+            </div>
+          )}
+          {!redeemDialog && (
+            <div>
+              <Button type='submit' className={isTransfer ? 'w-full' : undefined}>
+                {isTransfer ? t('Transfer') : t('Generate')}
+              </Button>
+            </div>
+          )}
+        </fieldset>
+      </form>
+    </Form>
+  )
+
+  const result =
+    generated !== null &&
+    (generated.length > 0 ? (
+      <div className='grid min-w-0 gap-2 rounded-lg border p-3'>
+        <p className='text-muted-foreground text-sm'>
+          {t('Copy these codes now. They are shown only once.')}
+        </p>
+        <pre className='bg-muted max-h-48 overflow-auto rounded-md p-2 text-sm'>
+          {generated.join('\n')}
+        </pre>
+        <div>
+          <CopyButton
+            value={generated.join('\n')}
+            size='sm'
+            variant='outline'
+            aria-label={t('Copy all redemption codes')}
+            notify
+          >
+            {t('Copy all redemption codes')}
+          </CopyButton>
+        </div>
+      </div>
+    ) : (
+      <p className='text-muted-foreground text-sm'>
+        {t('This batch already exists. Its codes are no longer available to copy.')}
+      </p>
+    ))
+
+  if (redeemDialog) {
+    const close = () => {
+      if (submit.isPending || verification.isActive) return
+      setGenerated(null)
+      redeemDialog.onClose()
+    }
+
+    return (
+      <>
+        <Dialog
+          open={redeemDialog.open && !verification.isActive}
+          onOpenChange={(open) => {
+            if (!open) close()
+          }}
+          title={createTitle}
+          showCloseButton={!submit.isPending}
+          footer={
+            generated === null ? (
+              <>
+                <Button
+                  type='button'
+                  variant='outline'
+                  disabled={submit.isPending}
+                  onClick={close}
+                >
+                  {t('Cancel')}
+                </Button>
+                <Button type='submit' form={formId} disabled={submit.isPending}>
+                  {t('Generate')}
+                </Button>
+              </>
+            ) : (
+              <Button type='button' disabled={submit.isPending} onClick={close}>
+                {t('Done')}
+              </Button>
+            )
+          }
+        >
+          {generated === null ? fields : result}
+        </Dialog>
+        <SecureVerificationDialog {...verification.dialogProps} />
+      </>
+    )
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -407,127 +656,8 @@ function CreditForm({
         )}
       </CardHeader>
       <CardContent className='grid gap-4'>
-        <Form {...form}>
-          <form onSubmit={form.handleSubmit((values) => submit.mutate(values))}>
-            <fieldset className='grid gap-3' disabled={submit.isPending}>
-              {platformFundingEnabled && !isBonus && (
-                <FormField
-                  control={form.control}
-                  name='source'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Source')}</FormLabel>
-                      <Select
-                        value={field.value}
-                        onValueChange={(value) => {
-                          if (value) field.onChange(value)
-                        }}
-                        items={[
-                          {
-                            value: 'commission',
-                            label: t('Available commission'),
-                          },
-                          { value: 'platform', label: t('Platform balance') },
-                        ]}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          <SelectItem value='commission'>
-                            {t('Available commission')}
-                          </SelectItem>
-                          <SelectItem value='platform'>
-                            {t('Platform balance')}
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </FormItem>
-                  )}
-                />
-              )}
-              {!isBonus && !platformFundingEnabled && (
-                <p className='text-muted-foreground text-sm'>
-                  {t('Funds come from available commission.')}
-                </p>
-              )}
-              {isTransfer && (
-                <TextField
-                  control={form.control}
-                  name='target_user_id'
-                  label={t('User ID')}
-                  type='number'
-                  required
-                />
-              )}
-              <TextField
-                control={form.control}
-                name='amount'
-                type='number'
-                step={String(getEditableQuotaStep())}
-                label={`${t('Amount')} (${getCurrencyLabel()})`}
-                required
-              />
-              {!isTransfer && (
-                <>
-                  <TextField
-                    control={form.control}
-                    name='count'
-                    label={t('Count')}
-                    type='number'
-                    required
-                  />
-                  <TextField
-                    control={form.control}
-                    name='expires'
-                    label={t('Expiration Time')}
-                    type='datetime-local'
-                  />
-                  <TextField
-                    control={form.control}
-                    name='remark'
-                    label={t('Remark')}
-                  />
-                </>
-              )}
-              <div>
-                <Button type='submit'>
-                  {isTransfer ? t('Transfer') : t('Generate')}
-                </Button>
-              </div>
-            </fieldset>
-          </form>
-        </Form>
-        {generated !== null &&
-          (generated.length > 0 ? (
-            <div className='grid gap-2 rounded-lg border p-3'>
-              <p className='text-muted-foreground text-sm'>
-                {t('Copy these codes now. They are shown only once.')}
-              </p>
-              <pre className='bg-muted max-h-48 overflow-auto rounded-md p-2 text-sm'>
-                {generated.join('\n')}
-              </pre>
-              <div>
-                <CopyButton
-                  value={generated.join('\n')}
-                  size='sm'
-                  variant='outline'
-                  aria-label={t('Copy all redemption codes')}
-                  notify
-                >
-                  {t('Copy all redemption codes')}
-                </CopyButton>
-              </div>
-            </div>
-          ) : (
-            <p className='text-muted-foreground text-sm'>
-              {t(
-                'This batch already exists. Its codes are no longer available to copy.'
-              )}
-            </p>
-          ))}
+        {fields}
+        {result}
       </CardContent>
       <SecureVerificationDialog {...verification.dialogProps} />
     </Card>

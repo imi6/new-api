@@ -41,7 +41,6 @@ const site: Subsite = {
   show_main_announcements: true,
   settlement_days: 7,
   commission_bps: 0,
-  max_markup: 3,
   withdrawals_enabled: false,
   mixed_rebates: false,
   takeover_enabled: false,
@@ -52,6 +51,54 @@ const site: Subsite = {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it('shows transfer and code history together with a separate create dialog', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        items: [
+          {
+            id: 1,
+            operation_id: 1,
+            quota: 1,
+            expires_at: 0,
+            status: 'used',
+            used_by: 2,
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 20,
+      },
+    },
+  })
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SubsiteOperatingCredit site={site} />
+    </QueryClientProvider>
+  )
+
+  expect(await screen.findByRole('table')).toBeVisible()
+  const createButton = screen.getByRole('button', {
+    name: 'Create redemption codes',
+  })
+  expect(screen.getByRole('button', { name: 'Transfer' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Generate' })).toBeNull()
+
+  await user.click(createButton)
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Create redemption codes',
+  })
+  expect(within(dialog).getByRole('button', { name: 'Generate' })).toBeVisible()
+
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(createButton).toBeVisible()
+  expect(screen.getByRole('table')).toBeVisible()
 })
 
 it.each(['standard', 'bonus'] as const)(
@@ -108,15 +155,16 @@ it.each(['standard', 'bonus'] as const)(
       </QueryClientProvider>
     )
 
-    const generate = screen.getByRole('button', { name: 'Generate' })
-    const form = generate.closest('form')
-    if (!form) throw new Error('Expected the redemption form')
-    const fields = within(form)
+    const title =
+      kind === 'bonus' ? 'Create bonus codes' : 'Create redemption codes'
     expect(get).toHaveBeenCalledWith(
       '/api/subsites/7/owner/redeem-codes',
       expect.objectContaining({ params: expect.objectContaining({ kind }) })
     )
+    let fields = within(document.body)
     if (kind === 'standard') {
+      await user.click(screen.getAllByRole('button', { name: title })[0])
+      fields = within(await screen.findByRole('dialog', { name: title }))
       await user.click(fields.getByRole('combobox', { name: 'Source' }))
       await user.click(
         await screen.findByRole('option', { name: 'Platform balance' })
@@ -131,16 +179,14 @@ it.each(['standard', 'bonus'] as const)(
     await user.type(fields.getByRole('textbox', { name: 'Remark' }), 'December')
 
     for (let attempt = 1; attempt <= 2; attempt++) {
-      await user.click(generate)
+      await user.click(screen.getByRole('button', { name: 'Generate' }))
       const dialog = await screen.findByRole('dialog', {
-        name:
-          kind === 'bonus' ? 'Create bonus codes' : 'Create redemption codes',
+        name: title,
+        description:
+          kind === 'bonus'
+            ? /^Issue 2 bonus codes worth .+ each \(.+ total\)\.$/
+            : /^Create 2 codes of .+ each using Platform balance\.$/,
       })
-      expect(dialog).toHaveAccessibleDescription(
-        kind === 'bonus'
-          ? /^Issue 2 bonus codes worth .+ each \(.+ total\)\.$/
-          : /^Create 2 codes of .+ each using Platform balance\.$/
-      )
       await user.type(
         await within(dialog).findByLabelText(
           'Authenticator code or backup code'
@@ -149,7 +195,11 @@ it.each(['standard', 'bonus'] as const)(
       )
       await user.click(within(dialog).getByRole('button', { name: 'Verify' }))
       await waitFor(() => expect(bodies).toHaveLength(attempt))
-      await waitFor(() => expect(generate).toBeEnabled())
+      if (attempt === 1) {
+        await waitFor(() =>
+          expect(screen.getByRole('button', { name: 'Generate' })).toBeEnabled()
+        )
+      }
     }
 
     expect(bodies[0]).toBe(bodies[1])
@@ -165,5 +215,12 @@ it.each(['standard', 'bonus'] as const)(
       await screen.findByRole('button', { name: 'Copy all redemption codes' })
     )
     await expect(navigator.clipboard.readText()).resolves.toBe('code-a\ncode-b')
+    if (kind === 'standard') {
+      const done = screen.getByRole('button', { name: 'Done' })
+      await waitFor(() => expect(done).toBeEnabled())
+      await user.click(done)
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(screen.getAllByRole('button', { name: title })[0]).toBeVisible()
+    }
   }
 )

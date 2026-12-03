@@ -35,12 +35,7 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 
 import type { SubsiteGroup } from '../api'
-import {
-  displayRetailRatio,
-  formatGroupRatio,
-  formatGroupSpread,
-  groupRatioCeiling,
-} from '../lib/group-pricing'
+import { formatGroupRatio, formatGroupSpread } from '../lib/group-pricing'
 
 export type OwnerPriceRow = { group: SubsiteGroup; platform: string }
 
@@ -50,7 +45,6 @@ export function OwnerGroupTable(props: {
   readOnly: boolean
   busy: boolean
   filtered: boolean
-  maxMarkup: number
   onSelect: (selection: Set<string>) => void
   onEdit: (group: SubsiteGroup, focusName: boolean) => void
   onToggle: (group: SubsiteGroup) => void
@@ -152,18 +146,7 @@ export function OwnerGroupTable(props: {
       header: t('Platform floor'),
       className: numeric,
       cellClassName: numeric,
-      cell: ({ group }) => (
-        <div className='grid gap-0.5 whitespace-nowrap'>
-          <span>{formatGroupRatio(group.base_ratio, locale)}</span>
-          <small className='text-muted-foreground'>
-            ≤{' '}
-            {formatGroupRatio(
-              groupRatioCeiling(group.base_ratio, props.maxMarkup),
-              locale
-            )}
-          </small>
-        </div>
-      ),
+      cell: ({ group }) => formatGroupRatio(group.base_ratio, locale),
     },
     {
       id: 'price',
@@ -172,14 +155,7 @@ export function OwnerGroupTable(props: {
       cellClassName: numeric,
       cell: ({ group }) => (
         <strong className='font-semibold'>
-          {formatGroupRatio(
-            displayRetailRatio(
-              group.retail_ratio,
-              group.base_ratio,
-              props.maxMarkup
-            ),
-            locale
-          )}
+          {formatGroupRatio(group.retail_ratio, locale)}
         </strong>
       ),
     },

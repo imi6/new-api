@@ -41,7 +41,6 @@ const site: Subsite = {
   show_main_announcements: true,
   settlement_days: 7,
   commission_bps: 0,
-  max_markup: 3,
   withdrawals_enabled: false,
   mixed_rebates: false,
   takeover_enabled: false,

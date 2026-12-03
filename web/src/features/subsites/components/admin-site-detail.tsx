@@ -47,13 +47,12 @@ import {
   subsites,
   subsiteKeys,
   type Subsite,
-  type SubsiteGroupImpact,
   type SubsitePolicy,
 } from '../api'
 import { subsitePolicySchema } from '../lib/schemas'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
 import { AdminSubsiteFinance } from './admin-finance'
-import { AdminSubsiteGroups, GroupPricingImpactDialog } from './admin-groups'
+import { AdminSubsiteGroups } from './admin-groups'
 import { SubsiteClosurePanel, SubsiteClosureSummary } from './closure'
 import { SubsiteDomains } from './domains'
 import { SubsiteOwnerTransferPanel } from './owner-transfer'
@@ -152,10 +151,6 @@ function SitePolicy(props: {
   const [action, setAction] = useState<
     'active' | 'suspended' | 'closed' | null
   >(null)
-  const [markupChange, setMarkupChange] = useState<{
-    body: PolicyValues
-    impact: SubsiteGroupImpact[]
-  } | null>(null)
   const closure = useQuery({
     queryKey: subsiteKeys.closure(props.site.id),
     queryFn: ({ signal }) => subsites.closure(props.site.id, signal),
@@ -166,7 +161,6 @@ function SitePolicy(props: {
     defaultValues: {
       settlement_days: props.site.settlement_days,
       commission_bps: props.site.commission_bps,
-      max_markup: props.site.max_markup,
       withdrawals_enabled: props.site.withdrawals_enabled,
       mixed_rebates: props.site.mixed_rebates,
       daily_operating_limit_units: props.site.daily_operating_limit_units,
@@ -188,24 +182,11 @@ function SitePolicy(props: {
       if (!saved) return
       if (!body.status) form.reset({ ...form.getValues(), ...body })
       setAction(null)
-      setMarkupChange(null)
       await queryClient.invalidateQueries({ queryKey: subsiteKeys.all })
       toast.success(t('Saved successfully'))
     },
   })
-  const preview = useMutation({
-    mutationFn: async (body: PolicyValues) => {
-      const impact = await subsites.adminGroupImpact(props.site.id, {
-        max_markup: body.max_markup,
-      })
-      setMarkupChange({ body, impact: impact ?? [] })
-    },
-  })
-  const readOnly =
-    props.site.status === 'closed' ||
-    update.isPending ||
-    preview.isPending ||
-    markupChange !== null
+  const readOnly = props.site.status === 'closed' || update.isPending
   const actionLabels = {
     active: t('Activate subsite'),
     suspended: t('Suspend subsite'),
@@ -258,17 +239,9 @@ function SitePolicy(props: {
           <RemoveSubsiteActions {...props} />
         </div>
         <Form {...form}>
-          <form
-            onSubmit={form.handleSubmit((input) => {
-              if (input.max_markup === props.site.max_markup) {
-                update.mutate(input)
-              } else {
-                preview.mutate(input)
-              }
-            })}
-          >
+          <form onSubmit={form.handleSubmit((input) => update.mutate(input))}>
             <fieldset disabled={readOnly} className='grid gap-4'>
-              <div className='grid gap-4 sm:grid-cols-3'>
+              <div className='grid gap-4 sm:grid-cols-2'>
                 <TextField
                   control={form.control}
                   name='settlement_days'
@@ -281,14 +254,6 @@ function SitePolicy(props: {
                   name='commission_bps'
                   label={t('Commission (basis points)')}
                   type='number'
-                  required
-                />
-                <TextField
-                  control={form.control}
-                  name='max_markup'
-                  label={t('Maximum markup multiplier')}
-                  type='number'
-                  step='any'
                   required
                 />
               </div>
@@ -381,17 +346,6 @@ function SitePolicy(props: {
           </>
         )}
       </ConfirmDialog>
-      <GroupPricingImpactDialog
-        open={markupChange !== null && !verification.isActive}
-        impact={markupChange?.impact ?? []}
-        isLoading={update.isPending}
-        onOpenChange={(open) => {
-          if (!open && !update.isPending) setMarkupChange(null)
-        }}
-        handleConfirm={() => {
-          if (markupChange) update.mutate(markupChange.body)
-        }}
-      />
       <SecureVerificationDialog {...verification.dialogProps} />
     </Card>
   )

@@ -3,11 +3,14 @@ package model
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+const maxSubsiteReferralRateBPS = 10000
 
 type SubsiteReferralUserRate struct {
 	SiteID  int `gorm:"primaryKey;autoIncrement:false"`
@@ -16,11 +19,14 @@ type SubsiteReferralUserRate struct {
 }
 
 type SubsiteReferralSettings struct {
-	Authorized bool  `json:"authorized"`
-	Enabled    bool  `json:"enabled"`
-	RateBPS    *int  `json:"rate_bps"`
-	MaxRateBPS int   `json:"max_rate_bps"`
-	Version    int64 `json:"version"`
+	Authorized               bool  `json:"authorized"`
+	Enabled                  bool  `json:"enabled"`
+	RateBPS                  *int  `json:"rate_bps"`
+	BaseRateBPS              int   `json:"base_rate_bps"`
+	MaxRateBPS               int   `json:"max_rate_bps"`
+	Version                  int64 `json:"version"`
+	AvailableCommissionUnits int64 `json:"available_commission_units"`
+	OwnerAvailableQuota      int   `json:"owner_available_quota"`
 }
 
 type SubsiteReferralUpdate struct {
@@ -93,27 +99,42 @@ func ListMySubsiteReferralRecords(ctx context.Context, siteID, userID int, page 
 	return nil
 }
 
+// SubsitePlatformRebateBPS 将主站的邀请返利百分比转换为分站结算使用的基点。
+func SubsitePlatformRebateBPS() int {
+	common.OptionMapRWMutex.RLock()
+	percent := common.AffiliateRebatePercent
+	common.OptionMapRWMutex.RUnlock()
+	if math.IsNaN(percent) || percent <= 0 || percent > 100 {
+		return 0
+	}
+	return int(math.Round(percent * 100))
+}
+
+func (policy SubsiteRewardPolicy) referralBudgetAuthorized() bool {
+	return policy.ConsumeRebateDailyLimit > 0 && policy.ConsumeRebateTotalLimit >= policy.ConsumeRebateDailyLimit
+}
+
 func (policy SubsiteRewardPolicy) referralsEnabled() bool {
-	return (policy.ReferralPaused == nil || !*policy.ReferralPaused) && policy.ConsumeRebateBPS > 0 && policy.ConsumeRebateDailyLimit > 0 && policy.ConsumeRebateTotalLimit > 0
+	return (policy.ReferralPaused == nil || !*policy.ReferralPaused) && policy.referralBudgetAuthorized()
 }
 
 func (policy SubsiteRewardPolicy) ReferralsEnabled(site *Subsite) bool {
 	return site.MixedRebates && site.Status == SubsiteActive && policy.referralsEnabled()
 }
 
-func effectiveSubsiteReferralRate(tx *gorm.DB, policy *SubsiteRewardPolicy, userID int) (int, error) {
+func effectiveSubsiteReferralRate(tx *gorm.DB, policy *SubsiteRewardPolicy, userID, baseRateBPS int) (int, error) {
 	var userRate SubsiteReferralUserRate
 	err := tx.Where("site_id = ? AND user_id = ?", policy.SiteID, userID).Take(&userRate).Error
 	if err == nil {
-		return min(userRate.RateBPS, policy.ConsumeRebateBPS), nil
+		return min(max(userRate.RateBPS, 0), maxSubsiteReferralRateBPS), nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return 0, err
 	}
 	if policy.ReferralRateBPS != nil {
-		return min(*policy.ReferralRateBPS, policy.ConsumeRebateBPS), nil
+		return min(max(*policy.ReferralRateBPS, 0), maxSubsiteReferralRateBPS), nil
 	}
-	return policy.ConsumeRebateBPS, nil
+	return baseRateBPS, nil
 }
 
 // InsertSubsiteRegistrant 在站点锁下写入邀请归属，渠道登录沿用同一解析规则。
@@ -165,10 +186,32 @@ func GetOwnedSubsiteReferralSettings(ctx context.Context, siteID, actorID int) (
 	if err != nil {
 		return nil, err
 	}
-	authorized := site.MixedRebates && policy.ConsumeRebateBPS > 0 && policy.ConsumeRebateDailyLimit > 0 &&
-		policy.ConsumeRebateTotalLimit >= policy.ConsumeRebateDailyLimit && common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false)
-	return &SubsiteReferralSettings{Authorized: authorized, Enabled: authorized && policy.referralsEnabled(),
-		RateBPS: policy.ReferralRateBPS, MaxRateBPS: policy.ConsumeRebateBPS, Version: policy.Version}, nil
+	authorized := site.MixedRebates && policy.referralBudgetAuthorized() && common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false)
+	settings := &SubsiteReferralSettings{
+		Authorized:  authorized,
+		Enabled:     authorized && policy.referralsEnabled(),
+		RateBPS:     policy.ReferralRateBPS,
+		BaseRateBPS: SubsitePlatformRebateBPS(),
+		MaxRateBPS:  maxSubsiteReferralRateBPS,
+		Version:     policy.Version,
+	}
+	if !authorized {
+		return settings, nil
+	}
+	commissionUnits, err := subsiteAvailableCommissionUnits(tx, siteID, actorID)
+	if err != nil {
+		return nil, err
+	}
+	settings.AvailableCommissionUnits = max(0, commissionUnits)
+	if !SubsitePlatformFundingAvailable() {
+		return settings, nil
+	}
+	var owner User
+	if err := tx.Select("quota", "unpaid_quota_balance").Where("id = ? AND status = ? AND home_site_id = 0", actorID, common.UserStatusEnabled).Find(&owner).Error; err != nil {
+		return nil, err
+	}
+	settings.OwnerAvailableQuota = max(0, owner.Quota-max(0, owner.UnpaidQuotaBalance))
+	return settings, nil
 }
 
 func ListOwnedSubsiteReferralMembers(ctx context.Context, siteID, actorID int, username string, page *common.PageInfo) error {
@@ -218,7 +261,7 @@ func ListOwnedSubsiteReferralMembers(ctx context.Context, siteID, actorID int, u
 
 func UpdateOwnedSubsiteReferral(ctx context.Context, siteID, actorID, userID int, input SubsiteReferralUpdate) error {
 	if siteID <= 0 || actorID <= 0 || userID < 0 || input.Version <= 0 || input.Version >= common.MaxWalletQuota ||
-		(userID == 0) != (input.Enabled != nil) || input.RateBPS != nil && (*input.RateBPS < 0 || *input.RateBPS > 10000) {
+		(userID == 0) != (input.Enabled != nil) || input.RateBPS != nil && (*input.RateBPS < 0 || *input.RateBPS > maxSubsiteReferralRateBPS) {
 		return ErrSubsiteInvalidFinance
 	}
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -231,11 +274,8 @@ func UpdateOwnedSubsiteReferral(ctx context.Context, siteID, actorID, userID int
 			return err
 		}
 		if !site.MixedRebates || !common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false) || site.Status == SubsiteSuspended || site.Status == SubsiteClosed ||
-			policy.ConsumeRebateBPS == 0 || policy.ConsumeRebateDailyLimit == 0 || policy.ConsumeRebateTotalLimit < policy.ConsumeRebateDailyLimit || policy.Version != input.Version {
+			!policy.referralBudgetAuthorized() || policy.Version != input.Version {
 			return ErrSubsiteConflict
-		}
-		if input.RateBPS != nil && *input.RateBPS > policy.ConsumeRebateBPS {
-			return ErrSubsiteInvalidFinance
 		}
 		changes := map[string]any{"version": policy.Version + 1}
 		audit := SubsiteAudit{SiteID: siteID, ActorID: actorID, SubjectID: siteID, Action: "referral_policy"}
@@ -283,7 +323,7 @@ func GetSubsiteReferralSummary(ctx context.Context, site *Subsite, userID int, c
 	summary := SubsiteReferralSummary{Enabled: commerceEnabled && policy.ReferralsEnabled(site)}
 	if summary.Enabled {
 		summary.InviteCode = user.AffCode
-		summary.EffectiveRateBPS, err = effectiveSubsiteReferralRate(db, policy, userID)
+		summary.EffectiveRateBPS, err = effectiveSubsiteReferralRate(db, policy, userID, SubsitePlatformRebateBPS())
 		if err != nil {
 			return nil, err
 		}
@@ -291,7 +331,7 @@ func GetSubsiteReferralSummary(ctx context.Context, site *Subsite, userID int, c
 	if err := db.Model(&User{}).Where("home_site_id = ? AND inviter_id = ?", site.ID, userID).Count(&summary.Invitees).Error; err != nil {
 		return nil, err
 	}
-	// 待清算与冻结的金额以提议额度展示，实际返利受佣金差额及预算约束。
+	// 待清算与冻结的金额以提议额度展示，实际返利受预算和站长补贴资金约束。
 	var totals struct {
 		CreditedQuota, PendingQuota, FrozenQuota, UnrecoveredQuota int64
 	}
