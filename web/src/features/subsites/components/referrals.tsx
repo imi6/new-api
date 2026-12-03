@@ -59,6 +59,7 @@ import {
   type SubsiteReferralSettings,
 } from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
+import { SubsiteReferralRequirementsCard } from './referral-requirements'
 import { SubsiteTable } from './subsite-table'
 
 const referralKey = (siteId: number) =>
@@ -277,6 +278,9 @@ function ReferralSettings({
           />
         )}
       </div>
+      {settings.authorized && settings.requirements && (
+        <SubsiteReferralRequirementsCard requirements={settings.requirements} />
+      )}
       {settings.authorized && (
         <Card
           className='min-w-0'

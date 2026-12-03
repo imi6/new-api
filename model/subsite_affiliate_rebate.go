@@ -11,6 +11,7 @@ import (
 )
 
 const subsiteReferralReward = "consume_rebate"
+const subsiteReferralEligibilityRetrySeconds = 5 * 60
 
 type subsiteRebateWalletChanges map[int]struct{}
 
@@ -43,6 +44,8 @@ type SubsiteInvitationRebate struct {
 	OwnerCommissionTransferID int64  `gorm:"type:bigint;not null;default:0"`
 	OwnerCommissionUnits      int64  `gorm:"type:bigint;not null;default:0"`
 	OwnerPlatformQuota        int    `gorm:"type:bigint;not null;default:0"`
+	DownstreamMinimum         *int   `json:"-" gorm:"type:bigint"`
+	EligibilityCheckAt        int64  `json:"-" gorm:"type:bigint;not null;default:0;index"`
 }
 
 // reverseSubsiteRebateTx 只收回原奖励批次中尚可用的余额，已占用或已花掉的部分单独记损失。
@@ -171,11 +174,7 @@ func snapshotSubsiteRebateTx(tx *gorm.DB, hold *SubsiteWalletHold) error {
 	return nil
 }
 
-func recordSubsiteRebateTx(tx *gorm.DB, hold *SubsiteWalletHold, entry *SubsiteCommissionEntry, paidQuota int, group string) error {
-	if hold.RebateInviterID <= 0 || hold.RebateBPS <= 0 || paidQuota <= 0 || !IsGroupRebateEligible(group) {
-		return nil
-	}
-	quota := int(subsiteProportion(int64(paidQuota), int64(hold.RebateBPS), 10000))
+func recordSubsiteRebateTx(tx *gorm.DB, hold *SubsiteWalletHold, entry *SubsiteCommissionEntry, quota, downstreamMinimum int) error {
 	if quota == 0 {
 		return nil
 	}
@@ -185,6 +184,7 @@ func recordSubsiteRebateTx(tx *gorm.DB, hold *SubsiteWalletHold, entry *SubsiteC
 	if hold.RebatePlatformFunded {
 		record.RequestedBPS = hold.RebateBPS
 		record.PlatformBPS = min(hold.RebatePlatformBPS, hold.RebateBPS)
+		record.DownstreamMinimum = &downstreamMinimum
 	}
 	return tx.Create(&record).Error
 }
@@ -231,11 +231,27 @@ func grantSubsiteRebateTx(tx *gorm.DB, entry *SubsiteCommissionEntry, availableU
 	quota := 0
 	var units int64
 	if ceiling > 0 && count == 1 {
+		var site Subsite
 		daily, total, err := subsiteRewardUsage(tx, row.SiteID, subsiteReferralReward, row.BusinessDate)
 		if err != nil {
 			return 0, false, err
 		}
 		quota = int(max(0, min(int64(ceiling), int64(row.DailyLimit)-daily, int64(row.TotalLimit)-total)))
+		if quota > 0 && row.DownstreamMinimum != nil {
+			if err := tx.Select("status", "owner_id").First(&site, row.SiteID).Error; err != nil {
+				return 0, false, err
+			}
+			if site.Status == SubsiteClosed {
+				// 接管完成后，原分站钱包不能再次迁移。
+				var accepted int64
+				if err := tx.Model(&SubsiteTakeover{}).Where("site_id = ? AND user_id = ?", row.SiteID, row.InviterID).Count(&accepted).Error; err != nil {
+					return 0, false, err
+				}
+				if accepted > 0 {
+					quota = 0
+				}
+			}
+		}
 		if quota > 0 {
 			wallet, err := lockSubsiteWallet(tx, row.SiteID, row.InviterID, true)
 			if err != nil {
@@ -245,10 +261,31 @@ func grantSubsiteRebateTx(tx *gorm.DB, entry *SubsiteCommissionEntry, availableU
 		}
 		if row.RequestedBPS > 0 && quota > 0 {
 			baseQuota := min(quota, int(subsiteProportion(int64(paidQuota), int64(row.PlatformBPS), 10000)))
+			originalOwner := row.DownstreamMinimum == nil || site.OwnerID == entry.OwnerID
+			if row.DownstreamMinimum != nil {
+				eligibilityQuota := quota
+				if !originalOwner {
+					// 交接后不再从原站长扣款，按平台承担部分检查发放资格。
+					eligibilityQuota = baseQuota
+				}
+				if eligibilityQuota > 0 {
+					eligible, err := subsiteRebatePayoutEligible(tx, &row, eligibilityQuota, now)
+					if err != nil {
+						return 0, false, err
+					}
+					if !eligible {
+						err := tx.Model(&row).Update("eligibility_check_at", now+subsiteReferralEligibilityRetrySeconds).Error
+						return 0, true, err
+					}
+				}
+			}
 			if quota > baseQuota {
-				funded, err := debitSubsiteRebateSupplement(tx, entry, &row, quota-baseQuota, now, walletChanges)
-				if err != nil {
-					return 0, false, err
+				funded := false
+				if originalOwner {
+					funded, err = debitSubsiteRebateSupplement(tx, entry, &row, quota-baseQuota, now, walletChanges)
+					if err != nil {
+						return 0, false, err
+					}
 				}
 				if !funded {
 					quota = baseQuota
@@ -275,7 +312,7 @@ func grantSubsiteRebateTx(tx *gorm.DB, entry *SubsiteCommissionEntry, availableU
 		}
 	}
 	err := tx.Model(&row).Updates(map[string]any{
-		"grant_quota": quota, "grant_units": units, "finished_at": now, "grant_paid_quota": paidQuota,
+		"grant_quota": quota, "grant_units": units, "finished_at": now, "grant_paid_quota": paidQuota, "eligibility_check_at": 0,
 		"owner_commission_transfer_id": row.OwnerCommissionTransferID, "owner_commission_units": row.OwnerCommissionUnits,
 		"owner_platform_quota": row.OwnerPlatformQuota,
 	}).Error
@@ -283,6 +320,31 @@ func grantSubsiteRebateTx(tx *gorm.DB, entry *SubsiteCommissionEntry, availableU
 		return 0, true, err
 	}
 	return units, true, err
+}
+
+// subsiteRebatePayoutEligible 保留每笔返利与原消费的对应关系，满足门槛和近七日上限后整笔入账。
+func subsiteRebatePayoutEligible(tx *gorm.DB, row *SubsiteInvitationRebate, quota int, now int64) (bool, error) {
+	windowStart := affiliateRebateWindowStart()
+	if *row.DownstreamMinimum > 0 {
+		total, _, err := subsiteReferralPaidConsumption(tx, row.SiteID, row.InviteeID, windowStart, now)
+		if err != nil || total < *row.DownstreamMinimum {
+			return false, err
+		}
+	}
+	total, recent, err := subsiteReferralPaidConsumption(tx, row.SiteID, row.InviterID, windowStart, now)
+	if err != nil || total < subsiteReferralRequirements().UpstreamMinimum || recent == 0 {
+		return false, err
+	}
+	policy, err := readSubsiteRewardPolicy(tx, row.SiteID)
+	if err != nil {
+		return false, err
+	}
+	rate, err := effectiveSubsiteReferralRate(tx, policy, row.InviterID, SubsitePlatformRebateBPS())
+	if err != nil {
+		return false, err
+	}
+	remaining, err := subsiteReferralWeeklyAllowance(tx, row.SiteID, row.InviterID, rate, recent, windowStart, now)
+	return remaining >= quota, err
 }
 
 // subsiteClearedRebateQuota 只计仍保有已清算净收入的原实付分配，排除赠金及已冲回部分。
