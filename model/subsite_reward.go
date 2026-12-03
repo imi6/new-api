@@ -27,6 +27,7 @@ type SubsiteRewardPolicy struct {
 	Checkin                 SubsiteRewardRule `json:"checkin" gorm:"embedded;embeddedPrefix:checkin_"`
 	TelegramTrial           SubsiteRewardRule `json:"telegram_trial" gorm:"embedded;embeddedPrefix:telegram_trial_"`
 	ConsumeRebateBPS        int               `json:"consume_rebate_bps" gorm:"not null;default:0"`
+	BaseRateBPS             int               `json:"base_rate_bps" gorm:"-"`
 	ConsumeRebateDailyLimit int               `json:"consume_rebate_daily_limit" gorm:"type:bigint;not null;default:0"`
 	ConsumeRebateTotalLimit int               `json:"consume_rebate_total_limit" gorm:"type:bigint;not null;default:0"`
 	ReferralPaused          *bool             `json:"-"`
@@ -46,7 +47,12 @@ type SubsiteRewardGrant struct {
 }
 
 func GetSubsiteRewardPolicy(siteID int) (*SubsiteRewardPolicy, error) {
-	return readSubsiteRewardPolicy(DB, siteID)
+	policy, err := readSubsiteRewardPolicy(DB, siteID)
+	if err != nil {
+		return nil, err
+	}
+	policy.BaseRateBPS = SubsitePlatformRebateBPS()
+	return policy, nil
 }
 
 func readSubsiteRewardPolicy(tx *gorm.DB, siteID int) (*SubsiteRewardPolicy, error) {
@@ -96,9 +102,8 @@ func SaveSubsiteRewardPolicy(siteID, actor int, policy SubsiteRewardPolicy) erro
 	if siteID <= 0 || actor <= 0 || policy.Version < 0 || policy.Version >= common.MaxWalletQuota {
 		return ErrSubsiteInvalidFinance
 	}
-	if policy.ConsumeRebateBPS < 0 || policy.ConsumeRebateBPS > 10000 || policy.ConsumeRebateDailyLimit < 0 ||
-		policy.ConsumeRebateTotalLimit < policy.ConsumeRebateDailyLimit || policy.ConsumeRebateTotalLimit > common.MaxWalletQuota ||
-		policy.ConsumeRebateBPS > 0 && policy.ConsumeRebateDailyLimit == 0 {
+	if policy.ConsumeRebateBPS < 0 || policy.ConsumeRebateBPS > maxSubsiteReferralRateBPS || policy.ConsumeRebateDailyLimit < 0 ||
+		policy.ConsumeRebateTotalLimit < policy.ConsumeRebateDailyLimit || policy.ConsumeRebateTotalLimit > common.MaxWalletQuota {
 		return ErrSubsiteInvalidFinance
 	}
 	for _, rule := range []SubsiteRewardRule{policy.Checkin, policy.TelegramTrial} {
@@ -124,6 +129,7 @@ func SaveSubsiteRewardPolicy(siteID, actor int, policy SubsiteRewardPolicy) erro
 			return ErrSubsiteConflict
 		}
 		policy.SiteID, policy.Version = siteID, current.Version+1
+		policy.ConsumeRebateBPS = current.ConsumeRebateBPS
 		policy.ReferralPaused, policy.ReferralRateBPS = current.ReferralPaused, current.ReferralRateBPS
 		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&policy).Error; err != nil {
 			return err

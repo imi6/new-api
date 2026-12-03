@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { maxSubsiteGroupRatio } from './group-pricing'
+
 const siteName = z.string().trim().min(1, 'Required').max(128)
 const siteSlug = z
   .string()
@@ -82,7 +84,6 @@ function validLogoURL(value: string) {
 export const subsitePolicySchema = z.object({
   settlement_days: z.number().int().min(0).max(365),
   commission_bps: z.number().int().min(0).max(10000),
-  max_markup: z.number().min(1).max(100),
   withdrawals_enabled: z.boolean(),
   mixed_rebates: z.boolean(),
   daily_operating_limit_units: z
@@ -115,7 +116,7 @@ export const ownerGroupSchema = z.object({
       'Group descriptions can use up to 512 UTF-8 bytes.'
     ),
   enabled: z.boolean(),
-  retail_ratio: z.number().positive().max(100000),
+  retail_ratio: z.number().positive().max(maxSubsiteGroupRatio),
   sort_order: z.number().int().optional(),
 })
 
