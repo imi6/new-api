@@ -565,6 +565,40 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 			assert.Equal(t, wantStatus, response.Code, path)
 		}
 	})
+	t.Run("分站开票仅开放用户接口，停止商业服务后仍可取消已有申请", func(t *testing.T) {
+		for _, commercial := range []string{"true", "false"} {
+			t.Setenv("SUBSITE_COMMERCE_ENABLED", commercial)
+			boundary, err := middleware.SubsiteBoundaryFromEnvironment()
+			require.NoError(t, err)
+			engine := gin.New()
+			engine.Use(boundary)
+			for _, tc := range []struct {
+				method, route string
+				allowed       bool
+			}{
+				{http.MethodGet, "/api/invoice/config", commercial == "true"},
+				{http.MethodGet, "/api/invoice/orders", commercial == "true"},
+				{http.MethodPost, "/api/invoice", commercial == "true"},
+				{http.MethodPost, "/api/invoice/:id/pay", commercial == "true"},
+				{http.MethodPost, "/api/invoice/:id/cancel", true},
+				{http.MethodGet, "/api/invoice/admin", false},
+				{http.MethodPost, "/api/invoice/epay/notify", false},
+			} {
+				engine.Handle(tc.method, tc.route, middleware.UserAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+				path := strings.Replace(tc.route, ":id", "1", 1)
+				req := httptest.NewRequest(tc.method, "https://site.example.com"+path, nil)
+				req.Header.Set("Authorization", "Bearer "+access)
+				req.Header.Set("Origin", "https://site.example.com")
+				response := httptest.NewRecorder()
+				engine.ServeHTTP(response, req)
+				if tc.allowed {
+					assert.Equal(t, http.StatusNoContent, response.Code, tc.route)
+				} else {
+					assert.Equal(t, http.StatusServiceUnavailable, response.Code, tc.route)
+				}
+			}
+		}
+	})
 	profile := request(http.MethodGet, "site.example.com", "/api/user/self", "", access, nil)
 	require.Equal(t, http.StatusOK, profile.Code)
 	assert.Equal(t, gjson.False, gjson.GetBytes(profile.Body.Bytes(), "data.subsite_after_sales_only").Type)
