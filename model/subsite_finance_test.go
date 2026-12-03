@@ -53,7 +53,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			common.SetLogDatabaseType(database)
 			common.QuotaPerUnit, common.RedisEnabled, common.BatchUpdateEnabled = 1, false, false
 			initCol()
-			models := []any{&User{}, &Option{}, &TopUp{}, &Log{}, &Subsite{}, &SubsiteApplication{}, &SubsiteOpeningFee{}, &SubsiteAudit{}, &SubsiteNotice{}, &SubsiteDomain{}, &SubsiteDomainCooldown{}, &GroupCacheStat{}, &PerfMetric{},
+			models := []any{&User{}, &Option{}, &TopUp{}, &Redemption{}, &Log{}, &Subsite{}, &SubsiteApplication{}, &SubsiteOpeningFee{}, &SubsiteAudit{}, &SubsiteNotice{}, &SubsiteDomain{}, &SubsiteDomainCooldown{}, &GroupCacheStat{}, &PerfMetric{},
 				&SubsiteOwnerTransfer{}, &SubsiteGroup{}, &SubsiteUserGroup{}, &SubsiteOAuthIdentity{}, &Announcement{}, &AnnouncementRead{},
 				&GroupWatch{}, &GroupWatchEvent{}, &SupportTicket{}, &Task{}, &SubsiteTaskBillingLogDelivery{}, &QuotaData{}, &Channel{},
 				&SubsiteSupplyGroup{}, &SubsiteSupplyAccount{}, &SubsiteSupplyMembership{},
@@ -702,17 +702,17 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NotNil(t, defaultSettings.DefaultMixedRebates)
 			assert.False(t, *defaultSettings.DefaultMixedRebates)
 			applicant := createRebateTestUser(t, "applicant", User{Quota: 15, UnpaidQuotaBalance: 2})
-			// 历史充值显示在总额中，免开站费按已核实本金判断。
+			// 历史支付本金和兑换码到账同时计入门槛，赠送额度不计入。
 			require.NoError(t, db.Model(historical).Update("user_id", applicant.Id).Error)
 			require.NoError(t, db.Create(&[]TopUp{
 				{UserId: applicant.Id, TradeNo: "applicant-legacy-stripe", Status: common.TopUpStatusSuccess,
-					PaymentMethod: PaymentMethodStripe, Amount: 300, Money: 3.25},
+					PaymentMethod: PaymentMethodStripe, Money: 3.25},
 				{UserId: applicant.Id, TradeNo: "applicant-legacy-creem", Status: common.TopUpStatusSuccess,
 					PaymentProvider: PaymentProviderCreem, Amount: 5, Money: 2},
 				{UserId: applicant.Id, TradeNo: "applicant-legacy-epay", Status: common.TopUpStatusSuccess,
 					PaymentMethod: "wxpay", Amount: 8, Money: 56},
 				{UserId: applicant.Id, TradeNo: "applicant-subscription", Status: common.TopUpStatusSuccess,
-					PaymentMethod: PaymentMethodStripe, Amount: 4, Money: 40},
+					PaymentMethod: PaymentMethodStripe, Money: 40},
 				{UserId: applicant.Id, TradeNo: "applicant-failed", Status: common.TopUpStatusFailed, Amount: 1000},
 				{UserId: applicant.Id, TradeNo: "applicant-pending", Status: common.TopUpStatusPending, Amount: 1000},
 				{UserId: applicant.Id, SiteID: site.ID, TradeNo: "applicant-subsite-payment",
@@ -721,10 +721,23 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			}).Error)
 			require.NoError(t, db.Create(&SubscriptionOrder{UserId: applicant.Id, TradeNo: "applicant-subscription",
 				PaymentMethod: PaymentMethodStripe, Money: 40, Status: common.TopUpStatusSuccess}).Error)
+			redemptions := []Redemption{
+				{Key: "applicant-redeemed", UsedUserId: applicant.Id, Quota: 10, RedeemedTime: 1, Status: common.RedemptionCodeStatusUsed},
+				{Key: "applicant-redeemed-archived", UsedUserId: applicant.Id, Quota: 30, RedeemedTime: 2, Status: common.RedemptionCodeStatusUsed},
+				{Key: "another-user-redeemed", UsedUserId: member.Id, Quota: 100, RedeemedTime: 2, Status: common.RedemptionCodeStatusUsed},
+				{Key: "applicant-not-redeemed", UserId: applicant.Id, Quota: 100, Status: common.RedemptionCodeStatusEnabled},
+			}
+			require.NoError(t, db.Create(&redemptions).Error)
+			require.NoError(t, db.Delete(&redemptions[1]).Error)
 			const historicalRechargeQuota = 116
+			const historicalRedeemedQuota = 40
+			const historicalEligibleQuota = historicalRechargeQuota + historicalRedeemedQuota
+			const applicationThreshold = historicalEligibleQuota + 2
 			historicalOffer, err := GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
 			require.NoError(t, err)
 			assert.Equal(t, historicalRechargeQuota, historicalOffer.TotalPaidQuota)
+			assert.Equal(t, historicalRedeemedQuota, historicalOffer.RedeemedQuota)
+			assert.Equal(t, historicalEligibleQuota, historicalOffer.EligibleRechargeQuota)
 			input := SubsiteApplication{UserID: applicant.Id, Name: "Applicant", Slug: "applicant",
 				Contact: "applicant@example.com", Reason: "  " + strings.Repeat("申请🚀", 333) + "站\n",
 				RequestID: new("6a73dc90-31b7-4d02-8d6b-a19f1c241505")}
@@ -741,7 +754,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 					common.BatchUpdateEnabled, common.SubsiteSQLWalletEnabled = previousBatch, previousSQLWallet
 				})
 				require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, SubsiteApplicationFeeSettings{
-					ApplicationEnabled: new(true), AutomaticApproval: new(false), Enabled: true, FeeQuota: 5, MinimumPaidQuota: 20,
+					ApplicationEnabled: new(true), AutomaticApproval: new(false), Enabled: true, FeeQuota: 5, MinimumPaidQuota: applicationThreshold,
 				}))
 				saved, err := GetSubsiteApplicationFeeSettings(ctx)
 				require.NoError(t, err)
@@ -750,7 +763,9 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				paidOffer, err := GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
 				require.NoError(t, err)
 				assert.Equal(t, historicalRechargeQuota, paidOffer.TotalPaidQuota)
-				assert.Zero(t, paidOffer.VerifiedPaidQuota)
+				assert.Equal(t, historicalRedeemedQuota, paidOffer.RedeemedQuota)
+				assert.Equal(t, historicalEligibleQuota, paidOffer.EligibleRechargeQuota)
+				assert.Equal(t, historicalEligibleQuota, paidOffer.VerifiedPaidQuota)
 				assert.Equal(t, 5, paidOffer.ChargeQuota)
 				assert.False(t, paidOffer.CanApply)
 				blocked := input
@@ -770,9 +785,12 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 					UserId: exempt.Id, TradeNo: "exempt-payment", Status: common.TopUpStatusSuccess, VerifiedPaidQuota: 20,
 					PaymentProvider: PaymentProviderEpay, Amount: 25,
 				}).Error)
+				require.NoError(t, db.Create(&Redemption{Key: "exempt-redeemed", UsedUserId: exempt.Id,
+					Quota: applicationThreshold - 20, RedeemedTime: 1, Status: common.RedemptionCodeStatusUsed}).Error)
 				freeOffer, err := GetSubsiteApplicationFeeOffer(ctx, exempt.Id)
 				require.NoError(t, err)
 				assert.Equal(t, 20, freeOffer.TotalPaidQuota)
+				assert.Equal(t, applicationThreshold, freeOffer.EligibleRechargeQuota)
 				assert.True(t, freeOffer.CanApply)
 				assert.Zero(t, freeOffer.ChargeQuota)
 				freeApplication := SubsiteApplication{UserID: exempt.Id, Name: "Exempt", Slug: "exempt"}
@@ -780,7 +798,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				require.NotNil(t, freeApplication.Fee)
 				assert.Equal(t, SubsitePending, freeApplication.Status)
 				assert.Equal(t, "waived", freeApplication.Fee.Status)
-				assert.Equal(t, 20, freeApplication.Fee.VerifiedPaidQuota)
+				assert.Equal(t, applicationThreshold, freeApplication.Fee.VerifiedPaidQuota)
 
 				common.SubsiteSQLWalletEnabled = true
 				paidOffer, err = GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
@@ -888,7 +906,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			rechargedOffer, err := GetSubsiteApplicationFeeOffer(ctx, applicant.Id)
 			require.NoError(t, err)
 			assert.Equal(t, historicalRechargeQuota+20, rechargedOffer.TotalPaidQuota)
-			assert.Equal(t, 20, rechargedOffer.VerifiedPaidQuota)
+			assert.Equal(t, historicalEligibleQuota+20, rechargedOffer.EligibleRechargeQuota)
 			assert.Zero(t, rechargedOffer.ChargeQuota)
 			var mainLog Log
 			require.NoError(t, LOG_DB.Where("user_id = ? AND type = ?", applicant.Id, LogTypeTopup).First(&mainLog).Error)
@@ -896,7 +914,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			application = SubsiteApplication{UserID: applicant.Id, Name: "Applicant", Slug: "applicant"}
 			require.NoError(t, SubmitSubsiteApplication(ctx, &application, false, 0, ""))
 			assert.Equal(t, "waived", application.Fee.Status)
-			assert.Equal(t, 20, application.Fee.VerifiedPaidQuota)
+			assert.Equal(t, historicalEligibleQuota+20, application.Fee.VerifiedPaidQuota)
 			verifyAutomaticSubsiteApproval(t, db, owner.Id, application)
 
 			unusedCodes, err := CreateSubsiteRedeemCodes(site.ID, owner.Id, 1, 1, 0, "platform", "closure-code", "")
