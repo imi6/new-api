@@ -38,6 +38,7 @@ func registerSubsiteRoutes(api *gin.RouterGroup) {
 	admin.GET("/applications", controller.AdminListSubsiteApplications)
 	admin.GET("/application-fee", controller.AdminGetSubsiteApplicationFee)
 	admin.GET("/:id", controller.AdminGetSubsite)
+	admin.GET("/:id/users", controller.AdminListSubsiteUsers)
 	admin.GET("/:id/supply", controller.AdminListSubsiteSupply)
 	admin.GET("/:id/audit", controller.AdminSubsiteAudit)
 	admin.GET("/:id/withdrawals", controller.ListSubsiteWithdrawals)
