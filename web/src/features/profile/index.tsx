@@ -39,11 +39,15 @@ import { useProfile } from './hooks'
 export function Profile() {
   const { t } = useTranslation()
   const { profile, loading, refreshProfile } = useProfile()
-  const { status } = useStatus()
+  const { status, isPlaceholderData, error } = useStatus()
   const user = useAuthStore((s) => s.auth.user)
   const afterSalesOnly = user?.subsite_after_sales_only === true
+  const siteStatus = isPlaceholderData || error ? null : status
+  const platformSettingsAvailable = Boolean(siteStatus && !siteStatus.subsite_id)
 
-  const checkinEnabled = status?.checkin_enabled === true
+  const checkinEnabled =
+    siteStatus?.checkin_enabled === true &&
+    (!siteStatus.subsite_id || siteStatus.subsite_commerce_enabled === true)
   const turnstileEnabled = !!(
     status?.turnstile_check && status?.turnstile_site_key
   )
@@ -79,8 +83,7 @@ export function Profile() {
                     </AlertDescription>
                   </Alert>
                 )}
-                {status &&
-                  (status.subsite_id ?? 0) === 0 &&
+                {platformSettingsAvailable &&
                   profile &&
                   (profile.home_site_id ?? 0) > 0 && (
                     <SubsiteTakeoverCard
@@ -88,7 +91,7 @@ export function Profile() {
                       onAccepted={() => void refreshProfile()}
                     />
                   )}
-                {!afterSalesOnly && (
+                {!afterSalesOnly && platformSettingsAvailable && (
                   <ProfileSettingsCard
                     profile={profile}
                     loading={loading}

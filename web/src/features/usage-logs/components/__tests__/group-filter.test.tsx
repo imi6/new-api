@@ -36,6 +36,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { STATUS_QUERY_KEY, type StatusData } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CommonLogsFilterBar } from '../common-logs-filter-bar'
@@ -64,7 +65,8 @@ async function renderFilter(
   groups: Record<string, { desc: string; ratio: number }> | null = {
     default: { desc: '', ratio: 1 },
     premium: { desc: '', ratio: 2 },
-  }
+  },
+  status: StatusData = {}
 ) {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/self/groups' || url === '/api/group/') {
@@ -93,6 +95,7 @@ async function renderFilter(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+  client.setQueryData(STATUS_QUERY_KEY, status)
   render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
@@ -154,15 +157,25 @@ it('loads all groups in the administrator view', async () => {
   expect(api.get).not.toHaveBeenCalledWith('/api/user/self/groups')
 })
 
-it('filters historical groups in the after-sales view without loading commercial groups', async () => {
+it.each([
+  { site: 'platform after-sales', afterSalesOnly: true, status: {} },
+  {
+    site: 'subsite with commerce disabled',
+    afterSalesOnly: false,
+    status: { subsite_id: 7, subsite_commerce_enabled: false },
+  },
+])('filters historical groups without loading commercial groups on the $site', async ({
+  afterSalesOnly,
+  status,
+}) => {
   useAuthStore.getState().auth.setUser({
     id: 5,
     username: 'subsite-member',
     role: 1,
     home_site_id: 7,
-    subsite_after_sales_only: true,
+    subsite_after_sales_only: afterSalesOnly,
   })
-  const router = await renderFilter()
+  const router = await renderFilter('/usage-logs/common', undefined, status)
   await userEvent.type(screen.getByRole('combobox', { name: 'Group' }), 'legacy')
   await userEvent.click(screen.getByRole('button', { name: 'Search' }))
   await waitFor(() =>

@@ -576,6 +576,13 @@ func TestAuditIsolationVisibilityAndFailureContracts(t *testing.T) {
 	for _, owner := range []int{user.Id, user.Id + 1} {
 		model.RecordAuditLog(nil, model.AuditLog{ActorRole: common.RoleAdminUser, UserId: owner, Username: fmt.Sprint(owner), Category: model.AuditCategorySecurity, Success: false, Other: metadata})
 	}
+	withoutIdentity := gin.New()
+	withoutIdentity.GET("/api/audit/self", GetAuditLogs)
+	rejected := auditRequest(withoutIdentity, "GET", "/api/audit/self", "")
+	assert.Equal(t, http.StatusUnauthorized, rejected.Code)
+	assert.Contains(t, rejected.Body.String(), "AUTH_USER_INVALID")
+	assert.NotContains(t, rejected.Body.String(), "items")
+
 	router := gin.New()
 	router.Use(middleware.RequestId(), middleware.AccessTokenAudit())
 	router.GET("/api/audit/self", middleware.UserAuth(), GetAuditLogs)

@@ -41,8 +41,7 @@ export async function submitPartnerSite(
 ): Promise<{ id: number }> {
   const res = await api.post<Response<{ id: number }>>(
     '/api/partner/sites',
-    input,
-    { params: turnstile ? { turnstile } : undefined }
+    { ...input, turnstile: turnstile || undefined }
   )
   return requireServerSuccess(res.data).data
 }

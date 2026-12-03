@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Link2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +32,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { TitledCard } from '@/components/ui/titled-card'
 import { useProfile } from '@/features/profile/hooks/use-profile'
+import { statusQueryOptions } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AccessTokensCard } from './components/access-tokens-card'
@@ -44,9 +46,12 @@ import { TwoFACard } from './components/two-fa-card'
 export function Security() {
   const { t } = useTranslation()
   const { profile, loading, refreshProfile, fetchProfile } = useProfile()
+  const { data: status } = useQuery(statusQueryOptions)
   const afterSalesOnly = useAuthStore(
     (state) => state.auth.user?.subsite_after_sales_only === true
   )
+  const showPlatformControls =
+    Boolean(status && (status.subsite_id ?? 0) === 0) && !afterSalesOnly
 
   let content: ReactNode
   if (loading) {
@@ -92,30 +97,32 @@ export function Security() {
               hasPassword={profile.has_password}
               onUpdate={refreshProfile}
             />
-            <TitledCard
-              title={t('Account Bindings')}
-              icon={<Link2 className='size-4' />}
-              headerClassName='px-3 py-2.5 !pb-2.5 sm:px-4 sm:py-2.5 sm:!pb-2.5'
-              contentClassName='p-3 sm:p-3'
-              titleClassName='text-sm sm:text-sm'
-              iconClassName='size-7 sm:size-7'
-              disableHoverEffect
-            >
-              <AccountBindings
-                profile={profile}
-                onUpdate={refreshProfile}
-                afterSalesOnly={afterSalesOnly}
-              />
-            </TitledCard>
+            {status && (
+              <TitledCard
+                title={t('Account Bindings')}
+                icon={<Link2 className='size-4' />}
+                headerClassName='px-3 py-2.5 !pb-2.5 sm:px-4 sm:py-2.5 sm:!pb-2.5'
+                contentClassName='p-3 sm:p-3'
+                titleClassName='text-sm sm:text-sm'
+                iconClassName='size-7 sm:size-7'
+                disableHoverEffect
+              >
+                <AccountBindings
+                  profile={profile}
+                  onUpdate={refreshProfile}
+                  afterSalesOnly={!showPlatformControls}
+                />
+              </TitledCard>
+            )}
           </section>
           <section aria-labelledby='security-access' className='space-y-4'>
             <h3 id='security-access' className='text-sm font-semibold'>
               {t('Sessions & Access')}
             </h3>
             <LoginSessionsCard />
-            {!afterSalesOnly && <AccessTokensCard />}
+            {showPlatformControls && <AccessTokensCard />}
           </section>
-          {!afterSalesOnly && (
+          {showPlatformControls && (
             <section aria-labelledby='security-account' className='space-y-4'>
               <h3 id='security-account' className='text-sm font-semibold'>
                 {t('Account Actions')}
@@ -132,10 +139,10 @@ export function Security() {
             <h3 id='security-verification' className='text-sm font-semibold'>
               {t('Security verification')}
             </h3>
-            {!afterSalesOnly && <PasskeyCard loading={loading} />}
+            {showPlatformControls && <PasskeyCard loading={loading} />}
             <TwoFACard loading={loading} />
           </div>
-          {!afterSalesOnly && (
+          {showPlatformControls && (
             <section aria-labelledby='security-privacy' className='space-y-4'>
               <h3 id='security-privacy' className='text-sm font-semibold'>
                 {t('Privacy')}
