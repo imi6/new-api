@@ -196,6 +196,7 @@ func GetStatus(c *gin.Context) {
 		data["subsite_id"] = site.ID
 		data["subsite_status"] = site.Status
 		data["subsite_commerce_enabled"] = middleware.SubsiteCommerceAvailable(c)
+		data["intelligence_user_test_enabled"] = false
 		data["subsite_referrals_enabled"] = subsiteRewards != nil && subsiteRewards.ReferralsEnabled(site)
 		data["system_name"] = site.Name
 		data["subsite_tagline"] = site.Tagline
@@ -222,7 +223,7 @@ func GetStatus(c *gin.Context) {
 		data["oauth_register_enabled"] = registration.registerEnabled && (data["github_oauth"] == true || data["google_oauth"] == true ||
 			data["oidc_enabled"] == true || data["linuxdo_oauth"] == true || data["wechat_oauth"] == true || data["dingtalk_oauth"] == true)
 		if subsiteRewards != nil {
-			data["checkin_enabled"] = subsiteRewards.Checkin.Enabled
+			data["checkin_enabled"] = middleware.SubsiteCommerceAvailable(c) && subsiteRewards.Checkin.Enabled
 			if subsiteBotAvailable {
 				if server, err := url.Parse(system_setting.ServerAddress); err == nil && server.Scheme == "https" &&
 					server.User == nil && (server.Path == "" || server.Path == "/") && server.RawQuery == "" && server.Fragment == "" &&
