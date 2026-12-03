@@ -46,7 +46,7 @@ type Subsite struct {
 	ShowMainAnnouncements    bool    `json:"show_main_announcements"`
 	SettlementDays           int     `json:"settlement_days"`
 	CommissionBPS            int     `json:"commission_bps"`
-	MaxMarkup                float64 `json:"max_markup"`
+	MaxMarkup                float64 `json:"max_markup"` // 保留旧版接口字段和存储值，现行报价规则不再读取它。
 	WithdrawalsEnabled       bool    `json:"withdrawals_enabled"`
 	MixedRebates             bool    `json:"mixed_rebates"`
 	TakeoverEnabled          bool    `json:"takeover_enabled"`
@@ -589,7 +589,7 @@ func UpdateSubsiteGroups(tx *gorm.DB, site *Subsite, groups []SubsiteGroup, plat
 			return ErrSubsiteInvalid
 		}
 		group.Revision = stored.Revision + 1
-		invalidPrice := group.Authorized && group.Enabled && (group.RetailRatio < group.BaseRatio || group.RetailRatio > group.BaseRatio*site.MaxMarkup)
+		invalidPrice := group.Authorized && group.Enabled && group.RetailRatio < group.BaseRatio
 		if invalidPrice {
 			if !platform || stored.ID == 0 {
 				return ErrSubsiteInvalid
@@ -609,6 +609,8 @@ func UpdateSubsiteGroups(tx *gorm.DB, site *Subsite, groups []SubsiteGroup, plat
 	return nil
 }
 
+const maxSubsiteRatio = 100000
+
 func validSubsiteRatio(ratio float64) bool {
-	return ratio > 0 && ratio <= 100000 && !math.IsNaN(ratio)
+	return ratio > 0 && ratio <= maxSubsiteRatio && !math.IsNaN(ratio)
 }
