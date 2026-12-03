@@ -196,11 +196,13 @@ it('groups verified recharge under the free threshold and displays the configure
   expect(within(free).getByText('$600')).toBeVisible()
   expect(within(free).getByText('Free application available')).toBeVisible()
 
-  const paid = within(
-    screen.getByRole('region', {
-      name: 'Application eligibility and fees (either option)',
-    })
-  ).getByRole('region', { name: feeLabel })
+  const eligibility = screen.getByRole('region', {
+    name: 'Application eligibility and fees (either option)',
+  })
+  const recharge = within(eligibility).getByText('Recharge total')
+  expect(recharge.nextElementSibling).toHaveTextContent('$700')
+
+  const paid = within(eligibility).getByRole('region', { name: feeLabel })
   expect(within(paid).getByText('Subsite application fee')).toBeVisible()
   expect(within(paid).getByText('$188')).toBeVisible()
   expect(
@@ -208,14 +210,49 @@ it('groups verified recharge under the free threshold and displays the configure
   ).not.toBeInTheDocument()
 })
 
+it('shows historical recharges while using the verified amount for the free threshold', async () => {
+  renderApplication({
+    ...paidOffer,
+    total_paid_quota: 350_000_000,
+    verified_paid_quota: 100_000_000,
+  })
+
+  const free = await screen.findByRole('region', { name: thresholdLabel })
+  expect(within(free).getByText('$200')).toBeVisible()
+  expect(within(free).getByText('Recharge threshold not met')).toBeVisible()
+  expect(screen.getByText('$700')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Pay $188 and submit' })
+  ).toBeVisible()
+})
+
+it('shows the recharge total when the application has no fee policy', async () => {
+  renderApplication({
+    ...paidOffer,
+    enabled: false,
+    minimum_paid_quota: 0,
+    total_paid_quota: 350_000_000,
+    fee_quota: 0,
+    charge_quota: 0,
+  })
+
+  expect(await screen.findByText('Recharge total')).toBeVisible()
+  expect(screen.getByText('$700')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Submit application' })
+  ).toBeVisible()
+})
+
 it('shows the payment pause and hides the application form when there is no free threshold', async () => {
   renderApplication({
     ...paidOffer,
     minimum_paid_quota: 0,
+    total_paid_quota: 350_000_000,
     can_apply: false,
   })
 
   const paid = await screen.findByRole('region', { name: feeLabel })
+  expect(screen.getByText('$700')).toBeVisible()
   expect(
     within(paid).getByText('Paid applications are temporarily unavailable')
   ).toBeVisible()
