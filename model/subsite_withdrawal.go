@@ -27,6 +27,10 @@ type SubsiteWithdrawalPreview struct {
 	CommissionDebitUnits int64 `json:"commission_debit_units"`
 }
 
+func (site *Subsite) AllowsCommissionWithdrawals() bool {
+	return site.WithdrawalsEnabled && slices.Contains([]string{SubsiteActive, SubsiteSuspended, SubsiteClosed}, site.Status)
+}
+
 func migrateSubsiteWithdrawalProof(db *gorm.DB) error {
 	proof := &AffiliateWithdrawalProof{}
 	migrator := db.Migrator()
@@ -69,7 +73,7 @@ func PreviewSubsiteWithdrawal(siteID, ownerID int, req AffiliateWithdrawalReques
 	if err := DB.Where("id = ? AND owner_id = ?", siteID, ownerID).First(&site).Error; err != nil {
 		return nil, err
 	}
-	if !site.WithdrawalsEnabled {
+	if !site.AllowsCommissionWithdrawals() {
 		return nil, ErrSubsiteInvalidFinance
 	}
 	settings, err := GetAffiliateCashSettings()
@@ -92,6 +96,9 @@ func PreviewSubsiteWithdrawal(siteID, ownerID int, req AffiliateWithdrawalReques
 		Amount: formatAffiliateCashAmount(amount), Fee: formatAffiliateCashAmount(fee), NetAmount: formatAffiliateCashAmount(amount - fee),
 		Network: req.Network, Address: strings.TrimSpace(req.Address), ConfigVersion: settings.Version, CancelFeePolicy: "refund", FailedFeePolicy: "refund",
 		CanSubmit: summary.AvailableUnits >= units}}
+	if !preview.CanSubmit {
+		preview.Reason = "Insufficient balance"
+	}
 	return preview, nil
 }
 
@@ -122,7 +129,7 @@ func CreateSubsiteWithdrawal(siteID, ownerID int, req AffiliateWithdrawalRequest
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if !site.WithdrawalsEnabled {
+		if !site.AllowsCommissionWithdrawals() {
 			return ErrSubsiteInvalidFinance
 		}
 		if err := checkSubsiteWalletMember(tx, 0, ownerID, true); err != nil {
@@ -234,6 +241,13 @@ func ActOnSubsiteWithdrawal(siteID int, orderID int64, actorID int, admin bool, 
 			if frozen > 0 {
 				return ErrSubsiteFinanceConflict
 			}
+			available, err := subsiteAvailableCommissionUnits(tx, siteID, order.UserID)
+			if err != nil {
+				return err
+			}
+			if available < 0 {
+				return ErrSubsiteFinanceConflict
+			}
 			settings, err := readAffiliateCashSettings(lockForUpdate(tx))
 			if err != nil {
 				return err
@@ -300,7 +314,8 @@ func ActOnSubsiteWithdrawal(siteID int, orderID int64, actorID int, admin bool, 
 func ListSubsiteWithdrawals(siteID, ownerID int, page *common.PageInfo) ([]SubsiteWithdrawal, int64, error) {
 	query := DB.Model(&SubsiteWithdrawal{}).Where("site_id = ?", siteID)
 	if ownerID > 0 {
-		query = query.Where("user_id = ?", ownerID)
+		ownedSite := DB.Model(&Subsite{}).Select("id").Where("id = ? AND owner_id = ?", siteID, ownerID)
+		query = query.Where("user_id = ? AND site_id IN (?)", ownerID, ownedSite)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
