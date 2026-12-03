@@ -307,7 +307,7 @@ func recordGroupWatchEvents(tx *gorm.DB, siteID int, groupName, displayName stri
 
 func recordSubsiteGroupWatchEvents(tx *gorm.DB, site *Subsite, before, after SubsiteGroup) error {
 	if site.Status != SubsiteActive || before.RetailRatio == after.RetailRatio ||
-		!subsiteGroupHasPublicPrice(before, site.MaxMarkup) || !subsiteGroupHasPublicPrice(after, site.MaxMarkup) {
+		!subsiteGroupHasPublicPrice(before) || !subsiteGroupHasPublicPrice(after) {
 		return nil
 	}
 	var overrides []SubsiteUserGroup

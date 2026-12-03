@@ -59,7 +59,7 @@ type SubsiteCommissionSummary struct {
 
 // refreshSubsiteCommissions 在调用方持有分站行锁时确认已满足账期和支付清算的佣金。
 // 记录尚未就绪时仍保留原始费用，重复执行使用同一个确认结果。
-func refreshSubsiteCommissions(tx *gorm.DB, siteID, ownerID int, now int64) error {
+func refreshSubsiteCommissions(tx *gorm.DB, siteID, ownerID int, now int64, walletChanges subsiteRebateWalletChanges) error {
 	var afterID int64
 	for {
 		var entries []SubsiteCommissionEntry
@@ -79,9 +79,12 @@ func refreshSubsiteCommissions(tx *gorm.DB, siteID, ownerID int, now int64) erro
 			if !cleared {
 				continue
 			}
-			rebateUnits, err := grantSubsiteRebateTx(tx, &entry, confirmed)
+			rebateUnits, granted, err := grantSubsiteRebateTx(tx, &entry, confirmed, now, walletChanges)
 			if err != nil {
 				return err
+			}
+			if !granted {
+				continue
 			}
 			confirmed -= rebateUnits
 			result := tx.Model(&SubsiteCommissionEntry{}).Where("id = ? AND confirmed_at = ? AND frozen_at = ?", entry.ID, 0, 0).
@@ -162,13 +165,15 @@ func ReconcileDueSubsiteCommissions(ctx context.Context) error {
 		}
 		for _, siteID := range siteIDs {
 			lastSite = siteID
+			walletChanges := make(subsiteRebateWalletChanges)
 			err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 				var site Subsite
 				if err := lockForUpdate(tx).Select("id", "owner_id").First(&site, siteID).Error; err != nil {
 					return err
 				}
-				return refreshSubsiteCommissions(tx, site.ID, site.OwnerID, now)
+				return refreshSubsiteCommissions(tx, site.ID, site.OwnerID, now, walletChanges)
 			})
+			walletChanges.invalidate()
 			if err != nil {
 				failures = append(failures, err)
 			}
@@ -181,12 +186,14 @@ func GetSubsiteCommissionSummary(siteID, ownerID int) (*SubsiteCommissionSummary
 		return nil, ErrSubsiteInvalidFinance
 	}
 	var summary SubsiteCommissionSummary
+	walletChanges := make(subsiteRebateWalletChanges)
+	defer walletChanges.invalidate()
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var site Subsite
 		if err := lockForUpdate(tx).Where("id = ? AND owner_id = ?", siteID, ownerID).First(&site).Error; err != nil {
 			return err
 		}
-		if err := refreshSubsiteCommissions(tx, siteID, ownerID, common.GetTimestamp()); err != nil {
+		if err := refreshSubsiteCommissions(tx, siteID, ownerID, common.GetTimestamp(), walletChanges); err != nil {
 			return err
 		}
 		if err := tx.Model(&SubsiteCommissionEntry{}).Where("site_id = ? AND owner_id = ?", siteID, ownerID).
@@ -235,6 +242,8 @@ func TransferSubsiteCommissionToPlatform(siteID, ownerID int, reference string, 
 		return ErrSubsiteInvalidFinance
 	}
 	credited := false
+	walletChanges := make(subsiteRebateWalletChanges)
+	defer walletChanges.invalidate()
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		var site Subsite
 		if err := lockForUpdate(tx).Where("id = ? AND owner_id = ?", siteID, ownerID).First(&site).Error; err != nil {
@@ -259,7 +268,7 @@ func TransferSubsiteCommissionToPlatform(siteID, ownerID int, reference string, 
 			return ErrSubsiteInvalidFinance
 		}
 		now := common.GetTimestamp()
-		if err := refreshSubsiteCommissions(tx, siteID, ownerID, now); err != nil {
+		if err := refreshSubsiteCommissions(tx, siteID, ownerID, now, walletChanges); err != nil {
 			return err
 		}
 		transfer := SubsiteCommissionTransfer{SiteID: siteID, OwnerID: ownerID, Reference: reference, AmountUnits: amountUnits, Purpose: "platform", Quota: quota, CreatedAt: now}
@@ -278,10 +287,16 @@ func TransferSubsiteCommissionToPlatform(siteID, ownerID int, reference string, 
 	return err
 }
 
-func debitSubsiteCommissionTx(tx *gorm.DB, transfer *SubsiteCommissionTransfer) error {
+func subsiteAvailableCommissionUnits(tx *gorm.DB, siteID, ownerID int) (int64, error) {
 	var netAvailable int64
-	if err := tx.Model(&SubsiteCommissionEntry{}).Where("site_id = ? AND owner_id = ? AND confirmed_at > 0 AND (frozen_at = 0 OR confirmed_units - reversed_units < spent_units)", transfer.SiteID, transfer.OwnerID).
-		Select("COALESCE(SUM(confirmed_units - reversed_units - spent_units), 0)").Scan(&netAvailable).Error; err != nil {
+	err := tx.Model(&SubsiteCommissionEntry{}).Where("site_id = ? AND owner_id = ? AND confirmed_at > 0 AND (frozen_at = 0 OR confirmed_units - reversed_units < spent_units)", siteID, ownerID).
+		Select("COALESCE(SUM(confirmed_units - reversed_units - spent_units), 0)").Scan(&netAvailable).Error
+	return netAvailable, err
+}
+
+func debitSubsiteCommissionTx(tx *gorm.DB, transfer *SubsiteCommissionTransfer) error {
+	netAvailable, err := subsiteAvailableCommissionUnits(tx, transfer.SiteID, transfer.OwnerID)
+	if err != nil {
 		return err
 	}
 	if transfer.AmountUnits > netAvailable {

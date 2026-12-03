@@ -21,19 +21,12 @@ import { Textarea } from '@/components/ui/textarea'
 import { toIntlLocale } from '@/i18n/languages'
 
 import type { SubsiteGroup } from '../api'
-import {
-  clampGroupRatio,
-  displayRetailRatio,
-  formatGroupRatio,
-  formatGroupSpread,
-  groupRatioCeiling,
-} from '../lib/group-pricing'
+import { formatGroupRatio, formatGroupSpread } from '../lib/group-pricing'
 import { ownerGroupSchema } from '../lib/schemas'
 import { TextField } from './text-field'
 
 export function OwnerGroupDialog(props: {
   group: SubsiteGroup
-  maxMarkup: number
   busy: boolean
   focusName?: boolean
   onClose: () => void
@@ -44,25 +37,19 @@ export function OwnerGroupDialog(props: {
   const formId = useId()
   const group = props.group
   const floor = group.base_ratio
-  const ceiling = groupRatioCeiling(floor, props.maxMarkup)
   const form = useForm<z.infer<typeof ownerGroupSchema>>({
     resolver: zodResolver(ownerGroupSchema),
     defaultValues: {
       enabled: group.enabled,
       display_name: group.display_name,
       description: group.description,
-      retail_ratio: displayRetailRatio(
-        group.retail_ratio,
-        floor,
-        props.maxMarkup
-      ),
+      retail_ratio: group.retail_ratio,
       sort_order: group.sort_order ?? 0,
     },
   })
   const retail = useWatch({ control: form.control, name: 'retail_ratio' })
-  const range = t('Allowed range: {{min}} to {{max}}', {
-    min: formatGroupRatio(floor, locale),
-    max: formatGroupRatio(ceiling, locale),
+  const minimum = t('At least {{value}}', {
+    value: formatGroupRatio(floor, locale),
   })
   const percent = new Intl.NumberFormat(locale, {
     style: 'percent',
@@ -107,34 +94,21 @@ export function OwnerGroupDialog(props: {
           onSubmit={form.handleSubmit((values) => {
             if (props.busy || !group.authorized) return
             const priceChanged = values.retail_ratio !== group.retail_ratio
-            let retailRatio = values.retail_ratio
-            // 管理员调整底价后，仍可隐藏旧报价；修改价格或上架时才要求其处于现行区间。
-            if (priceChanged || values.enabled) {
-              const serverCeiling = Math.min(100000, floor * props.maxMarkup)
-              const acceptedCeiling = Math.max(ceiling, serverCeiling)
-              if (
-                values.retail_ratio < floor ||
-                values.retail_ratio > acceptedCeiling
-              ) {
-                form.setError(
-                  'retail_ratio',
-                  { message: range },
-                  { shouldFocus: true }
-                )
-                return
-              }
-              if (priceChanged || retailRatio > serverCeiling) {
-                retailRatio = clampGroupRatio(
-                  retailRatio,
-                  floor,
-                  props.maxMarkup
-                )
-              }
+            // 管理员调高底价后，仍可隐藏低于新底价的旧报价。
+            if (
+              (priceChanged || values.enabled) &&
+              values.retail_ratio < floor
+            ) {
+              form.setError(
+                'retail_ratio',
+                { message: minimum },
+                { shouldFocus: true }
+              )
+              return
             }
             props.onSave({
               ...group,
               ...values,
-              retail_ratio: retailRatio,
               sort_order: values.sort_order ?? 0,
             })
           })}
@@ -207,7 +181,6 @@ export function OwnerGroupDialog(props: {
                         }
                       />
                     </FormControl>
-                    <FormDescription>{range}</FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}

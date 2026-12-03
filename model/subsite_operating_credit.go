@@ -122,6 +122,8 @@ func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteR
 	totalQuota := operation.Count * operation.Quota
 	var codes []SubsiteRedeemCode
 	var platformDebited bool
+	walletChanges := make(subsiteRebateWalletChanges)
+	defer walletChanges.invalidate()
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var site Subsite
 		if err := lockForUpdate(tx).Where("id = ? AND owner_id = ?", operation.SiteID, operation.OwnerID).First(&site).Error; err != nil {
@@ -197,7 +199,7 @@ func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteR
 			if err != nil || units == 0 {
 				return ErrSubsiteInvalidFinance
 			}
-			if err := refreshSubsiteCommissions(tx, site.ID, operation.OwnerID, now.Unix()); err != nil {
+			if err := refreshSubsiteCommissions(tx, site.ID, operation.OwnerID, now.Unix(), walletChanges); err != nil {
 				return err
 			}
 			transfer := SubsiteCommissionTransfer{SiteID: site.ID, OwnerID: operation.OwnerID, Reference: fmt.Sprintf("operating:%d", operation.ID), AmountUnits: units, Purpose: "operating", Quota: totalQuota, CreatedAt: now.Unix()}

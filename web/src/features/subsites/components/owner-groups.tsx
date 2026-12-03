@@ -44,12 +44,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { getServerErrorStatus } from '@/lib/server-error-message'
 
 import { subsites, subsiteKeys, type Subsite, type SubsiteGroup } from '../api'
-import {
-  clampGroupRatio,
-  displayRetailRatio,
-  formatGroupRatio,
-  groupRatioCeiling,
-} from '../lib/group-pricing'
+import { formatGroupRatio } from '../lib/group-pricing'
 import { OwnerGroupBulk, type GroupPriceReview } from './owner-group-bulk'
 import { OwnerGroupDialog } from './owner-group-dialog'
 import { OwnerGroupTable } from './owner-group-table'
@@ -307,7 +302,6 @@ export function OwnerGroups(props: {
             {!props.readOnly && rows.length > 0 && (
               <OwnerGroupBulk
                 groups={target.map((row) => row.group)}
-                maxMarkup={props.site.max_markup}
                 busy={busy}
                 onReview={setReview}
               />
@@ -318,32 +312,16 @@ export function OwnerGroups(props: {
               busy={busy}
               filtered={filtered}
               readOnly={props.readOnly}
-              maxMarkup={props.site.max_markup}
               onSelect={setSelected}
               onEdit={(group, focusName) => setEditing({ group, focusName })}
               onToggle={(group) => {
-                if (
-                  !group.enabled &&
-                  (group.retail_ratio < group.base_ratio ||
-                    group.retail_ratio >
-                      groupRatioCeiling(
-                        group.base_ratio,
-                        props.site.max_markup
-                      ))
-                ) {
+                if (!group.enabled && group.retail_ratio < group.base_ratio) {
                   setEditing({ group, focusName: false })
                   return
                 }
                 saveGroup({
                   ...group,
                   enabled: !group.enabled,
-                  retail_ratio: group.enabled
-                    ? group.retail_ratio
-                    : clampGroupRatio(
-                        group.retail_ratio,
-                        group.base_ratio,
-                        props.site.max_markup
-                      ),
                 })
               }}
             />
@@ -355,7 +333,6 @@ export function OwnerGroups(props: {
           key={editing.group.group_name}
           group={editing.group}
           focusName={editing.focusName}
-          maxMarkup={props.site.max_markup}
           busy={update.isPending || review !== null}
           onClose={() => setEditing(null)}
           onSave={saveGroup}
@@ -404,14 +381,7 @@ export function OwnerGroups(props: {
                     {group.group_name}
                   </span>
                   <span className='tabular-nums'>
-                    {formatGroupRatio(
-                      displayRetailRatio(
-                        group.retail_ratio,
-                        group.base_ratio,
-                        props.site.max_markup
-                      ),
-                      locale
-                    )}
+                    {formatGroupRatio(group.retail_ratio, locale)}
                   </span>
                   <span className='text-muted-foreground'>
                     {group.enabled ? t('Listed') : t('Hidden')}
