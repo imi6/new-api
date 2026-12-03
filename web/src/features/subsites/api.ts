@@ -54,7 +54,10 @@ export type SubsiteReferralSettings = {
   authorized: boolean
   enabled: boolean
   rate_bps: number | null
+  base_rate_bps: number
   max_rate_bps: number
+  owner_available_quota?: number
+  available_commission_units?: number
   version: number
 }
 
@@ -119,7 +122,6 @@ export type Subsite = SubsiteBrand & {
   primary_domain_id?: number
   settlement_days: number
   commission_bps: number
-  max_markup: number
   withdrawals_enabled: boolean
   mixed_rebates: boolean
   takeover_enabled: boolean
@@ -452,7 +454,7 @@ export type SubsiteRewardPolicy = {
   telegram_notifications: boolean
   checkin: SubsiteRewardRule
   telegram_trial: SubsiteRewardRule
-  consume_rebate_bps: number
+  base_rate_bps: number
   consume_rebate_daily_limit: number
   consume_rebate_total_limit: number
 }
@@ -521,7 +523,6 @@ export type SubsitePolicy = Pick<
   | 'status'
   | 'settlement_days'
   | 'commission_bps'
-  | 'max_markup'
   | 'withdrawals_enabled'
   | 'mixed_rebates'
   | 'takeover_enabled'
@@ -1061,10 +1062,7 @@ export const subsites = {
     ),
   adminGroups: (id: number, proof: SubsiteProof) =>
     read(api.put(`${adminPath}/${id}/groups`, proof.body, proofConfig(proof))),
-  adminGroupImpact: (
-    id: number,
-    body: { groups?: SubsiteGroup[]; max_markup?: number }
-  ) =>
+  adminGroupImpact: (id: number, body: { groups: SubsiteGroup[] }) =>
     read<SubsiteGroupImpact[]>(
       api.post(`${adminPath}/${id}/groups/preview`, body)
     ),
