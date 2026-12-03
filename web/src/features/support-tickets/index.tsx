@@ -53,6 +53,7 @@ import {
 import { useStatus } from '@/hooks/use-status'
 import { formatDateTimeStr } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
+import { readCachedStatus } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getTickets, submitTicket, ticketQueryKey } from './api'
@@ -144,7 +145,8 @@ function TicketWorkspace(
   const [deleteTargets, setDeleteTargets] = useState<number[] | null>(null)
   const [detailId, setDetailId] = useState<number | null>(null)
   const isSubsite = props.siteId !== undefined
-  const invoiceAvailable = !props.admin && Boolean(status?.subsite_id)
+  const invoiceAvailable =
+    !props.admin && Boolean((status ?? readCachedStatus())?.subsite_id)
   const invoiceRequested = invoiceAvailable && props.invoiceRequested
   const report = props.domainReport
   const requested = invoiceRequested || Boolean(report)

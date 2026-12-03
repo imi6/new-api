@@ -20,6 +20,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { PartnerPublic } from '@/features/partner'
 import { getModuleAccessForGuard } from '@/lib/nav-modules'
+import { STATUS_QUERY_KEY, type StatusData } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 // The public page follows the "supplier application" top navigation switch:
@@ -32,6 +33,13 @@ export const Route = createFileRoute('/partner/')({
     )
     if (!access.enabled) {
       throw redirect({ to: '/' })
+    }
+    const status = context.queryClient.getQueryData<StatusData>(STATUS_QUERY_KEY)
+    if (status?.subsite_id) {
+      if (status.subsite_commerce_enabled !== true) {
+        throw redirect({ to: '/' })
+      }
+      throw redirect({ to: '/partner-apply' })
     }
     if (access.requireAuth) {
       const { auth } = useAuthStore.getState()
