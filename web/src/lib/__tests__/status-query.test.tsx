@@ -25,6 +25,8 @@ import { useStatus } from '@/hooks/use-status'
 import { api } from '@/lib/api'
 import {
   getModuleAccessForGuard,
+  getPublicDocsUrl,
+  parseHeaderNavModulesFromStatus,
   type HeaderNavModule,
 } from '@/lib/nav-modules'
 import {
@@ -198,6 +200,50 @@ describe('shared status query deduplication', () => {
       ).toBe('refreshed')
     })
     expect(statusRequests).toHaveLength(1)
+  })
+})
+
+describe('public navigation module access', () => {
+  const HeaderNavModules = {
+    groupHealth: true,
+    rankings: true,
+    pricing: true,
+    partner: { enabled: true, requireAuth: false },
+  }
+
+  test('limits active subsite navigation to supported data and authentication', () => {
+    const main = parseHeaderNavModulesFromStatus({ HeaderNavModules })
+    expect(main.rankings.enabled).toBe(true)
+    expect(main.partner.requireAuth).toBe(false)
+
+    const active = parseHeaderNavModulesFromStatus({
+      HeaderNavModules,
+      subsite_id: 7,
+      subsite_commerce_enabled: true,
+    })
+    expect(active.rankings.enabled).toBe(false)
+    expect(active.pricing.enabled).toBe(true)
+    expect(active.groupHealth.enabled).toBe(true)
+    expect(active.partner).toEqual({ enabled: true, requireAuth: true })
+  })
+
+  test('removes commercial navigation when the subsite is unavailable', () => {
+    const unavailable = parseHeaderNavModulesFromStatus({
+      HeaderNavModules,
+      subsite_id: 7,
+      subsite_commerce_enabled: false,
+    })
+    expect(unavailable.pricing.enabled).toBe(false)
+    expect(unavailable.groupHealth.enabled).toBe(false)
+    expect(unavailable.partner.enabled).toBe(false)
+  })
+
+  test('uses official documentation if there is no working local default', () => {
+    expect(getPublicDocsUrl(undefined)).toBe('https://docs.newapi.pro')
+    expect(getPublicDocsUrl('/docs/')).toBe('https://docs.newapi.pro')
+    expect(getPublicDocsUrl('https://docs.example.org')).toBe(
+      'https://docs.example.org'
+    )
   })
 })
 
