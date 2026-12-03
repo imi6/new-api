@@ -18,8 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useId, useState } from 'react'
+import { useForm, type Control } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -28,7 +28,14 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
 import {
   Form,
   FormControl,
@@ -39,6 +46,7 @@ import {
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -158,11 +166,7 @@ function SubsiteSecurityForm({
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const verification = useSubsiteVerification()
-  const labels = {
-    inherit: t('Inherit platform settings'),
-    off: t('Disabled'),
-    custom: t('Custom'),
-  }
+  const sectionId = useId()
   const form = useForm({
     resolver: zodResolver(schema),
     values: {
@@ -243,312 +247,296 @@ function SubsiteSecurityForm({
     tencent: t('App ID'),
     aliyun: t('Scene ID'),
   }[captchaProvider]
-  const oauthOptions = (
-    provider: string,
-    current: SubsiteSecurityMode,
-    custom = true
-  ) =>
-    modes.filter(
-      (mode) =>
-        mode === 'off' ||
-        mode === current ||
-        (mode === 'inherit' && config.oauth_inherit_available?.[provider]) ||
-        (mode === 'custom' && custom)
-    )
+  const oauthProviders = [
+    { key: 'github', label: t('GitHub OAuth') },
+    { key: 'google', label: t('Google OAuth') },
+    { key: 'linuxdo', label: t('LinuxDO') },
+    { key: 'wechat', label: t('WeChat') },
+    { key: 'dingtalk', label: t('DingTalk') },
+    { key: 'oidc', label: t('OIDC') },
+  ] as const
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t('Subsite security')}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <p className='text-muted-foreground mb-4 text-sm'>
-          {t(
-            'Check that users have another sign-in method before disabling a provider.'
-          )}
-        </p>
-        <Form {...form}>
-          <form onSubmit={form.handleSubmit(() => save.mutate())}>
-            <fieldset className='grid gap-4' disabled={disabled}>
-              {(
-                [
-                  {
-                    name: 'turnstile_mode',
-                    label: t('Human verification'),
-                    options: modes,
-                  },
-                  { name: 'mail_mode', label: t('SMTP'), options: modes },
-                  ...(config.github_mode !== undefined
-                    ? [
-                        {
-                          name: 'github_mode' as const,
-                          label: t('GitHub OAuth'),
-                          options: oauthOptions('github', config.github_mode),
-                        },
-                      ]
-                    : []),
-                  ...(config.google_mode !== undefined
-                    ? [
-                        {
-                          name: 'google_mode' as const,
-                          label: t('Google OAuth'),
-                          options: oauthOptions('google', config.google_mode),
-                        },
-                      ]
-                    : []),
-                  ...(config.linuxdo_mode !== undefined
-                    ? [
-                        {
-                          name: 'linuxdo_mode' as const,
-                          label: t('LinuxDO'),
-                          options: oauthOptions('linuxdo', config.linuxdo_mode),
-                        },
-                      ]
-                    : []),
-                  ...(config.wechat_mode !== undefined
-                    ? [
-                        {
-                          name: 'wechat_mode' as const,
-                          label: t('WeChat'),
-                          options: oauthOptions('wechat', config.wechat_mode),
-                        },
-                      ]
-                    : []),
-                  ...(config.dingtalk_mode !== undefined
-                    ? [
-                        {
-                          name: 'dingtalk_mode' as const,
-                          label: t('DingTalk'),
-                          options: oauthOptions(
-                            'dingtalk',
-                            config.dingtalk_mode
-                          ),
-                        },
-                      ]
-                    : []),
-                  ...(config.oidc_mode !== undefined &&
-                  (config.oidc_available || config.oidc_mode !== 'off')
-                    ? [
-                        {
-                          name: 'oidc_mode' as const,
-                          label: t('OIDC'),
-                          options: oauthOptions(
-                            'oidc',
-                            config.oidc_mode,
-                            config.oidc_available
-                          ),
-                        },
-                      ]
-                    : []),
-                ] as const
-              ).map(({ name, label, options }) => (
-                <div className='grid gap-3 rounded-lg border p-4' key={name}>
-                  <FormField
-                    control={form.control}
-                    name={name}
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{label}</FormLabel>
-                        <Select
-                          value={field.value}
-                          onValueChange={field.onChange}
-                          disabled={disabled}
-                          items={options.map((value) => ({
-                            value,
-                            label: labels[value],
-                          }))}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            {options.map((value) => (
-                              <SelectItem key={value} value={value}>
-                                {labels[value]}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </FormItem>
-                    )}
-                  />
-                  {name === 'turnstile_mode' &&
-                    form.watch(name) === 'custom' && (
-                      <div className='grid gap-3 sm:grid-cols-2'>
-                        <FormField
-                          control={form.control}
-                          name='captcha_provider'
-                          render={({ field }) => (
-                            <FormItem className='sm:col-span-2'>
-                              <FormLabel>{t('Provider')}</FormLabel>
-                              <Select
-                                value={field.value}
-                                onValueChange={field.onChange}
-                                disabled={disabled}
-                                items={captchaProviders}
-                              >
-                                <FormControl>
-                                  <SelectTrigger>
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                </FormControl>
-                                <SelectContent>
-                                  {captchaProviders.map(({ value, label }) => (
-                                    <SelectItem key={value} value={value}>
-                                      {label}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </FormItem>
-                          )}
-                        />
-                        <TextField
-                          control={form.control}
-                          name='turnstile_site_key'
-                          label={captchaPublicIDLabel}
-                          required
-                        />
-                        {captchaProvider !== 'aliyun' && (
-                          <TextField
-                            control={form.control}
-                            name='turnstile_secret'
-                            label={
-                              captchaProvider === 'tencent'
-                                ? t('App Secret')
-                                : t('Secret Key')
-                            }
-                            type='password'
-                            placeholder={
-                              sameCaptchaProvider &&
-                              config.turnstile_secret_configured
-                                ? t('Configured')
-                                : undefined
-                            }
-                            required={
-                              !sameCaptchaProvider ||
-                              !config.turnstile_secret_configured
-                            }
-                          />
-                        )}
-                        {captchaProvider === 'aliyun' && (
-                          <TextField
-                            control={form.control}
-                            name='captcha_prefix'
-                            label={t('CAPTCHA prefix')}
-                            required
-                          />
-                        )}
-                        {captchaProvider !== 'turnstile' && (
-                          <>
-                            <TextField
-                              control={form.control}
-                              name='captcha_cloud_id'
-                              label={
-                                captchaProvider === 'tencent'
-                                  ? t('SecretId')
-                                  : t('AccessKey ID')
-                              }
-                              required
-                            />
-                            <TextField
-                              control={form.control}
-                              name='captcha_cloud_key'
-                              label={
-                                captchaProvider === 'tencent'
-                                  ? t('SecretKey')
-                                  : t('AccessKey Secret')
-                              }
-                              type='password'
-                              placeholder={
-                                sameCaptchaProvider &&
-                                config.captcha_cloud_key_configured
-                                  ? t('Configured')
-                                  : undefined
-                              }
-                              required={
-                                !sameCaptchaProvider ||
-                                !config.captcha_cloud_key_configured
-                              }
-                            />
-                          </>
-                        )}
-                      </div>
-                    )}
-                  {name === 'mail_mode' && form.watch(name) === 'custom' && (
-                    <div className='grid gap-3 sm:grid-cols-2'>
+    <>
+      <Form {...form}>
+        <form onSubmit={form.handleSubmit(() => save.mutate())}>
+          <fieldset className='grid min-w-0 gap-4' disabled={disabled}>
+            <Card role='region' aria-labelledby={`${sectionId}-captcha`}>
+              <CardHeader>
+                <CardTitle
+                  role='heading'
+                  aria-level={3}
+                  id={`${sectionId}-captcha`}
+                >
+                  {t('Human verification settings')}
+                </CardTitle>
+                <CardDescription>
+                  {t(
+                    'CAPTCHA inherits the platform settings by default. To use your own CAPTCHA, configure Turnstile, Tencent Cloud CAPTCHA, or Alibaba Cloud CAPTCHA for your subsite domain.'
+                  )}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className='grid gap-3'>
+                <SecurityModeField
+                  control={form.control}
+                  name='turnstile_mode'
+                  label={t('Human verification')}
+                  options={modes}
+                  disabled={disabled}
+                />
+                {form.watch('turnstile_mode') === 'custom' && (
+                  <div className='grid gap-3 sm:grid-cols-2'>
+                    <FormField
+                      control={form.control}
+                      name='captcha_provider'
+                      render={({ field }) => (
+                        <FormItem className='sm:col-span-2'>
+                          <FormLabel>{t('Provider')}</FormLabel>
+                          <Select
+                            value={field.value}
+                            onValueChange={field.onChange}
+                            disabled={disabled}
+                            items={captchaProviders}
+                          >
+                            <FormControl>
+                              <SelectTrigger>
+                                <SelectValue />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              <SelectGroup>
+                                {captchaProviders.map(({ value, label }) => (
+                                  <SelectItem key={value} value={value}>
+                                    {label}
+                                  </SelectItem>
+                                ))}
+                              </SelectGroup>
+                            </SelectContent>
+                          </Select>
+                        </FormItem>
+                      )}
+                    />
+                    <TextField
+                      control={form.control}
+                      name='turnstile_site_key'
+                      label={captchaPublicIDLabel}
+                      required
+                    />
+                    {captchaProvider !== 'aliyun' && (
                       <TextField
                         control={form.control}
-                        name='mail_host'
-                        label={t('SMTP Server')}
-                        required
-                      />
-                      <TextField
-                        control={form.control}
-                        name='mail_port'
-                        label={t('SMTP Port')}
-                        type='number'
-                        required
-                      />
-                      <TextField
-                        control={form.control}
-                        name='mail_address'
-                        label={t('Sender Email')}
-                        required
-                      />
-                      <TextField
-                        control={form.control}
-                        name='mail_account'
-                        label={t('SMTP Account')}
-                        required
-                      />
-                      <TextField
-                        control={form.control}
-                        name='mail_password'
-                        label={t('SMTP Password')}
+                        name='turnstile_secret'
+                        label={
+                          captchaProvider === 'tencent'
+                            ? t('App Secret')
+                            : t('Secret Key')
+                        }
                         type='password'
                         placeholder={
-                          config.mail_password_configured
+                          sameCaptchaProvider &&
+                          config.turnstile_secret_configured
                             ? t('Configured')
                             : undefined
                         }
-                        required={!config.mail_password_configured}
+                        required={
+                          !sameCaptchaProvider ||
+                          !config.turnstile_secret_configured
+                        }
                       />
-                    </div>
-                  )}
-                  {name !== 'turnstile_mode' &&
-                    name !== 'mail_mode' &&
-                    form.watch(name) === 'custom' && (
-                      <div className='grid gap-3 sm:grid-cols-2'>
+                    )}
+                    {captchaProvider === 'aliyun' && (
+                      <TextField
+                        control={form.control}
+                        name='captcha_prefix'
+                        label={t('CAPTCHA prefix')}
+                        required
+                      />
+                    )}
+                    {captchaProvider !== 'turnstile' && (
+                      <>
                         <TextField
                           control={form.control}
-                          name={oauthFields[name][0]}
-                          label={t('Client ID')}
+                          name='captcha_cloud_id'
+                          label={
+                            captchaProvider === 'tencent'
+                              ? t('SecretId')
+                              : t('AccessKey ID')
+                          }
                           required
                         />
                         <TextField
                           control={form.control}
-                          name={oauthFields[name][1]}
-                          label={t('Client Secret')}
+                          name='captcha_cloud_key'
+                          label={
+                            captchaProvider === 'tencent'
+                              ? t('SecretKey')
+                              : t('AccessKey Secret')
+                          }
                           type='password'
                           placeholder={
-                            config[oauthFields[name][2]]
+                            sameCaptchaProvider &&
+                            config.captcha_cloud_key_configured
                               ? t('Configured')
                               : undefined
                           }
-                          required={!config[oauthFields[name][2]]}
+                          required={
+                            !sameCaptchaProvider ||
+                            !config.captcha_cloud_key_configured
+                          }
                         />
-                      </div>
+                      </>
                     )}
-                </div>
-              ))}
-              <div className='flex flex-wrap gap-2'>
-                <Button type='submit' disabled={!form.formState.isDirty}>
-                  {t('Save changes')}
-                </Button>
-                {config.mail_mode !== 'off' && (
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+            <Card role='region' aria-labelledby={`${sectionId}-oauth`}>
+              <CardHeader>
+                <CardTitle
+                  role='heading'
+                  aria-level={3}
+                  id={`${sectionId}-oauth`}
+                >
+                  {t('Third-party sign-in settings')}
+                </CardTitle>
+                <CardDescription>
+                  {t(
+                    'Third-party sign-in is disabled by default. Use a separate OAuth app for your subsite domain, or choose to inherit the platform proxy where available.'
+                  )}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className='grid gap-3'>
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'Check that users have another sign-in method before disabling a provider.'
+                  )}
+                </p>
+                {oauthProviders.map(({ key, label }) => {
+                  const name = `${key}_mode` as const
+                  const current = config[name]
+                  if (
+                    current === undefined ||
+                    (key === 'oidc' &&
+                      !config.oidc_available &&
+                      current === 'off')
+                  ) {
+                    return null
+                  }
+                  const options = modes.filter(
+                    (mode) =>
+                      mode === 'off' ||
+                      mode === current ||
+                      (mode === 'inherit' &&
+                        config.oauth_inherit_available?.[key]) ||
+                      (mode === 'custom' &&
+                        (key !== 'oidc' || (config.oidc_available ?? true)))
+                  )
+                  return (
+                    <div
+                      className='grid gap-3 rounded-lg border p-4'
+                      key={name}
+                    >
+                      <SecurityModeField
+                        control={form.control}
+                        name={name}
+                        label={label}
+                        options={options}
+                        disabled={disabled}
+                      />
+                      {form.watch(name) === 'custom' && (
+                        <div className='grid gap-3 sm:grid-cols-2'>
+                          <TextField
+                            control={form.control}
+                            name={oauthFields[name][0]}
+                            label={t('Client ID')}
+                            required
+                          />
+                          <TextField
+                            control={form.control}
+                            name={oauthFields[name][1]}
+                            label={t('Client Secret')}
+                            type='password'
+                            placeholder={
+                              config[oauthFields[name][2]]
+                                ? t('Configured')
+                                : undefined
+                            }
+                            required={!config[oauthFields[name][2]]}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </CardContent>
+            </Card>
+            <Card role='region' aria-labelledby={`${sectionId}-smtp`}>
+              <CardHeader>
+                <CardTitle
+                  role='heading'
+                  aria-level={3}
+                  id={`${sectionId}-smtp`}
+                >
+                  {t('Custom SMTP')}
+                </CardTitle>
+                <CardDescription>
+                  {t(
+                    'Use the platform SMTP settings or configure a separate mail server. Custom SMTP requires a public server and rejects unsafe mail header values.'
+                  )}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className='grid gap-3'>
+                <SecurityModeField
+                  control={form.control}
+                  name='mail_mode'
+                  label={t('SMTP')}
+                  options={modes}
+                  disabled={disabled}
+                />
+                {form.watch('mail_mode') === 'custom' && (
+                  <div className='grid gap-3 sm:grid-cols-2'>
+                    <TextField
+                      control={form.control}
+                      name='mail_host'
+                      label={t('SMTP Server')}
+                      required
+                    />
+                    <TextField
+                      control={form.control}
+                      name='mail_port'
+                      label={t('SMTP Port')}
+                      type='number'
+                      required
+                    />
+                    <TextField
+                      control={form.control}
+                      name='mail_address'
+                      label={t('Sender Email')}
+                      required
+                    />
+                    <TextField
+                      control={form.control}
+                      name='mail_account'
+                      label={t('SMTP Account')}
+                      required
+                    />
+                    <TextField
+                      control={form.control}
+                      name='mail_password'
+                      label={t('SMTP Password')}
+                      type='password'
+                      placeholder={
+                        config.mail_password_configured
+                          ? t('Configured')
+                          : undefined
+                      }
+                      required={!config.mail_password_configured}
+                    />
+                  </div>
+                )}
+              </CardContent>
+              {config.mail_mode !== 'off' && (
+                <CardFooter>
                   <Button
                     type='button'
                     variant='outline'
@@ -557,14 +545,68 @@ function SubsiteSecurityForm({
                   >
                     {t('Send test email')}
                   </Button>
-                )}
-              </div>
-            </fieldset>
-          </form>
-        </Form>
-      </CardContent>
+                </CardFooter>
+              )}
+            </Card>
+            <div>
+              <Button type='submit' disabled={!form.formState.isDirty}>
+                {t('Save changes')}
+              </Button>
+            </div>
+          </fieldset>
+        </form>
+      </Form>
       <SecureVerificationDialog {...verification.dialogProps} />
-    </Card>
+    </>
+  )
+}
+
+function SecurityModeField(props: {
+  control: Control<z.infer<typeof schema>>
+  name: 'turnstile_mode' | 'mail_mode' | keyof typeof oauthFields
+  label: string
+  options: readonly SubsiteSecurityMode[]
+  disabled: boolean
+}) {
+  const { t } = useTranslation()
+  const labels = {
+    inherit: t('Inherit platform settings'),
+    off: t('Disabled'),
+    custom: t('Custom'),
+  }
+  const items = props.options.map((value) => ({ value, label: labels[value] }))
+
+  return (
+    <FormField
+      control={props.control}
+      name={props.name}
+      render={({ field }) => (
+        <FormItem>
+          <FormLabel>{props.label}</FormLabel>
+          <Select
+            value={field.value}
+            onValueChange={field.onChange}
+            disabled={props.disabled}
+            items={items}
+          >
+            <FormControl>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+            </FormControl>
+            <SelectContent>
+              <SelectGroup>
+                {items.map(({ value, label }) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </FormItem>
+      )}
+    />
   )
 }
 

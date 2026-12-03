@@ -105,6 +105,8 @@ func CreateSubsiteWithdrawal(siteID, ownerID int, req AffiliateWithdrawalRequest
 		return nil, err
 	}
 	var order SubsiteWithdrawal
+	walletChanges := make(subsiteRebateWalletChanges)
+	defer walletChanges.invalidate()
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		var site Subsite
 		if err := lockForUpdate(tx).Where("id = ? AND owner_id = ?", siteID, ownerID).First(&site).Error; err != nil {
@@ -142,7 +144,7 @@ func CreateSubsiteWithdrawal(siteID, ownerID int, req AffiliateWithdrawalRequest
 			return err
 		}
 		now := common.GetTimestamp()
-		if err := refreshSubsiteCommissions(tx, siteID, ownerID, now); err != nil {
+		if err := refreshSubsiteCommissions(tx, siteID, ownerID, now, walletChanges); err != nil {
 			return err
 		}
 		transfer := SubsiteCommissionTransfer{SiteID: siteID, OwnerID: ownerID, Reference: "withdrawal:" + req.RequestID, Purpose: "withdrawal", AmountUnits: units, CreatedAt: now}
