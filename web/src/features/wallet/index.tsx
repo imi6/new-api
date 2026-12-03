@@ -85,7 +85,7 @@ export function Wallet(props: WalletProps) {
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
         <SectionPageLayout.Content>
-          <BillingHistoryCard invoiceSupport={subsite} />
+          <BillingHistoryCard />
         </SectionPageLayout.Content>
       </SectionPageLayout>
     )
@@ -96,6 +96,7 @@ export function Wallet(props: WalletProps) {
     <FullWallet
       {...props}
       subsite={subsite}
+      invoiceEnabled={subsite && siteStatus.invoice_enabled === true}
       platformReferral={!subsite}
       priceRatio={(siteStatus.price as number) || 1}
     />
@@ -105,6 +106,7 @@ export function Wallet(props: WalletProps) {
 function FullWallet(
   props: WalletProps & {
     subsite: boolean
+    invoiceEnabled: boolean
     platformReferral: boolean
     priceRatio: number
   }
@@ -420,7 +422,7 @@ function FullWallet(
               >
                 <BillingHistoryCard
                   refreshKey={billingRefreshKey}
-                  invoiceSupport={props.subsite}
+                  invoiceEnabled={props.invoiceEnabled}
                   paymentMethods={topupInfo?.pay_methods
                     ?.map((method) => method.type)
                     .filter(Boolean)}

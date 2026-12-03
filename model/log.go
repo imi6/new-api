@@ -161,12 +161,18 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 }
 
 func RecordLog(userId int, logType int, content *common.Message) {
+	RecordSiteLog(0, userId, logType, content)
+}
+
+// RecordSiteLog 将财务操作记入发生业务的站点。
+func RecordSiteLog(siteID, userId, logType int, content *common.Message) {
 	if logType == LogTypeConsume && !common.LogConsumeEnabled {
 		return
 	}
 	username, _ := GetUsernameById(userId, false)
 	other := NewLogOther()
 	log := &Log{
+		SiteID:    siteID,
 		UserId:    userId,
 		Username:  username,
 		CreatedAt: common.GetTimestamp(),

@@ -44,6 +44,7 @@ const (
 )
 
 var (
+	ErrInvoiceDisabled               = common.NewMessage("The invoice center is not enabled")
 	ErrInvoiceNotFound         error = common.NewMessage("Invoice application not found")
 	ErrInvoiceAlreadyProcessed error = common.NewMessage("This invoice application has already been processed")
 	ErrInvoiceOrderUnavailable error = common.NewMessage("Some orders are not available for invoicing")
@@ -62,6 +63,7 @@ var (
 type Invoice struct {
 	Id               int     `json:"id"`
 	UserId           int     `json:"user_id" gorm:"index"`
+	SiteID           int     `json:"site_id" gorm:"not null;default:0;index"`
 	Status           string  `json:"status" gorm:"type:varchar(32);index"`
 	InvoiceType      string  `json:"invoice_type" gorm:"type:varchar(16)"`
 	TitleType        string  `json:"title_type" gorm:"type:varchar(16)"`
@@ -212,7 +214,7 @@ func ExpireStaleInvoices() {
 	}
 	for _, id := range ids {
 		err := DB.Transaction(func(tx *gorm.DB) error {
-			return cancelPendingInvoice(tx, id, 0)
+			return cancelPendingInvoice(tx, id, 0, 0)
 		})
 		if err != nil && !errors.Is(err, ErrInvoiceAlreadyProcessed) {
 			common.SysError(common.LogText("failed to cancel stale invoice application %d: %s", id, err.Error()))
@@ -222,10 +224,13 @@ func ExpireStaleInvoices() {
 
 // cancelPendingInvoice moves a pending-payment application to cancelled and
 // releases its orders. userId 0 skips the owner check.
-func cancelPendingInvoice(tx *gorm.DB, id int, userId int) error {
+func cancelPendingInvoice(tx *gorm.DB, id, userId, siteID int) error {
 	query := tx.Model(&Invoice{}).Where("id = ? AND status = ?", id, InvoiceStatusPendingPayment)
 	if userId > 0 {
 		query = query.Where("user_id = ?", userId)
+	}
+	if siteID > 0 {
+		query = query.Where("site_id = ?", siteID)
 	}
 	result := query.Updates(map[string]any{
 		"status":      InvoiceStatusCancelled,
@@ -241,9 +246,12 @@ func cancelPendingInvoice(tx *gorm.DB, id int, userId int) error {
 }
 
 // CancelInvoice lets the owner cancel an application that is not paid yet.
-func CancelInvoice(userId int, id int) error {
+func CancelInvoice(userId, siteID, id int) error {
+	if userId <= 0 {
+		return ErrInvoiceNotFound
+	}
 	return DB.Transaction(func(tx *gorm.DB) error {
-		return cancelPendingInvoice(tx, id, userId)
+		return cancelPendingInvoice(tx, id, userId, siteID)
 	})
 }
 
@@ -254,31 +262,42 @@ func invoiceOrderCutoff() int64 {
 // loadInvoiceOrders returns the user's completed Epay top-ups, Epay
 // subscription orders, and used redemption codes with a positive amount.
 // cutoff > 0 keeps only orders completed at or after it; ids limits each type.
-func loadInvoiceOrders(tx *gorm.DB, userId int, cutoff int64, ids map[string][]int) ([]InvoiceOrder, error) {
+func loadInvoiceOrders(tx *gorm.DB, userId, siteID int, cutoff int64, ids map[string][]int) ([]InvoiceOrder, error) {
 	orders := make([]InvoiceOrder, 0)
 	wantType := func(orderType string) bool {
 		return ids == nil || len(ids[orderType]) > 0
 	}
 
 	if wantType(InvoiceOrderTopUp) {
-		var topUps []TopUp
-		query := tx.Where("user_id = ? AND payment_provider = ? AND status = ? AND complete_time >= ?",
-			userId, PaymentProviderEpay, common.TopUpStatusSuccess, cutoff)
+		query := tx.Model(&TopUp{}).Where("user_id = ? AND site_id = ? AND payment_provider = ? AND status = ? AND complete_time >= ?",
+			userId, siteID, PaymentProviderEpay, common.TopUpStatusSuccess, cutoff)
 		if ids != nil {
 			query = query.Where("id IN ?", ids[InvoiceOrderTopUp])
 		}
-		if err := query.Find(&topUps).Error; err != nil {
-			return nil, err
-		}
-		for _, topUp := range topUps {
-			orders = append(orders, InvoiceOrder{InvoiceOrderTopUp, topUp.Id, topUp.TradeNo, invoiceMoney(topUp.Money).StringFixed(2), topUp.CompleteTime})
+		if siteID > 0 {
+			topUps, err := subsiteInvoiceTopUps(tx, query, userId, siteID)
+			if err != nil {
+				return nil, err
+			}
+			orders = append(orders, topUps...)
+		} else {
+			var topUps []TopUp
+			if err := query.Find(&topUps).Error; err != nil {
+				return nil, err
+			}
+			for _, topUp := range topUps {
+				orders = append(orders, InvoiceOrder{InvoiceOrderTopUp, topUp.Id, topUp.TradeNo, invoiceMoney(topUp.Money).StringFixed(2), topUp.CompleteTime})
+			}
 		}
 	}
 
 	if wantType(InvoiceOrderSubscription) {
 		var subscriptionOrders []SubscriptionOrder
-		query := tx.Where("user_id = ? AND payment_provider = ? AND status = ? AND complete_time >= ?",
-			userId, PaymentProviderEpay, common.TopUpStatusSuccess, cutoff)
+		query := tx.Where("user_id = ? AND site_id = ? AND payment_provider = ? AND status = ? AND complete_time >= ?",
+			userId, siteID, PaymentProviderEpay, common.TopUpStatusSuccess, cutoff)
+		if siteID > 0 {
+			query = query.Where("COALESCE(closure_refund, '') IN ?", []string{"", "refunded"})
+		}
 		if ids != nil {
 			query = query.Where("id IN ?", ids[InvoiceOrderSubscription])
 		}
@@ -286,11 +305,18 @@ func loadInvoiceOrders(tx *gorm.DB, userId int, cutoff int64, ids map[string][]i
 			return nil, err
 		}
 		for _, order := range subscriptionOrders {
-			orders = append(orders, InvoiceOrder{InvoiceOrderSubscription, order.Id, order.TradeNo, invoiceMoney(order.Money).StringFixed(2), order.CompleteTime})
+			amount := invoiceMoney(order.Money)
+			if siteID > 0 {
+				amount = decimal.New(order.PaidMinor, -2)
+				if order.ClosureRefund == "refunded" {
+					amount = amount.Sub(decimal.New(order.ClosureRefundMinor, -2))
+				}
+			}
+			orders = append(orders, InvoiceOrder{InvoiceOrderSubscription, order.Id, order.TradeNo, amount.StringFixed(2), order.CompleteTime})
 		}
 	}
 
-	if wantType(InvoiceOrderRedemption) {
+	if siteID == 0 && wantType(InvoiceOrderRedemption) {
 		var redemptions []Redemption
 		// Unscoped: a code deleted after it was redeemed still counts.
 		query := tx.Unscoped().Where("used_user_id = ? AND status = ? AND redeemed_time >= ?",
@@ -313,6 +339,34 @@ func loadInvoiceOrders(tx *gorm.DB, userId int, cutoff int64, ids map[string][]i
 		}
 	}
 	return positive, nil
+}
+
+// 分站按支付批次的人民币实收金额开票，扣除已退金额，退款处理中或存在拒付争议时暂缓申请。
+func subsiteInvoiceTopUps(tx, topUps *gorm.DB, userID, siteID int) ([]InvoiceOrder, error) {
+	batches := tx.Model(&SubsiteRechargeBatch{}).
+		Select("id", "order_no", "paid_minor").
+		Where("site_id = ? AND user_id = ? AND source = ? AND currency = ? AND origin_batch_id = 0 AND disputed_at = 0", siteID, userID, "payment", "CNY")
+	refunds := tx.Model(&SubsiteRefund{}).Where("site_id = ? AND user_id = ?", siteID, userID)
+	pending := refunds.Session(&gorm.Session{}).Select("batch_id").Where("status IN ?", subsiteUnresolvedRefundStatuses)
+	returned := refunds.Session(&gorm.Session{}).Select("batch_id, SUM(paid_minor) AS total_minor").Where("status = ?", "refunded").Group("batch_id")
+	var rows []struct {
+		ID           int
+		TradeNo      string
+		CompleteTime int64
+		AmountMinor  int64
+	}
+	if err := tx.Table("(?) AS paid", topUps).
+		Select("paid.id, paid.trade_no, paid.complete_time, batch.paid_minor - COALESCE(returned.total_minor, 0) AS amount_minor").
+		Joins("JOIN (?) AS batch ON batch.order_no = paid.trade_no", batches).
+		Joins("LEFT JOIN (?) AS returned ON returned.batch_id = batch.id", returned).
+		Where("batch.id NOT IN (?)", pending).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	orders := make([]InvoiceOrder, 0, len(rows))
+	for _, row := range rows {
+		orders = append(orders, InvoiceOrder{InvoiceOrderTopUp, row.ID, row.TradeNo, decimal.New(row.AmountMinor, -2).StringFixed(2), row.CompleteTime})
+	}
+	return orders, nil
 }
 
 // InvoiceInput is a submitted application. TaxPaymentMethod and TaxGateway
@@ -423,12 +477,12 @@ func UniqueInvoiceOrderRefs(refs []InvoiceOrderRef) ([]InvoiceOrderRef, error) {
 
 // QuoteInvoice recomputes the amounts of the selected orders the way
 // CreateInvoice does, without claiming them.
-func QuoteInvoice(userId int, refs []InvoiceOrderRef, invoiceType string) (InvoiceAmounts, error) {
+func QuoteInvoice(userId, siteID int, refs []InvoiceOrderRef, invoiceType string) (InvoiceAmounts, error) {
 	refs, err := UniqueInvoiceOrderRefs(refs)
 	if err != nil {
 		return InvoiceAmounts{}, err
 	}
-	orders, err := resolveInvoiceOrders(DB, userId, refs)
+	orders, err := resolveInvoiceOrders(DB, userId, siteID, refs)
 	if err != nil {
 		return InvoiceAmounts{}, err
 	}
@@ -437,12 +491,12 @@ func QuoteInvoice(userId int, refs []InvoiceOrderRef, invoiceType string) (Invoi
 
 // resolveInvoiceOrders loads exactly the referenced orders and checks the
 // invoicing period. It does not check the order locks.
-func resolveInvoiceOrders(tx *gorm.DB, userId int, refs []InvoiceOrderRef) ([]InvoiceOrder, error) {
+func resolveInvoiceOrders(tx *gorm.DB, userId, siteID int, refs []InvoiceOrderRef) ([]InvoiceOrder, error) {
 	ids := make(map[string][]int)
 	for _, ref := range refs {
 		ids[ref.OrderType] = append(ids[ref.OrderType], ref.OrderId)
 	}
-	orders, err := loadInvoiceOrders(tx, userId, 0, ids)
+	orders, err := loadInvoiceOrders(tx, userId, siteID, 0, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -481,10 +535,25 @@ func NewInvoiceTaxTradeNo(userId int) string {
 	return fmt.Sprintf("INVUSR%dNO%s%d", userId, common.GetRandomString(6), common.GetTimestamp())
 }
 
+// 与保存分站策略的事务共用站点行锁，开票或续付不能越过刚关闭的开关。
+func checkSubsiteInvoicePolicy(tx *gorm.DB, userID, siteID int) error {
+	if siteID == 0 {
+		return nil
+	}
+	var site Subsite
+	if err := lockForUpdate(tx).Select("id", "status", "invoice_enabled").First(&site, siteID).Error; err != nil {
+		return err
+	}
+	if !operation_setting.GetInvoiceSetting().Enabled || !site.InvoiceEnabled || site.Status != SubsiteActive {
+		return ErrInvoiceDisabled
+	}
+	return checkSubsiteWalletMember(tx, siteID, userID, true)
+}
+
 // CreateInvoice stores a new application and claims its orders in one
 // transaction. With a positive tax the application waits for payment;
 // with no tax it goes straight to review.
-func CreateInvoice(userId int, input *InvoiceInput) (*Invoice, []InvoiceItem, error) {
+func CreateInvoice(userId, siteID int, input *InvoiceInput) (*Invoice, []InvoiceItem, error) {
 	refs, err := UniqueInvoiceOrderRefs(input.Orders)
 	if err != nil {
 		return nil, nil, err
@@ -492,6 +561,7 @@ func CreateInvoice(userId int, input *InvoiceInput) (*Invoice, []InvoiceItem, er
 	now := common.GetTimestamp()
 	invoice := &Invoice{
 		UserId:      userId,
+		SiteID:      siteID,
 		InvoiceType: input.InvoiceType,
 		TitleType:   input.TitleType,
 		Title:       input.Title,
@@ -508,7 +578,10 @@ func CreateInvoice(userId int, input *InvoiceInput) (*Invoice, []InvoiceItem, er
 	var items []InvoiceItem
 	var payment *InvoiceTaxPayment
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		orders, err := resolveInvoiceOrders(tx, userId, refs)
+		if err := checkSubsiteInvoicePolicy(tx, userId, siteID); err != nil {
+			return err
+		}
+		orders, err := resolveInvoiceOrders(tx, userId, siteID, refs)
 		if err != nil {
 			return err
 		}
@@ -521,7 +594,7 @@ func CreateInvoice(userId int, input *InvoiceInput) (*Invoice, []InvoiceItem, er
 		case !amounts.TaxAmount.IsPositive():
 			invoice.Status = InvoiceStatusPendingReview
 		case input.TaxPaymentMethod == PaymentMethodBalance:
-			payment, err = chargeInvoiceTaxFromBalance(tx, userId, invoice.TaxAmount, now)
+			payment, err = chargeInvoiceTaxFromBalance(tx, invoice, now)
 			if err != nil {
 				return err
 			}
@@ -575,8 +648,8 @@ func CreateInvoice(userId int, input *InvoiceInput) (*Invoice, []InvoiceItem, er
 
 // ListInvoiceableOrders 按新到旧返回开票期限内未被占用的订单。
 // 已开票后删除申请的订单仍保留占用，不会重新变为可开票订单。
-func ListInvoiceableOrders(userId int) ([]InvoiceOrder, error) {
-	orders, err := loadInvoiceOrders(DB, userId, invoiceOrderCutoff(), nil)
+func ListInvoiceableOrders(userId, siteID int) ([]InvoiceOrder, error) {
+	orders, err := loadInvoiceOrders(DB, userId, siteID, invoiceOrderCutoff(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -620,8 +693,8 @@ type InvoiceSummary struct {
 
 // GetInvoiceSummary totals order amounts: free orders, applications waiting
 // for payment or review, and issued applications.
-func GetInvoiceSummary(userId int) (*InvoiceSummary, error) {
-	orders, err := ListInvoiceableOrders(userId)
+func GetInvoiceSummary(userId, siteID int) (*InvoiceSummary, error) {
+	orders, err := ListInvoiceableOrders(userId, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -635,6 +708,10 @@ func GetInvoiceSummary(userId int) (*InvoiceSummary, error) {
 		Where("user_id = ? AND status IN ?", userId, []string{InvoiceStatusPendingPayment, InvoiceStatusPendingReview, InvoiceStatusIssued})
 	deleted := DB.Model(&InvoiceDeletion{}).Select("? AS status, order_amount", InvoiceStatusIssued).
 		Where("user_id = ?", userId)
+	if siteID > 0 {
+		active = active.Where("site_id = ?", siteID)
+		deleted = deleted.Where("site_id = ?", siteID)
+	}
 	if err := DB.Raw("? UNION ALL ?", active, deleted).Scan(&invoices).Error; err != nil {
 		return nil, err
 	}
@@ -698,10 +775,19 @@ func creditInvoiceTaxRefund(tx *gorm.DB, userId int, quota int, giftQuota int) e
 // chargeInvoiceTaxFromBalance takes the tax from the wallet and returns the
 // paid payment record for the caller to store. Gift balance is spent first,
 // as it is for usage and subscription purchases.
-func chargeInvoiceTaxFromBalance(tx *gorm.DB, userId int, taxAmount string, now int64) (*InvoiceTaxPayment, error) {
-	quota, err := invoiceTaxQuota(taxAmount)
+func chargeInvoiceTaxFromBalance(tx *gorm.DB, invoice *Invoice, now int64) (*InvoiceTaxPayment, error) {
+	userId := invoice.UserId
+	quota, err := invoiceTaxQuota(invoice.TaxAmount)
 	if err != nil {
 		return nil, err
+	}
+	payment := &InvoiceTaxPayment{
+		UserId: userId, TradeNo: fmt.Sprintf("INVBALUSR%dNO%s%d", userId, common.GetRandomString(6), now),
+		PaymentMethod: PaymentMethodBalance, Amount: invoice.TaxAmount, Status: InvoiceTaxPaymentPaid,
+		ChargedQuota: quota, CreateTime: now, PaidTime: now,
+	}
+	if invoice.SiteID > 0 {
+		return payment, reserveSubsiteInvoiceTax(tx, invoice.SiteID, payment)
 	}
 	var user User
 	if err := lockForUpdate(tx).Select("id", "quota", "unpaid_quota_balance").Where("id = ?", userId).First(&user).Error; err != nil {
@@ -728,28 +814,19 @@ func chargeInvoiceTaxFromBalance(tx *gorm.DB, userId int, taxAmount string, now 
 			return nil, common.NewMessage("Insufficient balance")
 		}
 	}
-	return &InvoiceTaxPayment{
-		UserId:        userId,
-		TradeNo:       fmt.Sprintf("INVBALUSR%dNO%s%d", userId, common.GetRandomString(6), now),
-		PaymentMethod: PaymentMethodBalance,
-		Amount:        taxAmount,
-		Status:        InvoiceTaxPaymentPaid,
-		ChargedQuota:  quota,
-		GiftQuota:     gift,
-		CreateTime:    now,
-		PaidTime:      now,
-	}, nil
+	payment.GiftQuota = gift
+	return payment, nil
 }
 
 // recordInvoiceBalanceTax runs after a balance payment commits: it moves the
 // cached balance and writes the user's log entry.
 func recordInvoiceBalanceTax(invoice *Invoice, payment *InvoiceTaxPayment) {
-	if payment.ChargedQuota > 0 {
+	if invoice.SiteID == 0 && payment.ChargedQuota > 0 {
 		if err := cacheDecrUserQuota(invoice.UserId, int64(payment.ChargedQuota)); err != nil {
 			common.SysLog(common.LogText("failed to decrease user quota cache after invoice tax balance payment: %s", err.Error()))
 		}
 	}
-	RecordLog(invoice.UserId, LogTypeSystem, common.NewMessage(
+	RecordSiteLog(invoice.SiteID, invoice.UserId, LogTypeSystem, common.NewMessage(
 		"The tax of ¥{{amount}} for invoice application {{id}} was paid with {{quota}} of balance",
 		map[string]any{"id": invoice.Id, "amount": payment.Amount, "quota": logger.FormatQuota(payment.ChargedQuota)}))
 }
@@ -797,6 +874,7 @@ func CompleteInvoiceTaxPayment(tradeNo string, paidMoney string, callbackGateway
 		return nil, err
 	}
 	result := &InvoiceTaxPaymentResult{}
+	var platformRefund bool
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// Lock the application before the attempt, the order every writer
 		// of both tables uses, so two writers never wait on each other.
@@ -813,7 +891,7 @@ func CompleteInvoiceTaxPayment(tradeNo string, paidMoney string, callbackGateway
 				}
 				return err
 			}
-			invoice.Id, invoice.UserId, invoice.Status = deletion.InvoiceID, deletion.UserID, InvoiceStatusIssued
+			invoice.Id, invoice.UserId, invoice.SiteID, invoice.Status = deletion.InvoiceID, deletion.UserID, deletion.SiteID, InvoiceStatusIssued
 		}
 		payment := &InvoiceTaxPayment{}
 		if err := lockForUpdate(tx).Where("trade_no = ?", tradeNo).First(payment).Error; err != nil {
@@ -876,7 +954,8 @@ func CompleteInvoiceTaxPayment(tradeNo string, paidMoney string, callbackGateway
 		if err != nil {
 			return err
 		}
-		if err := creditInvoiceTaxRefund(tx, invoice.UserId, quota, 0); err != nil {
+		platformRefund, err = refundExternalInvoiceTax(tx, invoice, payment.TradeNo, quota)
+		if err != nil {
 			return err
 		}
 		if err := settleInvoiceTaxPayment(tx, payment.Id, InvoiceTaxPaymentRefunded, quota, now); err != nil {
@@ -894,8 +973,10 @@ func CompleteInvoiceTaxPayment(tradeNo string, paidMoney string, callbackGateway
 		return result, err
 	}
 	if result.Refunded {
-		syncCreditUserQuotaCache(result.Invoice.UserId, result.RefundQuota, common.LogText("invoice tax refund"))
-		RecordLog(result.Invoice.UserId, LogTypeRefund, common.NewMessage(
+		if platformRefund {
+			syncCreditUserQuotaCache(result.Invoice.UserId, result.RefundQuota, common.LogText("invoice tax refund"))
+		}
+		RecordSiteLog(result.Invoice.SiteID, result.Invoice.UserId, LogTypeRefund, common.NewMessage(
 			"A tax payment of ¥{{amount}} for invoice application {{id}} arrived after the application no longer needed it, so {{quota}} was returned to your balance",
 			map[string]any{"id": result.Invoice.Id, "amount": result.RefundAmount, "quota": logger.FormatQuota(result.RefundQuota)}))
 	}
@@ -922,6 +1003,7 @@ func RejectInvoice(id int, reason string) (*RejectInvoiceResult, error) {
 		return nil, common.NewMessage("The rejection reason can have at most {{max}} characters", map[string]any{"max": 500})
 	}
 	result := &RejectInvoiceResult{}
+	var platformRefund bool
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		invoice := &Invoice{}
 		// The lock keeps a concurrent upload from changing file_key between
@@ -953,21 +1035,41 @@ func RejectInvoice(id int, reason string) (*RejectInvoiceResult, error) {
 		if err := tx.Where("invoice_id = ?", id).Delete(&InvoiceOrderLock{}).Error; err != nil {
 			return err
 		}
-		quota, err := invoiceTaxQuota(invoice.TaxAmount)
-		if err != nil {
-			return err
-		}
-		gift := 0
-		// A balance payment gets back the quota it took, the gift part as gift.
+		var quota int
 		if invoice.TaxPaymentMethod == PaymentMethodBalance && invoice.TaxTradeNo != nil {
 			var paid InvoiceTaxPayment
 			if err := tx.Select("charged_quota", "gift_quota").Where("trade_no = ?", *invoice.TaxTradeNo).First(&paid).Error; err != nil {
 				return err
 			}
-			quota, gift = paid.ChargedQuota, paid.GiftQuota
-		}
-		if err := creditInvoiceTaxRefund(tx, invoice.UserId, quota, gift); err != nil {
-			return err
+			quota = paid.ChargedQuota
+			if invoice.SiteID > 0 {
+				if err := finishSubsiteInvoiceTax(tx, invoice, false); err != nil {
+					return err
+				}
+			} else {
+				platformRefund = true
+				if err := creditInvoiceTaxRefund(tx, invoice.UserId, quota, paid.GiftQuota); err != nil {
+					return err
+				}
+			}
+		} else {
+			var err error
+			quota, err = invoiceTaxQuota(invoice.TaxAmount)
+			if err != nil {
+				return err
+			}
+			if quota > 0 {
+				var tradeNo string
+				if invoice.TaxTradeNo != nil {
+					tradeNo = *invoice.TaxTradeNo
+				} else if invoice.SiteID > 0 {
+					return ErrInvoiceCallbackMismatch
+				}
+				platformRefund, err = refundExternalInvoiceTax(tx, invoice, tradeNo, quota)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		result.OldFileKey = invoice.FileKey
 		result.RefundQuota = quota
@@ -982,9 +1084,11 @@ func RejectInvoice(id int, reason string) (*RejectInvoiceResult, error) {
 		return nil, err
 	}
 	invoice := result.Invoice
-	syncCreditUserQuotaCache(invoice.UserId, result.RefundQuota, common.LogText("invoice tax refund"))
+	if platformRefund {
+		syncCreditUserQuotaCache(invoice.UserId, result.RefundQuota, common.LogText("invoice tax refund"))
+	}
 	if result.RefundQuota > 0 {
-		RecordLog(invoice.UserId, LogTypeRefund, common.NewMessage(
+		RecordSiteLog(invoice.SiteID, invoice.UserId, LogTypeRefund, common.NewMessage(
 			"Invoice application {{id}} was rejected and the tax of ¥{{amount}} was returned as {{quota}}",
 			map[string]any{"id": invoice.Id, "amount": invoice.TaxAmount, "quota": logger.FormatQuota(result.RefundQuota)}))
 	}
@@ -994,30 +1098,79 @@ func RejectInvoice(id int, reason string) (*RejectInvoiceResult, error) {
 // IssueInvoice moves an application under review with an uploaded file to
 // issued. The orders stay held for good.
 func IssueInvoice(id int) (*Invoice, error) {
+	// 站点归属不可变。先定位归属，事务内按站点、发票的顺序与退款和续付串行。
 	invoice, err := GetInvoiceById(id)
 	if err != nil {
 		return nil, err
 	}
-	if invoice.Status != InvoiceStatusPendingReview {
-		return nil, ErrInvoiceAlreadyProcessed
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if invoice.SiteID > 0 {
+			if err := lockForUpdate(tx).Select("id").First(&Subsite{}, invoice.SiteID).Error; err != nil {
+				return err
+			}
+		}
+		if err := lockForUpdate(tx).First(invoice, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInvoiceNotFound
+			}
+			return err
+		}
+		if invoice.Status != InvoiceStatusPendingReview {
+			return ErrInvoiceAlreadyProcessed
+		}
+		if invoice.FileKey == "" {
+			return ErrInvoiceFileMissing
+		}
+		if invoice.SiteID > 0 {
+			if err := verifySubsiteInvoiceAmounts(tx, invoice); err != nil {
+				return err
+			}
+		}
+		now := common.GetTimestamp()
+		result := tx.Model(invoice).Where("status = ? AND file_key <> ''", InvoiceStatusPendingReview).
+			Updates(map[string]any{"status": InvoiceStatusIssued, "issued_time": now, "update_time": now})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrInvoiceAlreadyProcessed
+		}
+		if invoice.SiteID > 0 && invoice.TaxPaymentMethod == PaymentMethodBalance {
+			return finishSubsiteInvoiceTax(tx, invoice, true)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	if invoice.FileKey == "" {
-		return nil, ErrInvoiceFileMissing
-	}
-	now := common.GetTimestamp()
-	result := DB.Model(&Invoice{}).
-		Where("id = ? AND status = ? AND file_key <> ''", id, InvoiceStatusPendingReview).
-		Updates(map[string]any{"status": InvoiceStatusIssued, "issued_time": now, "update_time": now})
-	if result.Error != nil {
-		return nil, result.Error
-	}
-	if result.RowsAffected == 0 {
-		return nil, ErrInvoiceAlreadyProcessed
-	}
-	invoice.Status = InvoiceStatusIssued
-	invoice.IssuedTime = now
-	invoice.UpdateTime = now
 	return invoice, nil
+}
+
+// 出票前再次核对每笔实付金额。已提交的申请可在开票期限结束后继续处理。
+func verifySubsiteInvoiceAmounts(tx *gorm.DB, invoice *Invoice) error {
+	var items []InvoiceItem
+	if err := tx.Where("invoice_id = ?", invoice.Id).Find(&items).Error; err != nil {
+		return err
+	}
+	ids := make(map[string][]int)
+	amounts := make(map[InvoiceOrderRef]string, len(items))
+	for _, item := range items {
+		ids[item.OrderType] = append(ids[item.OrderType], item.OrderId)
+		amounts[InvoiceOrderRef{item.OrderType, item.OrderId}] = item.Amount
+	}
+	current, err := loadInvoiceOrders(tx, invoice.UserId, invoice.SiteID, 0, ids)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 || len(current) != len(items) {
+		return ErrInvoiceOrderUnavailable
+	}
+	for _, order := range current {
+		if amounts[InvoiceOrderRef{order.OrderType, order.OrderId}] != order.Amount {
+			return ErrInvoiceOrderUnavailable
+		}
+	}
+	return nil
 }
 
 // InvoiceFile describes a stored invoice file.
@@ -1065,10 +1218,13 @@ func SetInvoiceFile(id int, file InvoiceFile) (string, error) {
 // number for an application that still waits for payment. Earlier attempts
 // stay valid: whichever is paid first settles the application, and any later
 // one is returned to the wallet.
-func NewInvoiceTaxPaymentAttempt(userId int, id int, method string, gateway string) (*Invoice, error) {
+func NewInvoiceTaxPaymentAttempt(userId, siteID, id int, method string, gateway string) (*Invoice, error) {
 	invoice := &Invoice{}
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", id, userId).First(invoice).Error; err != nil {
+		if err := checkSubsiteInvoicePolicy(tx, userId, siteID); err != nil {
+			return err
+		}
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ? AND site_id = ?", id, userId, siteID).First(invoice).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrInvoiceNotFound
 			}
@@ -1111,11 +1267,14 @@ func NewInvoiceTaxPaymentAttempt(userId int, id int, method string, gateway stri
 // PayInvoiceTaxWithBalance pays the tax of an application that waits for
 // payment from the wallet and sends it to review. An Epay attempt started
 // earlier and paid later is returned to the wallet by its callback.
-func PayInvoiceTaxWithBalance(userId int, id int) (*Invoice, error) {
+func PayInvoiceTaxWithBalance(userId, siteID, id int) (*Invoice, error) {
 	invoice := &Invoice{}
 	var payment *InvoiceTaxPayment
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", id, userId).First(invoice).Error; err != nil {
+		if err := checkSubsiteInvoicePolicy(tx, userId, siteID); err != nil {
+			return err
+		}
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ? AND site_id = ?", id, userId, siteID).First(invoice).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrInvoiceNotFound
 			}
@@ -1126,7 +1285,7 @@ func PayInvoiceTaxWithBalance(userId int, id int) (*Invoice, error) {
 		}
 		now := common.GetTimestamp()
 		var err error
-		payment, err = chargeInvoiceTaxFromBalance(tx, userId, invoice.TaxAmount, now)
+		payment, err = chargeInvoiceTaxFromBalance(tx, invoice, now)
 		if err != nil {
 			return err
 		}
@@ -1178,9 +1337,13 @@ func GetInvoiceById(id int) (*Invoice, error) {
 
 // GetUserInvoice returns the application only when it belongs to the user.
 // Another user's application reads as not found.
-func GetUserInvoice(userId int, id int) (*Invoice, error) {
+func GetUserInvoice(userId, siteID, id int) (*Invoice, error) {
 	invoice := &Invoice{}
-	if err := DB.Where("id = ? AND user_id = ?", id, userId).First(invoice).Error; err != nil {
+	query := DB.Where("id = ? AND user_id = ?", id, userId)
+	if siteID > 0 {
+		query = query.Where("site_id = ?", siteID)
+	}
+	if err := query.First(invoice).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInvoiceNotFound
 		}
@@ -1198,6 +1361,7 @@ func GetInvoiceItems(invoiceId int) ([]InvoiceItem, error) {
 // InvoiceQuery filters an application list. UserId 0 lists every user.
 type InvoiceQuery struct {
 	UserId  int
+	SiteID  int
 	Status  string
 	Keyword string
 }
@@ -1206,6 +1370,9 @@ func ListInvoices(query InvoiceQuery, startIdx int, num int) ([]*Invoice, int64,
 	tx := DB.Model(&Invoice{})
 	if query.UserId > 0 {
 		tx = tx.Where("user_id = ?", query.UserId)
+	}
+	if query.SiteID > 0 {
+		tx = tx.Where("site_id = ?", query.SiteID)
 	}
 	if query.Status != "" {
 		tx = tx.Where("status = ?", query.Status)

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html"
@@ -208,19 +209,28 @@ func StartInvoiceFileCleanup() {
 	}()
 }
 
-func invoiceCenterLink() string {
-	return strings.TrimRight(system_setting.ServerAddress, "/") + "/invoice"
-}
-
 func sendInvoiceEmail(lang string, invoice *model.Invoice, subjectKey string, content string) {
 	if invoice.Email == "" {
 		return
 	}
-	subject := i18n.Translate(lang, subjectKey, map[string]any{"SystemName": common.SystemName})
-	link := html.EscapeString(invoiceCenterLink())
+	systemName, senderName := common.SystemName, ""
+	baseURL := strings.TrimRight(system_setting.ServerAddress, "/")
+	if invoice.SiteID > 0 {
+		var site model.Subsite
+		if err := model.DB.Select("id", "name", "primary_domain_id").First(&site, invoice.SiteID).Error; err == nil {
+			systemName, senderName = site.Name, site.Name
+			if domain, err := model.PreferredSubsiteDomain(model.DB, &site); err == nil {
+				if host, ok := model.NormalizeSubsiteHost(domain.Host); ok {
+					baseURL = "https://" + host
+				}
+			}
+		}
+	}
+	subject := i18n.Translate(lang, subjectKey, map[string]any{"SystemName": systemName})
+	link := html.EscapeString(baseURL + "/invoice")
 	body := fmt.Sprintf("<p>%s</p><p>%s</p>", content,
 		i18n.Translate(lang, i18n.MsgEmailInvoiceLink, map[string]any{"Link": fmt.Sprintf(`<a href="%s">%s</a>`, link, link)}))
-	if err := common.SendEmail(subject, invoice.Email, body); err != nil {
+	if err := common.SendEmailWithSenderName(context.Background(), subject, invoice.Email, body, senderName); err != nil {
 		common.SysError(common.LogText("failed to send invoice email for application %d: %s", invoice.Id, err.Error()))
 	}
 }

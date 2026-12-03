@@ -400,6 +400,12 @@ func CreateSupportTicket(userID int, category, content string, attachments []Sup
 				}
 				return err
 			}
+		} else if category == "invoice" {
+			// 先锁归属分站再锁用户，关停授权和创建开票工单按同一站点串行。
+			homeSite := tx.Model(&User{}).Select("home_site_id").Where("id = ?", userID)
+			if err := lockForUpdate(tx).Select("id", "status", "invoice_enabled").Where("id IN (?)", homeSite).Find(&site).Error; err != nil {
+				return err
+			}
 		}
 		var user User
 		if err := lockForUpdate(tx).Select("id", "quota", "home_site_id").Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&user).Error; err != nil {
@@ -422,6 +428,10 @@ func CreateSupportTicket(userID int, category, content string, attachments []Sup
 			}
 			replayed = true
 			return nil
+		}
+		if category == "invoice" && user.HomeSiteID > 0 && (site.ID != user.HomeSiteID || site.Status != SubsiteActive ||
+			!site.InvoiceEnabled || !operation_setting.GetInvoiceSetting().Enabled || !common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false)) {
+			return ErrInvoiceDisabled
 		}
 		if category == "refund" {
 			quota := user.Quota

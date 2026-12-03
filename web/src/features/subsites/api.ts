@@ -137,6 +137,7 @@ export type Subsite = SubsiteBrand & {
   settlement_days: number
   commission_bps: number
   withdrawals_enabled: boolean
+  invoice_enabled?: boolean
   mixed_rebates: boolean
   takeover_enabled: boolean
   daily_operating_limit_units: number
@@ -234,6 +235,7 @@ export type SubsitePage<T> = {
   page_size: number
 }
 export type PageParams = { p: number; page_size: number }
+type AdminSubsiteUserParams = PageParams & { keyword: string }
 type SubsiteOrderParams = PageParams & {
   order_no?: string
   user_id?: string
@@ -286,12 +288,14 @@ export type SubsiteRedeemCode = {
   remark?: string
 }
 export type SubsiteSecurityMode = 'inherit' | 'off' | 'custom'
-export type SubsiteUser = {
+type SubsiteRegisteredUser = {
   id: number
   username: string
   display_name: string
   status: number
   created_at?: number
+}
+export type SubsiteUser = SubsiteRegisteredUser & {
   key_count?: number
   paid_top_up_quota?: number
   wallet?: {
@@ -545,6 +549,7 @@ export type SubsitePolicy = Pick<
   | 'settlement_days'
   | 'commission_bps'
   | 'withdrawals_enabled'
+  | 'invoice_enabled'
   | 'mixed_rebates'
   | 'takeover_enabled'
   | 'daily_operating_limit_units'
@@ -595,6 +600,8 @@ export const subsiteKeys = {
   adminApplications: (params: PageParams) =>
     ['subsites', 'admin', 'applications', params] as const,
   adminSite: (id: number) => ['subsites', 'admin', 'detail', id] as const,
+  adminUsers: (id: number, params: AdminSubsiteUserParams) =>
+    ['subsites', 'admin', id, 'users', params] as const,
   closure: (id: number) => ['subsites', 'admin', id, 'closure'] as const,
   ownerTransfer: (id: number) =>
     ['subsites', 'admin', id, 'owner-transfer'] as const,
@@ -842,10 +849,6 @@ export const subsites = {
   ) => read<SubsiteApplication>(api.post(applicationPath, body)),
   ownSite: (signal: AbortSignal) =>
     read<SubsiteDetail>(api.get('/api/subsites/owner', { signal })),
-  ownerDnsEntry: (signal: AbortSignal) =>
-    read<{ cname_target: string; entry_addresses?: string[] }>(
-      api.get('/api/subsites/owner', { params: { dns_entry: 1 }, signal })
-    ),
   ownerOverview: (id: number, signal: AbortSignal) =>
     read<SubsiteOverview>(api.get(`${ownerPath(id)}/overview`, { signal })),
   saveBrand: (id: number, body: SubsiteBrand) =>
@@ -894,6 +897,10 @@ export const subsites = {
     read<SubsitePage<Subsite>>(api.get(adminPath, { signal, params })),
   adminDetail: (id: number, signal: AbortSignal) =>
     read<SubsiteDetail>(api.get(`${adminPath}/${id}`, { signal })),
+  adminUsers: (id: number, params: AdminSubsiteUserParams, signal: AbortSignal) =>
+    read<SubsitePage<SubsiteRegisteredUser>>(
+      api.get(`${adminPath}/${id}/users`, { params, signal })
+    ),
   deleteSubsite: (id: number, proof: SubsiteProof) =>
     read<{ refunded_quota: number }>(
       api.delete(`${adminPath}/${id}`, {
