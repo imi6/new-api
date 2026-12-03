@@ -150,19 +150,25 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Table(legacyWallets).AutoMigrate(&previousWallet{}))
 			require.NoError(t, db.Table(legacyWallets).Create(&previousWallet{SiteID: previousGroupSiteID, UserID: 1, Available: 42, Held: 9}).Error)
 			type previousInvitationRebate struct {
-				HoldID         int64  `gorm:"primaryKey;autoIncrement:false"`
-				SiteID         int    `gorm:"not null;index"`
-				InviteeID      int    `gorm:"not null"`
-				InviterID      int    `gorm:"not null;index"`
-				ProposedQuota  int    `gorm:"type:bigint;not null"`
-				DailyLimit     int    `gorm:"type:bigint;not null"`
-				TotalLimit     int    `gorm:"type:bigint;not null"`
-				BusinessDate   string `gorm:"size:10;not null"`
-				GrantQuota     int    `gorm:"type:bigint;not null"`
-				GrantUnits     int64  `gorm:"type:bigint;not null"`
-				ReversedQuota  int    `gorm:"type:bigint;not null;default:0"`
-				RecoveredQuota int    `gorm:"type:bigint;not null;default:0"`
-				FinishedAt     int64  `gorm:"type:bigint;not null"`
+				HoldID                    int64  `gorm:"primaryKey;autoIncrement:false"`
+				SiteID                    int    `gorm:"not null;index"`
+				InviteeID                 int    `gorm:"not null"`
+				InviterID                 int    `gorm:"not null;index"`
+				ProposedQuota             int    `gorm:"type:bigint;not null"`
+				DailyLimit                int    `gorm:"type:bigint;not null"`
+				TotalLimit                int    `gorm:"type:bigint;not null"`
+				BusinessDate              string `gorm:"size:10;not null"`
+				GrantQuota                int    `gorm:"type:bigint;not null"`
+				GrantUnits                int64  `gorm:"type:bigint;not null"`
+				ReversedQuota             int    `gorm:"type:bigint;not null;default:0"`
+				RecoveredQuota            int    `gorm:"type:bigint;not null;default:0"`
+				FinishedAt                int64  `gorm:"type:bigint;not null"`
+				RequestedBPS              int    `gorm:"not null;default:0"`
+				PlatformBPS               int    `gorm:"not null;default:0"`
+				GrantPaidQuota            int    `gorm:"type:bigint;not null;default:0"`
+				OwnerCommissionTransferID int64  `gorm:"type:bigint;not null;default:0"`
+				OwnerCommissionUnits      int64  `gorm:"type:bigint;not null;default:0"`
+				OwnerPlatformQuota        int    `gorm:"type:bigint;not null;default:0"`
 			}
 			legacyRebates := db.NamingStrategy.TableName("SubsiteInvitationRebate")
 			require.NoError(t, db.Table(legacyRebates).AutoMigrate(&previousInvitationRebate{}))
@@ -170,6 +176,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				HoldID: previousGroupSiteID, SiteID: previousGroupSiteID, InviterID: 1, InviteeID: 2,
 				BusinessDate: "2026-01-01", ProposedQuota: 5, DailyLimit: 20, TotalLimit: 100,
 				GrantQuota: 5, GrantUnits: 5 * SubsiteMoneyScale, ReversedQuota: 2, RecoveredQuota: 1, FinishedAt: 123,
+				RequestedBPS: 1100, PlatformBPS: 1000, GrantPaidQuota: 50, OwnerPlatformQuota: 1,
 			}).Error)
 			for range 2 {
 				require.NoError(t, migrateSubsiteWithdrawalProof(db))
@@ -187,9 +194,13 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, 5*SubsiteMoneyScale, migratedRebate.GrantUnits)
 			assert.Equal(t, 2, migratedRebate.ReversedQuota)
 			assert.Equal(t, 1, migratedRebate.RecoveredQuota)
-			assert.Zero(t, migratedRebate.RequestedBPS)
+			assert.Equal(t, 1100, migratedRebate.RequestedBPS)
+			assert.Equal(t, 1000, migratedRebate.PlatformBPS)
+			assert.Equal(t, 50, migratedRebate.GrantPaidQuota)
 			assert.Zero(t, migratedRebate.OwnerCommissionTransferID)
-			assert.Zero(t, migratedRebate.OwnerPlatformQuota)
+			assert.Equal(t, 1, migratedRebate.OwnerPlatformQuota)
+			assert.Nil(t, migratedRebate.DownstreamMinimum)
+			assert.Zero(t, migratedRebate.EligibilityCheckAt)
 			verifySubsiteGroupMetrics(t, db)
 			verifySubsiteGroupVisibility(t, db, previousGroupSiteID)
 			verifySubsiteSupplyIsolation(t, db)
@@ -297,6 +308,9 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			})
 			t.Run("referral_platform_base", func(t *testing.T) {
 				verifySubsitePlatformRebates(t, db)
+			})
+			t.Run("referral_paid_consumption_eligibility", func(t *testing.T) {
+				verifySubsiteRebateEligibility(t, db)
 			})
 			t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
 			policy := SubsiteRewardPolicy{
@@ -1787,7 +1801,17 @@ func verifySubsitePlatformRebates(t *testing.T, db *gorm.DB) {
 				payment.ClearedAt = common.GetTimestamp()
 			}
 			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-				return CreditSubsiteTopUpTx(tx, payment)
+				if err := CreditSubsiteTopUpTx(tx, payment); err != nil {
+					return err
+				}
+				return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: inviter.Id, Quota: 2000,
+					OrderNo: "rebate-inviter-payment-" + suffix, Currency: "CNY", PaidMinor: 20000,
+					NetUnits: 2000 * SubsiteMoneyScale, ClearedAt: common.GetTimestamp()})
+			}))
+			inviterUsage := "rebate-fund-inviter-use-" + suffix
+			require.NoError(t, ReserveSubsiteQuota(site.ID, inviter.Id, inviterUsage, 2000, 0, 0))
+			require.NoError(t, SettleSubsiteQuota(SubsiteUsageSettlement{
+				SiteID: site.ID, UserID: inviter.Id, Reference: inviterUsage, Quota: 2000, GroupName: "default",
 			}))
 			reference := "rebate-fund-use-" + suffix
 			require.NoError(t, ReserveSubsiteQuota(site.ID, invitee.Id, reference, paidQuota, 0, 0))
@@ -1865,6 +1889,114 @@ func verifySubsitePlatformRebates(t *testing.T, db *gorm.DB) {
 			assert.EqualValues(t, scenario.confirmedUnits, summary.AvailableUnits)
 		})
 	}
+}
+
+func verifySubsiteRebateEligibility(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+	setAffiliateRebateSettings(t, 10, 150, 200)
+	oldGroups := common.AffiliateRebateGroups
+	t.Cleanup(func() { common.AffiliateRebateGroups = oldGroups })
+	common.AffiliateRebateGroups = ""
+
+	owner := createRebateTestUser(t, "referral-eligibility-owner", User{})
+	site := Subsite{OwnerID: owner.Id, Name: "Referral eligibility", Slug: "referral-eligibility",
+		Status: SubsiteActive, MixedRebates: true, CommissionBPS: 10000}
+	require.NoError(t, db.Create(&site).Error)
+	inviter := createRebateTestUser(t, "referral-eligibility-inviter", User{HomeSiteID: site.ID})
+	invitee := createRebateTestUser(t, "referral-eligibility-invitee", User{HomeSiteID: site.ID, InviterId: inviter.Id})
+	require.NoError(t, SaveSubsiteRewardPolicy(site.ID, owner.Id, SubsiteRewardPolicy{
+		ConsumeRebateDailyLimit: 100, ConsumeRebateTotalLimit: 200,
+	}))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return creditSubsiteNonPaymentWalletTx(tx, site.ID, inviter.Id, 100, "checkin", "eligibility-gift")
+	}))
+	for _, user := range []User{inviter, invitee} {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: user.Id, Quota: 1000,
+				OrderNo: user.Username + "-paid", Currency: "CNY", PaidMinor: 10000,
+				NetUnits: 1000 * SubsiteMoneyScale, ClearedAt: common.GetTimestamp()})
+		}))
+	}
+	consume := func(userID int, reference, group string, quota int) {
+		t.Helper()
+		require.NoError(t, ReserveSubsiteQuota(site.ID, userID, reference, quota, 0, 0))
+		require.NoError(t, SettleSubsiteQuota(SubsiteUsageSettlement{
+			SiteID: site.ID, UserID: userID, Reference: reference, Quota: quota, GroupName: group,
+			CommissionEligible: userID == invitee.Id,
+		}))
+	}
+	reverseTo := func(reference string, quota int) {
+		t.Helper()
+		require.NoError(t, CorrectSubsiteUsage(ctx, site.ID, owner.Id, SubsiteUsageCorrection{
+			Reference: reference, Evidence: "eligibility-correction", RemainingQuota: quota,
+		}))
+	}
+	reconcile := func() {
+		t.Helper()
+		// 使延后的发放任务到期，覆盖后台重试入口。
+		require.NoError(t, db.Model(&SubsiteInvitationRebate{}).
+			Where("site_id = ? AND finished_at = 0 AND eligibility_check_at > 0", site.ID).
+			Update("eligibility_check_at", common.GetTimestamp()).Error)
+		require.NoError(t, ReconcileDueSubsiteCommissions(ctx))
+	}
+	status := func(credited, pending int64, records int) {
+		t.Helper()
+		summary, err := GetSubsiteReferralSummary(ctx, &site, inviter.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, credited, summary.CreditedQuota)
+		assert.Equal(t, pending, summary.PendingQuota)
+		page := &common.PageInfo{Page: 1, PageSize: 10}
+		require.NoError(t, ListMySubsiteReferralRecords(ctx, site.ID, inviter.Id, page))
+		assert.Equal(t, records, page.Total)
+	}
+
+	consume(invitee.Id, "eligibility-unconfigured-group", "default", 40)
+	status(0, 0, 0)
+	common.AffiliateRebateGroups = "default"
+	consume(inviter.Id, "eligibility-gift-use", "default", 100)
+	consume(inviter.Id, "eligibility-inviter-qualified", "default", 100)
+	consume(inviter.Id, "eligibility-inviter-excluded", "excluded", 100)
+	consume(invitee.Id, "eligibility-first-qualified", "default", 100)
+	summary, err := GetSubsiteCommissionSummary(site.ID, owner.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 140*SubsiteMoneyScale, summary.AvailableUnits)
+	status(0, 10, 1)
+
+	// 仅通过排除组补齐被邀请人的累计门槛，邀请人的赠金和已退消费仍不算入累计值。
+	reverseTo("eligibility-inviter-excluded", 50)
+	consume(invitee.Id, "eligibility-invitee-excluded", "excluded", 10)
+	reconcile()
+	status(0, 10, 1)
+
+	// 旧消费仍满足累计门槛，近七日实付不足时继续等待。
+	require.NoError(t, db.Model(&SubsiteWalletHold{}).Where("site_id = ? AND reference IN ?", site.ID,
+		[]string{"eligibility-inviter-qualified", "eligibility-inviter-excluded"}).
+		Update("finished_at", time.Now().AddDate(0, 0, -8).Unix()).Error)
+	consume(inviter.Id, "eligibility-inviter-topup-excluded", "excluded", 50)
+	reconcile()
+	status(0, 10, 1)
+	// 排除组实付也能补齐近七日额度。
+	consume(inviter.Id, "eligibility-inviter-topup-recent", "excluded", 50)
+	reconcile()
+	status(10, 0, 1)
+
+	// 第二笔必须扣除近七日已发的额度，补足后重试也只入账一次。
+	consume(invitee.Id, "eligibility-second-qualified", "default", 100)
+	reconcile()
+	status(10, 10, 2)
+	consume(inviter.Id, "eligibility-inviter-second-qualified", "default", 100)
+	reconcile()
+	reconcile()
+	status(20, 0, 2)
+	summaryData, err := GetSubsiteReferralSummary(ctx, &site, inviter.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, 350, summaryData.OwnPaidQuota)
+	assert.Zero(t, summaryData.WeeklyRebateAvailableQuota)
+	wallet, err := GetSubsiteWallet(site.ID, inviter.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 20, wallet.Available)
 }
 
 func verifySubsitePaymentDisputes(t *testing.T, db *gorm.DB, configVersion string) {
