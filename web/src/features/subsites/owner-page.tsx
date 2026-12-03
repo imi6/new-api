@@ -67,6 +67,7 @@ import {
 import { SubsiteAnnouncements } from './components/announcements'
 import {
   SubsiteApplicationEligibility,
+  SubsiteApplicationFunds,
   SubsiteApplicationSummary,
 } from './components/application-summary'
 import { SubsiteBrandForm } from './components/brand-form'
@@ -236,20 +237,9 @@ export function MySubsite() {
                   <CardTitle className='text-lg font-semibold'>
                     {t('Subsite application information')}
                   </CardTitle>
-                  {!offer.data.enabled &&
-                    offer.data.total_paid_quota !== undefined && (
-                      <dl className='bg-muted/45 flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg px-3 py-2'>
-                        <dt className='text-muted-foreground text-xs'>
-                          {t('Recharge total')}
-                        </dt>
-                        <dd className='font-semibold tabular-nums'>
-                          {formatQuotaWithCurrency(
-                            offer.data.total_paid_quota,
-                            { locale, abbreviate: false }
-                          )}
-                        </dd>
-                      </dl>
-                    )}
+                  {!offer.data.enabled && (
+                    <SubsiteApplicationFunds offer={offer.data} />
+                  )}
                 </CardHeader>
                 <CardContent className='grid gap-4 px-4 sm:px-6'>
                   {charge > 0 && balance.isPending && <LoadingState />}
