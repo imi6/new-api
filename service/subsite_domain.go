@@ -31,20 +31,6 @@ func SubsiteCNAMEClaimEnabled() bool {
 	return common.GetEnvOrDefaultBool("SUBSITE_CNAME_CLAIM_ENABLED", false)
 }
 
-// SubsiteDNSEntryAddresses 给站长展示当前平台入口可用于 A/AAAA 记录的公网地址。
-func SubsiteDNSEntryAddresses(ctx context.Context, target string) []string {
-	addresses := []string{}
-	if target == "" {
-		return addresses
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	for _, ip := range lookupSubsitePublicIPs(ctx, subsiteResolver, target) {
-		addresses = append(addresses, ip.String())
-	}
-	return addresses
-}
-
 // IsSubsiteEdgeHost 保护平台入口和分配给域名验证的专属 CNAME 目标。
 func IsSubsiteEdgeHost(host, target string) bool {
 	if target == "" {
@@ -181,12 +167,18 @@ func checkSubsiteDomainDNS(ctx context.Context, domain model.SubsiteDomain, targ
 	}
 	checks.Wait()
 	readiness.DNSVerified = readiness.DNSMethod != ""
+	hasCNAME := canonical != "" && canonical != domain.Host
+	// 仅为已生效并验证 HTTPS 的域名保留旧解析，确保迁移前仍能复查和授权续签。
+	legacyAddress := domain.Status == model.SubsiteActive && domain.HTTPSReadyAt > 0
+	if !hasCNAME && !legacyAddress {
+		return readiness
+	}
 	if len(edgeIPs) == 0 || len(domainIPs) == 0 || slices.ContainsFunc(domainIPs, func(ip netip.Addr) bool { return !slices.Contains(edgeIPs, ip) }) {
 		return readiness
 	}
 	readiness.CNAMEReady = true
 	readiness.RoutingDNSMethod = "address"
-	if canonical != "" && canonical != domain.Host {
+	if hasCNAME {
 		readiness.RoutingDNSMethod = "cname"
 	}
 	readiness.probeIPs = domainIPs

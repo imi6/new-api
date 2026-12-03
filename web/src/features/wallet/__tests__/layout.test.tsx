@@ -120,6 +120,7 @@ it.each([false, true])('supports recharge in subsite mode %s', async (subsite) =
       price: 1,
       subsite_id: 7,
       subsite_commerce_enabled: true,
+      invoice_enabled: true,
     })
   }
   const requests = vi.spyOn(api, 'get').mockImplementation(async (url) => {
@@ -230,6 +231,11 @@ it.each([false, true])('supports recharge in subsite mode %s', async (subsite) =
       Node.DOCUMENT_POSITION_FOLLOWING
   ).toBeTruthy()
   expect(within(history).getByRole('table', { name: '历史账单' })).toBeVisible()
+  if (subsite) {
+    expect(
+      within(history).getByRole('link', { name: i18n.t('Invoice application') })
+    ).toHaveAttribute('href', '/invoice')
+  }
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: '订单历史' })
@@ -409,6 +415,9 @@ it.each([false, true])('shows only wallet history in after-sales mode (main site
   }
   expect(
     screen.queryByText(i18n.t('Redemption code top-up'))
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('link', { name: i18n.t('Invoice application') })
   ).not.toBeInTheDocument()
   const paths = request.mock.calls.map(([url]) => url)
   expect(paths.includes('/api/status')).toBe(mainSite)
