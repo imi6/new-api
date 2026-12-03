@@ -17,8 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import {
   Banknote,
+  BookOpen,
   Coins,
   Gift,
   Globe,
@@ -44,6 +46,7 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SubsiteTicketManagement } from '@/features/support-tickets'
@@ -355,6 +358,12 @@ export function MySubsite() {
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('My subsite')}</SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <Button variant='outline' render={<Link to='/my-subsite/guide' />}>
+          <BookOpen aria-hidden='true' />
+          {t('Subsite setup guide')}
+        </Button>
+      </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='mx-auto flex w-full max-w-7xl flex-col gap-4'>
           {renderContent()}
