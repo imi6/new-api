@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect } from 'react'
+import { useEffect, type ComponentProps } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
@@ -36,14 +36,19 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 const createPaymentMethodDialogSchema = (t: (key: string) => string) =>
   z.object({
     name: z.string().min(1, t('Payment method name is required')),
-    type: z.string().min(1, t('Payment type key is required')),
+    type: z.string().trim().min(1, t('Payment type key is required')),
     icon: z.string().optional(),
     min_topup: z.string().optional(),
     gateway: z.string().optional(),
+    site_scope: z.string().refine(
+      (value) => ['all', 'main', 'subsite'].includes(value),
+      t('Invalid input')
+    ),
     bonus_percent: z
       .string()
       .optional()
@@ -67,6 +72,7 @@ export type PaymentMethodData = {
   min_topup?: string
   color?: string
   gateway?: string
+  site_scope?: string
   bonus_percent?: string
   hidden?: string
 }
@@ -88,8 +94,46 @@ const PAYMENT_TYPE_ICON_NAMES: Record<string, string> = {
 
 const getDefaultIconName = (type: string) => PAYMENT_TYPE_ICON_NAMES[type] ?? ''
 
-const usesEpaySite = (type: string) =>
-  type !== 'stripe' && type !== 'waffo_pancake' && type !== 'waffo' && type !== 'creem'
+export const usesEpaySite = (type: string) =>
+  !['', 'stripe', 'waffo_pancake', 'waffo', 'creem'].includes(type.trim())
+
+export function PaymentSiteScopeSelect({
+  paymentType,
+  value,
+  ...props
+}: Omit<ComponentProps<typeof NativeSelect>, 'value'> & {
+  paymentType: string
+  value?: string
+}) {
+  const { t } = useTranslation()
+  const epay = usesEpaySite(paymentType)
+  const scope = epay ? value ?? 'all' : 'main'
+  return (
+    <NativeSelect
+      aria-label={t('Applicable sites')}
+      {...props}
+      disabled={!epay}
+      value={scope}
+    >
+      {epay && (
+        <NativeSelectOption value='all'>
+          {t('Main site and subsites')}
+        </NativeSelectOption>
+      )}
+      <NativeSelectOption value='main'>{t('Main site only')}</NativeSelectOption>
+      {epay && (
+        <NativeSelectOption value='subsite'>
+          {t('Subsites only')}
+        </NativeSelectOption>
+      )}
+      {epay && !['all', 'main', 'subsite'].includes(scope) && (
+        <NativeSelectOption value={scope} disabled>
+          {t('Invalid input')}
+        </NativeSelectOption>
+      )}
+    </NativeSelect>
+  )
+}
 
 export function PaymentMethodDialog({
   open,
@@ -138,6 +182,7 @@ export function PaymentMethodDialog({
       icon: '',
       min_topup: '',
       gateway: 'epay',
+      site_scope: 'all',
       bonus_percent: '',
     },
   })
@@ -167,6 +212,9 @@ export function PaymentMethodDialog({
         type: editData.type,
         icon: editData.icon ?? getDefaultIconName(editData.type),
         min_topup: editData.min_topup ?? '',
+        site_scope: usesEpaySite(editData.type)
+          ? editData.site_scope ?? 'all'
+          : 'main',
         gateway:
           editData.gateway && editData.gateway !== 'epay'
             ? editData.gateway
@@ -180,45 +228,29 @@ export function PaymentMethodDialog({
         icon: '',
         min_topup: '',
         gateway: 'epay',
+        site_scope: 'all',
         bonus_percent: '',
       })
     }
   }, [editData, form, open])
 
   const handleSubmit = (values: PaymentMethodDialogFormValues) => {
-    const data: PaymentMethodData = {
+    onSave({
+      ...editData,
       name: values.name,
       type: values.type,
-    }
-    if (values.icon && values.icon.trim() !== '') {
-      data.icon = values.icon.trim()
-    }
-    if (values.min_topup && values.min_topup.trim() !== '') {
-      data.min_topup = values.min_topup
-    }
-    const bonusPercent = Number(values.bonus_percent)
-    if (
-      values.bonus_percent &&
-      values.bonus_percent.trim() !== '' &&
-      Number.isFinite(bonusPercent) &&
-      bonusPercent > 0
-    ) {
-      data.bonus_percent = values.bonus_percent.trim()
-    }
-    if (
-      usesEpaySite(values.type) &&
-      values.gateway &&
-      values.gateway !== 'epay'
-    ) {
-      data.gateway = values.gateway
-    }
-    if (editData?.color) {
-      data.color = editData.color
-    }
-    if (editData?.hidden === 'true') {
-      data.hidden = 'true'
-    }
-    onSave(data)
+      site_scope: usesEpaySite(values.type) ? values.site_scope : 'main',
+      icon: values.icon?.trim() || undefined,
+      min_topup: values.min_topup?.trim() || undefined,
+      bonus_percent:
+        Number(values.bonus_percent) > 0
+          ? values.bonus_percent?.trim()
+          : undefined,
+      gateway:
+        usesEpaySite(values.type) && values.gateway !== 'epay'
+          ? values.gateway
+          : undefined,
+    })
     form.reset()
     onOpenChange(false)
   }
@@ -250,7 +282,10 @@ export function PaymentMethodDialog({
       <Form {...form}>
         <form
           id={PAYMENT_METHOD_FORM_ID}
-          onSubmit={form.handleSubmit(handleSubmit)}
+          onSubmit={(event) => {
+            event.stopPropagation()
+            void form.handleSubmit(handleSubmit)(event)
+          }}
           className='space-y-4'
         >
           <FormField
@@ -288,6 +323,9 @@ export function PaymentMethodDialog({
                       const nextOption = getPaymentTypeOption(value)
 
                       field.onChange(value)
+                      if (!usesEpaySite(value)) {
+                        form.setValue('site_scope', 'main', { shouldDirty: true })
+                      }
                       if (
                         nextOption?.iconName &&
                         (!currentIcon ||
@@ -350,6 +388,20 @@ export function PaymentMethodDialog({
               )}
             />
           ) : null}
+
+          <FormField
+            control={form.control}
+            name='site_scope'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Applicable sites')}</FormLabel>
+                <FormControl>
+                  <PaymentSiteScopeSelect {...field} paymentType={typeValue} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
 
           <FormField
             control={form.control}
