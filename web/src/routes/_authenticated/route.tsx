@@ -19,12 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { AuthenticatedLayout } from '@/components/layout'
-import { isSubsiteAfterSalesPage } from '@/features/auth/lib/auth-redirect'
+import {
+  isSubsiteAfterSalesOnly,
+  isSubsiteAfterSalesPage,
+} from '@/features/auth/lib/auth-redirect'
 import { resolveAuthentication } from '@/lib/auth-session'
+import { statusQueryOptions } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated')({
-  beforeLoad: async ({ location }) => {
+  beforeLoad: async ({ context, location }) => {
     // The root guard may have skipped its refresh because no session hint was
     // present. That skip is an optimization for public pages and must not
     // decide a protected route, so resolve against the server before
@@ -40,10 +44,26 @@ export const Route = createFileRoute('/_authenticated')({
       })
     }
     if (
-      auth.user.subsite_after_sales_only &&
+      (auth.user.home_site_id || auth.user.subsite_after_sales_only) &&
       !isSubsiteAfterSalesPage(location.pathname)
     ) {
-      throw redirect({ to: '/profile', replace: true })
+      const status = await context.queryClient
+        .fetchQuery(statusQueryOptions)
+        .catch(() => null)
+      const path = location.pathname.replace(/\/+$/, '')
+      if (!status || isSubsiteAfterSalesOnly(auth.user, status)) {
+        if (path === '/usage-logs/task' || path === '/usage-logs/drawing') {
+          throw redirect({
+            to: '/usage-logs/$section',
+            params: { section: 'common' },
+            replace: true,
+          })
+        }
+        throw redirect({ to: '/profile', replace: true })
+      }
+      if (status?.subsite_id && path === '/playground') {
+        throw redirect({ to: '/keys', replace: true })
+      }
     }
   },
   component: AuthenticatedLayout,

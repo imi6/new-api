@@ -19,7 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo } from 'react'
 
 import type { NavGroup, NavItem } from '@/components/layout/types'
-import { isSubsiteAfterSalesPage } from '@/features/auth/lib/auth-redirect'
+import {
+  isSubsiteAfterSalesOnly,
+  isSubsiteAfterSalesPage,
+} from '@/features/auth/lib/auth-redirect'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -292,6 +295,7 @@ function filterNavItems(
 export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
   const { status } = useStatus()
   const { auth } = useAuthStore()
+  const afterSalesOnly = isSubsiteAfterSalesOnly(auth.user, status)
 
   const adminConfig = useMemo(
     () =>
@@ -319,7 +323,7 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
         .map((group) => ({
           ...group,
           items: filterNavItems(
-            auth.user?.subsite_after_sales_only
+            afterSalesOnly
               ? group.items.filter(
                   (item) => item.url && isSubsiteAfterSalesPage(item.url)
                 )
@@ -329,7 +333,7 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
           ),
         }))
         .filter((group) => group.items.length > 0), // Only show navigation groups with visible items
-    [navGroups, adminConfig, userConfig, auth.user?.subsite_after_sales_only]
+    [navGroups, adminConfig, userConfig, afterSalesOnly]
   )
 
   return filteredNavGroups
@@ -343,6 +347,12 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
 export function useIsSidebarModuleVisible(url: string): boolean {
   const { status } = useStatus()
   const { auth } = useAuthStore()
+  if (
+    isSubsiteAfterSalesOnly(auth.user, status) &&
+    !isSubsiteAfterSalesPage(url)
+  ) {
+    return false
+  }
 
   const adminConfig = parseSidebarConfig(
     status?.SidebarModulesAdmin as string | null | undefined

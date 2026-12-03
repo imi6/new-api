@@ -69,13 +69,20 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		apiRouter.GET("/rankings", middleware.HeaderNavModuleAuth("rankings"), controller.GetRankings)
 		apiRouter.GET("/group-health", middleware.HeaderNavModuleAuth(middleware.HeaderNavModuleGroupHealth), controller.GetGroupHealth)
-		// Supplier applications: open to visitors only when the "partner" top
-		// navigation switch does not ask for a sign-in.
+		// 主站可按导航设置接收访客申请，分站申请必须归属本站的已登录用户。
 		partnerRoute := apiRouter.Group("/partner")
 		{
-			partnerRoute.GET("/config", middleware.HeaderNavModuleAuth(middleware.HeaderNavModulePartner), controller.GetPartnerConfig)
-			partnerRoute.POST("/sites", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, middleware.HeaderNavModuleAuth(middleware.HeaderNavModulePartner), middleware.TurnstileCheck(), controller.SubmitPartnerSite)
-			partnerRoute.GET("/sites", middleware.UserAuth(), controller.GetMyPartnerSites)
+			partnerModuleAuth := middleware.HeaderNavModuleAuth(middleware.HeaderNavModulePartner)
+			partnerUserAuth := middleware.UserAuth()
+			partnerRoute.GET("/config", partnerModuleAuth, controller.RequireSubsitePartnerSession, controller.GetPartnerConfig)
+			partnerRoute.POST("/sites", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, partnerModuleAuth, controller.RequireSubsitePartnerSession, controller.SubmitPartnerSite)
+			partnerRoute.GET("/sites", middleware.DisableCache(), func(c *gin.Context) {
+				if middleware.CurrentSubsiteID(c) != 0 {
+					partnerModuleAuth(c)
+					return
+				}
+				partnerUserAuth(c)
+			}, controller.RequireSubsitePartnerSession, controller.GetMyPartnerSites)
 			partnerAdminRoute := partnerRoute.Group("/admin")
 			partnerAdminRoute.Use(middleware.AdminAuth())
 			{

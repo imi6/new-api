@@ -49,7 +49,7 @@ const STEPS = [
 /** The intro card, the form and, when signed in, the user's submissions. */
 export function PartnerBoard() {
   const { t } = useTranslation()
-  const signedIn = Boolean(useAuthStore((state) => state.auth.user))
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const config = useQuery({
     queryKey: ['partner', 'config'],
     queryFn: getPartnerConfig,
@@ -102,12 +102,12 @@ export function PartnerBoard() {
         {config.data && (
           <PartnerForm
             maxOffers={config.data.max_offers_per_site}
-            signedIn={signedIn}
+            signedIn={Boolean(userId)}
           />
         )}
       </div>
 
-      {signedIn && <PartnerMine />}
+      {userId ? <PartnerMine userId={userId} /> : null}
     </div>
   )
 }
