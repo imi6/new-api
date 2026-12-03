@@ -387,7 +387,7 @@ func serveTaskPluginProtocol(
 				outcome.Task.TaskID,
 				taskPluginDebugStatus(string(outcome.Task.Status)),
 			)
-			c.JSON(http.StatusOK, machine.PendingResponse(string(outcome.Task.Status)))
+			c.JSON(http.StatusOK, machine.PendingResponse(string(outcome.Task.ClientStatus())))
 			return
 		}
 		logger.LogDebug(c, "task_plugin subsystem=protocol event=background_stream generation=%d plugin=%q public_task_id=%q", generation, pluginKey, outcome.Task.TaskID)
@@ -502,7 +502,18 @@ func streamTaskPluginProtocol(
 			return
 		}
 		previousStatus := lastStatus
-		lastStatus = string(task.Status)
+		lastStatus = string(task.ClientStatus())
+		if task.SubsiteResultAwaitingSettlement() {
+			delay := pluginProtocolTickDelay(taskID, tickNumber, deps.tickInterval, deps.tickJitter)
+			tickNumber++
+			if !waitForTaskPluginProtocolTick(c, observationContext, heartbeatTicker, delay) {
+				if errors.Is(observationContext.Err(), context.DeadlineExceeded) {
+					writeTaskPluginProtocolTimeout(c, machine, lastStatus)
+				}
+				return
+			}
+			continue
+		}
 		if lastStatus != previousStatus {
 			logger.LogDebug(
 				c,
@@ -733,7 +744,7 @@ func waitTaskPluginProtocol(
 		overloaded := loadOverloaded
 		if !loadOverloaded {
 			previousStatus := lastStatus
-			lastStatus = string(task.Status)
+			lastStatus = string(task.ClientStatus())
 			if lastStatus != previousStatus {
 				logger.LogDebug(
 					c,
@@ -756,7 +767,7 @@ func waitTaskPluginProtocol(
 				loadElapsed.Milliseconds(),
 			)
 		}
-		if !loadOverloaded && (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) {
+		if !loadOverloaded && (task.ClientStatus() == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) {
 			if task.Status == model.TaskStatusFailure {
 				writeTaskPluginProtocolFailureResponse(c, machine, string(task.Status))
 				return
@@ -982,7 +993,7 @@ func retrieveTaskPluginResponse(c *gin.Context, deps pluginProtocolBridgeDeps) {
 		writeTaskPluginResponseNotFound(c, responseID, "missing")
 		return
 	}
-	if !task.ResultRetrievable() {
+	if task.IsResultDiscarded() {
 		writeTaskPluginResponseNotFound(c, responseID, "result_discarded")
 		return
 	}
@@ -1046,9 +1057,9 @@ func retrieveTaskPluginResponse(c *gin.Context, deps pluginProtocolBridgeDeps) {
 		writeTaskPluginProtocolFailureResponse(c, machine, string(task.Status))
 		return
 	}
-	if task.Status != model.TaskStatusSuccess {
+	if task.ClientStatus() != model.TaskStatusSuccess {
 		logger.LogDebug(c, "task_plugin subsystem=protocol event=retrieve_pending generation=%d plugin=%q public_task_id=%q status=%q", generationNumber, plugin.Meta.Key, task.TaskID, taskPluginDebugStatus(string(task.Status)))
-		c.JSON(http.StatusOK, machine.PendingResponse(string(task.Status)))
+		c.JSON(http.StatusOK, machine.PendingResponse(string(task.ClientStatus())))
 		return
 	}
 
@@ -1194,7 +1205,7 @@ func taskPluginProtocolRendererContext(
 	artifactContentURL func(taskID, artifactKey string) (string, error),
 ) (map[string]any, error) {
 	rendererContext := request.JSValue()
-	if task == nil || task.Status != model.TaskStatusSuccess {
+	if task == nil || task.Status != model.TaskStatusSuccess || !task.ResultRetrievable() {
 		return rendererContext, nil
 	}
 	if pinned.Plugin == nil {

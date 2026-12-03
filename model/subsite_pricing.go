@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -35,6 +36,8 @@ type SubsiteQuote struct {
 	RetailRatio     float64
 	UserRatio       float64
 	ProcurementRate *float64
+	SupplyPlatform  string
+	BonusOnly       bool
 }
 
 type SubsiteQuoteImpact struct {
@@ -213,7 +216,7 @@ func getSubsiteQuotes(db *gorm.DB, siteID, userID int) (map[string]SubsiteQuote,
 	}
 	for _, offer := range offers {
 		groupName := common.CurrentGroupName(offer.GroupName)
-		if !subsiteGroupHasPublicPrice(offer) {
+		if !subsiteGroupHasPublicPrice(offer) || SubsiteSupplyGroupID(groupName) > 0 {
 			continue
 		}
 		sale := offer.RetailRatio
@@ -230,6 +233,27 @@ func getSubsiteQuotes(db *gorm.DB, siteID, userID int) (map[string]SubsiteQuote,
 		}
 		quotes[groupName] = SubsiteQuote{GroupID: offer.ID, GroupName: groupName, DisplayName: offer.DisplayName, SortOrder: offer.SortOrder, Description: offer.Description, Revision: offer.Revision,
 			FloorRatio: offer.BaseRatio, RetailRatio: offer.RetailRatio, UserRatio: sale, ProcurementRate: offer.ProcurementRate}
+	}
+	accounts := db.Model(&SubsiteSupplyAccount{}).Select("id").
+		Where("site_id = ? AND enabled = ? AND admin_disabled = ? AND has_api_key = ?", siteID, true, false, true)
+	memberships := db.Model(&SubsiteSupplyMembership{}).Select("group_id").
+		Where("site_id = ? AND account_id IN (?)", siteID, accounts)
+	var supplyGroups []SubsiteSupplyGroup
+	if err := db.Where("site_id = ? AND enabled = ? AND admin_disabled = ? AND id IN (?)",
+		siteID, true, false, memberships).Find(&supplyGroups).Error; err != nil {
+		return nil, err
+	}
+	for _, group := range supplyGroups {
+		if SubsiteSupplyRelayChannelType(group.Platform) == 0 || !validSubsiteRatio(group.Ratio) {
+			continue
+		}
+		key := subsiteSupplyGroupPrefix + strconv.Itoa(group.ID)
+		description := ""
+		if group.Description != nil {
+			description = *group.Description
+		}
+		quotes[key] = SubsiteQuote{GroupID: group.ID, GroupName: key, DisplayName: group.Name, Description: description, Revision: group.Version,
+			RetailRatio: group.Ratio, UserRatio: group.Ratio, SupplyPlatform: group.Platform, BonusOnly: group.BillingMode == "bonus_only"}
 	}
 	return quotes, nil
 }

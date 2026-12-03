@@ -77,6 +77,17 @@ func GetUserGroups(c *gin.Context) {
 			usableGroups[groupName] = info
 		}
 	}
+	for groupName, quote := range quotes {
+		if quote.SupplyPlatform == "" {
+			continue
+		}
+		usableGroups[groupName] = map[string]any{
+			"ratio":        quote.UserRatio,
+			"desc":         quote.Description,
+			"display_name": quote.DisplayName,
+			"platform":     quote.SupplyPlatform,
+		}
+	}
 	if _, ok := userUsableGroups["auto"]; ok {
 		usableGroups["auto"] = map[string]any{
 			"ratio": "auto",

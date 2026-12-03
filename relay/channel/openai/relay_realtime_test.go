@@ -85,6 +85,7 @@ func testSubsiteRealtimeRevocation(t *testing.T, database common.DatabaseType, d
 	tables := []any{
 		&model.Subsite{}, &model.SubsiteDomain{}, &model.User{}, &model.Token{},
 		&model.SubsiteGroup{}, &model.SubsiteUserGroup{}, &model.UserSubscription{},
+		&model.SubsiteSupplyGroup{}, &model.SubsiteSupplyAccount{}, &model.SubsiteSupplyMembership{},
 		&model.SubsiteWallet{}, &model.SubsiteRechargeBatch{}, &model.SubsiteWalletHold{}, &model.SubsiteWalletAllocation{},
 	}
 	for _, table := range tables {

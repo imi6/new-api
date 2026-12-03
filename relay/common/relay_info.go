@@ -154,9 +154,11 @@ type RelayInfo struct {
 	SubscriptionPlanId    int
 	SubscriptionPlanTitle string
 	// RequestId is used for idempotent pre-consume/refund
-	RequestId    string
-	SubsiteID    int
-	SubsiteQuote SubsiteRequestQuote
+	RequestId          string
+	SubsiteID          int
+	SubsiteQuote       SubsiteRequestQuote
+	SubsiteRecordUsage bool
+	SubsiteLocalUsage  *dto.Usage
 	// SubsiteEstimateBeforeGroup 保留预扣的未取整金额供 Auto 切换倍率。
 	SubsiteEstimateBeforeGroup float64
 	SubsiteTeamID              int
@@ -269,6 +271,12 @@ type SubsiteRequestQuote struct {
 	RetailRatio     float64
 	FloorRatio      float64
 	ProcurementRate *float64
+	SelfOperated    bool
+	BonusOnly       bool
+}
+
+func (quote SubsiteRequestQuote) UsesLocalTextUsage() bool {
+	return quote.SelfOperated && !quote.BonusOnly
 }
 
 // UpdateImageCount replaces the billable quantity without changing the frozen
@@ -300,6 +308,7 @@ func (info *RelayInfo) RequestedImageCount() int {
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
+	info.SubsiteLocalUsage = nil
 	info.ResponseModel = nil
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
@@ -1068,6 +1077,8 @@ type TaskRelayInfo struct {
 	// PublicTaskID 是提交时预生成的 task_xxxx 格式公开 ID，
 	// 供 DoResponse 在返回给客户端时使用（避免暴露上游真实 ID）。
 	PublicTaskID string
+
+	SubsiteTaskSubmissionID int64
 
 	ConsumeQuota bool
 
