@@ -52,7 +52,7 @@ func createInvoiceDeletionApplication(t *testing.T, userID int, amount float64, 
 	}
 	require.NoError(t, DB.Create(&order).Error)
 	ref := InvoiceOrderRef{OrderType: InvoiceOrderTopUp, OrderId: order.Id}
-	invoice, items, err := CreateInvoice(userID, &InvoiceInput{
+	invoice, items, err := CreateInvoice(userID, 0, &InvoiceInput{
 		InvoiceType: InvoiceTypeNormal, TitleType: InvoiceTitleCompany,
 		Title: "待删除开票抬头", TaxNo: "91310000123456789A", Email: "invoice@example.test",
 		Orders: []InvoiceOrderRef{ref}, TaxPaymentMethod: method, TaxGateway: "default",
@@ -71,6 +71,70 @@ func issueInvoiceDeletionApplication(t *testing.T, invoiceID int) *Invoice {
 	return invoice
 }
 
+func TestSubsiteInvoiceTaxStaysInTheOriginatingWallet(t *testing.T) {
+	user := setupInvoiceDeletionTest(t)
+	require.NoError(t, DB.AutoMigrate(&Subsite{}, &SubsiteWallet{}, &SubsiteRechargeBatch{}, &SubsiteWalletHold{}, &SubsiteWalletAllocation{}, &SubsiteRefund{}, &SubsiteTakeover{}))
+	operation_setting.GetInvoiceSetting().Enabled = true
+	site := Subsite{OwnerID: user.Id, Slug: "tax-wallet", Status: SubsiteActive, InvoiceEnabled: true}
+	require.NoError(t, DB.Create(&site).Error)
+	t.Cleanup(func() {
+		holds := DB.Model(&SubsiteWalletHold{}).Select("id").Where("site_id = ?", site.ID)
+		assert.NoError(t, DB.Where("hold_id IN (?)", holds).Delete(&SubsiteWalletAllocation{}).Error)
+		for _, row := range []any{&SubsiteWalletHold{}, &SubsiteRechargeBatch{}, &SubsiteWallet{}} {
+			assert.NoError(t, DB.Where("site_id = ?", site.ID).Delete(row).Error)
+		}
+		assert.NoError(t, DB.Unscoped().Delete(&site).Error)
+	})
+	require.NoError(t, DB.Model(&user).Update("home_site_id", site.ID).Error)
+	now := common.GetTimestamp()
+	order := TopUp{UserId: user.Id, SiteID: site.ID, TradeNo: "subsite-invoice-tax-wallet", Money: 100,
+		PaymentMethod: "alipay", PaymentProvider: PaymentProviderEpay, Status: common.TopUpStatusSuccess, CompleteTime: now}
+	require.NoError(t, DB.Create(&order).Error)
+	batch := SubsiteRechargeBatch{SiteID: site.ID, UserID: user.Id, OrderNo: order.TradeNo, Source: "payment", Currency: "CNY",
+		PaidMinor: 10000, OriginalQuota: 10000, Available: 10000}
+	require.NoError(t, DB.Create(&batch).Error)
+	require.NoError(t, DB.Create(&SubsiteWallet{SiteID: site.ID, UserID: user.Id, Available: batch.Available, BonusAvailable: 75}).Error)
+	input := InvoiceInput{Orders: []InvoiceOrderRef{{OrderType: InvoiceOrderTopUp, OrderId: order.Id}}, InvoiceType: InvoiceTypeNormal, TaxPaymentMethod: "alipay", TaxGateway: "default"}
+	invoice, _, err := CreateInvoice(user.Id, site.ID, &input)
+	require.NoError(t, err)
+	trade := *invoice.TaxTradeNo
+	_, err = PayInvoiceTaxWithBalance(user.Id, site.ID, invoice.Id)
+	require.NoError(t, err)
+
+	checkWallet := func(available, held int) {
+		t.Helper()
+		wallet, err := GetSubsiteWallet(site.ID, user.Id)
+		require.NoError(t, err)
+		assert.Equal(t, available, wallet.Available)
+		assert.Equal(t, held, wallet.Held)
+		assert.Equal(t, 75, wallet.BonusAvailable)
+		var main User
+		require.NoError(t, DB.First(&main, user.Id).Error)
+		assert.Equal(t, user.Quota, main.Quota)
+		assert.Equal(t, user.UnpaidQuotaBalance, main.UnpaidQuotaBalance)
+	}
+	checkWallet(9400, 600)
+	_, err = RejectInvoice(invoice.Id, "退回补充资料")
+	require.NoError(t, err)
+	checkWallet(10000, 0)
+	late, err := CompleteInvoiceTaxPayment(trade, "6.00", "default")
+	require.NoError(t, err)
+	assert.True(t, late.Refunded)
+	duplicate, err := CompleteInvoiceTaxPayment(trade, "6.00", "default")
+	require.NoError(t, err)
+	assert.True(t, duplicate.AlreadyDone)
+	checkWallet(10600, 0)
+
+	input.TaxPaymentMethod = PaymentMethodBalance
+	invoice, _, err = CreateInvoice(user.Id, site.ID, &input)
+	require.NoError(t, err)
+	checkWallet(10000, 600)
+	issueInvoiceDeletionApplication(t, invoice.Id)
+	checkWallet(10000, 0)
+	require.NoError(t, DB.First(&batch, batch.ID).Error)
+	assert.Equal(t, 600, batch.Consumed)
+}
+
 func TestInvoiceDeletionPreservesOrderAccounting(t *testing.T) {
 	user := setupInvoiceDeletionTest(t)
 	invoice, ref := createInvoiceDeletionApplication(t, user.Id, 100, PaymentMethodBalance)
@@ -79,7 +143,7 @@ func TestInvoiceDeletionPreservesOrderAccounting(t *testing.T) {
 	require.NoError(t, DB.First(&walletBefore, user.Id).Error)
 	var paymentBefore InvoiceTaxPayment
 	require.NoError(t, DB.Where("invoice_id = ?", invoice.Id).First(&paymentBefore).Error)
-	before, err := GetInvoiceSummary(user.Id)
+	before, err := GetInvoiceSummary(user.Id, 0)
 	require.NoError(t, err)
 	assert.Equal(t, InvoiceSummaryCard{Amount: "100.00", Count: 1}, before.Issued)
 
@@ -100,7 +164,7 @@ func TestInvoiceDeletionPreservesOrderAccounting(t *testing.T) {
 	items, err := GetInvoiceItems(invoice.Id)
 	require.NoError(t, err)
 	assert.Empty(t, items)
-	_, err = GetUserInvoice(user.Id, invoice.Id)
+	_, err = GetUserInvoice(user.Id, 0, invoice.Id)
 	assert.ErrorIs(t, err, ErrInvoiceNotFound)
 	_, err = GetInvoiceById(invoice.Id)
 	assert.ErrorIs(t, err, ErrInvoiceNotFound)
@@ -116,14 +180,14 @@ func TestInvoiceDeletionPreservesOrderAccounting(t *testing.T) {
 	var paymentAfter InvoiceTaxPayment
 	require.NoError(t, DB.First(&paymentAfter, paymentBefore.Id).Error)
 	assert.Equal(t, paymentBefore, paymentAfter)
-	after, err := GetInvoiceSummary(user.Id)
+	after, err := GetInvoiceSummary(user.Id, 0)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
-	available, err := ListInvoiceableOrders(user.Id)
+	available, err := ListInvoiceableOrders(user.Id, 0)
 	require.NoError(t, err)
 	assert.Empty(t, available)
 
-	_, _, err = CreateInvoice(user.Id, &InvoiceInput{InvoiceType: InvoiceTypeNormal, Orders: []InvoiceOrderRef{ref}, TaxPaymentMethod: PaymentMethodBalance})
+	_, _, err = CreateInvoice(user.Id, 0, &InvoiceInput{InvoiceType: InvoiceTypeNormal, Orders: []InvoiceOrderRef{ref}, TaxPaymentMethod: PaymentMethodBalance})
 	assert.ErrorIs(t, err, ErrInvoiceOrderTaken)
 	var walletAfter User
 	require.NoError(t, DB.First(&walletAfter, user.Id).Error)
@@ -159,6 +223,79 @@ func TestInvoiceDeletionPreservesOrderAccounting(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, again.FileKey)
 	assert.Equal(t, deletion.Reason, again.Reason)
+}
+
+func TestSubsiteInvoiceRequiresPolicyAndOwnPaidOrders(t *testing.T) {
+	user := setupInvoiceDeletionTest(t)
+	require.NoError(t, DB.AutoMigrate(&Subsite{}, &SubsiteRechargeBatch{}, &SubsiteRefund{}))
+	site := Subsite{OwnerID: user.Id, Name: "开票分站", Slug: "invoice-scope", Status: SubsiteActive}
+	require.NoError(t, DB.Create(&site).Error)
+	t.Cleanup(func() { assert.NoError(t, DB.Delete(&site).Error) })
+	require.NoError(t, DB.Model(&user).Update("home_site_id", site.ID).Error)
+	settings := operation_setting.GetInvoiceSetting()
+	settings.Enabled = true
+	now := common.GetTimestamp()
+	order := TopUp{SiteID: site.ID, UserId: user.Id, Money: 100, TradeNo: "invoice-subsite-topup", PaymentProvider: PaymentProviderEpay, Status: common.TopUpStatusSuccess, CompleteTime: now}
+	require.NoError(t, DB.Create(&order).Error)
+	batch := SubsiteRechargeBatch{SiteID: site.ID, UserID: user.Id, OrderNo: order.TradeNo, PaidMinor: 10000, Source: "payment", Currency: "CNY"}
+	require.NoError(t, DB.Create(&batch).Error)
+	t.Cleanup(func() { assert.NoError(t, DB.Delete(&batch).Error) })
+	refund := SubsiteRefund{SiteID: site.ID, UserID: user.Id, BatchID: batch.ID, Reference: "invoice-scope-refund", PaidMinor: 2000, Status: "processing"}
+	require.NoError(t, DB.Create(&refund).Error)
+	t.Cleanup(func() { assert.NoError(t, DB.Delete(&refund).Error) })
+	mainOrder := TopUp{UserId: user.Id, Money: 50, TradeNo: "invoice-main-topup", PaymentProvider: PaymentProviderEpay, Status: common.TopUpStatusSuccess, CompleteTime: now}
+	require.NoError(t, DB.Create(&mainOrder).Error)
+	orders, err := ListInvoiceableOrders(user.Id, site.ID)
+	require.NoError(t, err)
+	assert.Empty(t, orders)
+
+	require.NoError(t, DB.Model(&refund).Update("status", "refunded").Error)
+	orders, err = ListInvoiceableOrders(user.Id, site.ID)
+	require.NoError(t, err)
+	require.Len(t, orders, 1)
+	assert.Equal(t, order.Id, orders[0].OrderId)
+	assert.Equal(t, "80.00", orders[0].Amount)
+	ref := InvoiceOrderRef{OrderType: InvoiceOrderTopUp, OrderId: order.Id}
+	_, err = QuoteInvoice(user.Id, 0, []InvoiceOrderRef{ref}, InvoiceTypeNormal)
+	assert.ErrorIs(t, err, ErrInvoiceOrderUnavailable)
+	_, err = QuoteInvoice(user.Id, site.ID, []InvoiceOrderRef{{OrderType: InvoiceOrderTopUp, OrderId: mainOrder.Id}}, InvoiceTypeNormal)
+	assert.ErrorIs(t, err, ErrInvoiceOrderUnavailable)
+	input := InvoiceInput{Orders: []InvoiceOrderRef{ref}, InvoiceType: InvoiceTypeNormal, TaxPaymentMethod: "alipay", TaxGateway: "default"}
+	_, _, err = CreateInvoice(user.Id, site.ID, &input)
+	assert.ErrorIs(t, err, ErrInvoiceDisabled)
+	require.NoError(t, DB.Model(&site).Update("invoice_enabled", true).Error)
+	invoice, _, err := CreateInvoice(user.Id, site.ID, &input)
+	require.NoError(t, err)
+	assert.Equal(t, site.ID, invoice.SiteID)
+	assert.Equal(t, "80.00", invoice.OrderAmount)
+	_, err = GetUserInvoice(user.Id, site.ID+1, invoice.Id)
+	assert.ErrorIs(t, err, ErrInvoiceNotFound)
+	_, err = GetUserInvoice(user.Id+1, site.ID, invoice.Id)
+	assert.ErrorIs(t, err, ErrInvoiceNotFound)
+	_, err = NewInvoiceTaxPaymentAttempt(user.Id, 0, invoice.Id, "alipay", "default")
+	assert.ErrorIs(t, err, ErrInvoiceNotFound)
+	require.NoError(t, DB.Model(&site).Update("invoice_enabled", false).Error)
+	_, err = NewInvoiceTaxPaymentAttempt(user.Id, site.ID, invoice.Id, "alipay", "default")
+	assert.ErrorIs(t, err, ErrInvoiceDisabled)
+	require.NoError(t, CancelInvoice(user.Id, site.ID, invoice.Id))
+	stored, err := GetUserInvoice(user.Id, site.ID, invoice.Id)
+	require.NoError(t, err)
+	assert.Equal(t, InvoiceStatusCancelled, stored.Status)
+
+	require.NoError(t, DB.Model(&site).Update("invoice_enabled", true).Error)
+	settings.TaxRate = 0
+	review, _, err := CreateInvoice(user.Id, site.ID, &input)
+	require.NoError(t, err)
+	_, err = SetInvoiceFile(review.Id, InvoiceFile{Name: "invoice.pdf", Key: "subsite-issued.pdf", Size: 128, Mime: "application/pdf"})
+	require.NoError(t, err)
+	additionalRefund := SubsiteRefund{SiteID: site.ID, UserID: user.Id, BatchID: batch.ID, Reference: "invoice-scope-second-refund", PaidMinor: 1000, Status: "refunded"}
+	require.NoError(t, DB.Create(&additionalRefund).Error)
+	t.Cleanup(func() { assert.NoError(t, DB.Delete(&additionalRefund).Error) })
+	_, err = IssueInvoice(review.Id)
+	assert.ErrorIs(t, err, ErrInvoiceOrderUnavailable)
+	stored, err = GetUserInvoice(user.Id, site.ID, review.Id)
+	require.NoError(t, err)
+	assert.Equal(t, InvoiceStatusPendingReview, stored.Status)
 }
 
 func TestInvoiceDeletionRejectsInvalidRequests(t *testing.T) {
@@ -206,7 +343,7 @@ func TestInvoiceDeletionTaxCallbacksRemainIdempotent(t *testing.T) {
 	user := setupInvoiceDeletionTest(t)
 	invoice, _ := createInvoiceDeletionApplication(t, user.Id, 100, "alipay")
 	firstTrade := *invoice.TaxTradeNo
-	second, err := NewInvoiceTaxPaymentAttempt(user.Id, invoice.Id, "alipay", "default")
+	second, err := NewInvoiceTaxPaymentAttempt(user.Id, 0, invoice.Id, "alipay", "default")
 	require.NoError(t, err)
 	secondTrade := *second.TaxTradeNo
 	paid, err := CompleteInvoiceTaxPayment(firstTrade, "6.00", "default")

@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -25,7 +26,7 @@ func TestSubsiteDetailsIncludeCNAMETarget(t *testing.T) {
 	previousDB := model.DB
 	model.DB = db
 	t.Cleanup(func() { model.DB = previousDB })
-	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteGroup{}))
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteGroup{}, &model.SubsiteAudit{}, &model.SubsiteNotice{}))
 	site := model.Subsite{OwnerID: 12, Name: "Example site", Slug: "example", Status: model.SubsiteActive}
 	require.NoError(t, db.Create(&site).Error)
 	domain := model.SubsiteDomain{SiteID: site.ID, Host: "shop.example.org", Status: model.SubsitePending}
@@ -46,7 +47,7 @@ func TestSubsiteDetailsIncludeCNAMETarget(t *testing.T) {
 			t.Setenv("SUBSITE_CNAME_TARGET", tc.configured)
 			response := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(response)
-			c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+			c.Request = httptest.NewRequest(http.MethodGet, "/?dns_entry=1", nil)
 			c.Set("id", site.OwnerID)
 			c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}}
 			tc.handler(c)
@@ -61,12 +62,75 @@ func TestSubsiteDetailsIncludeCNAMETarget(t *testing.T) {
 			}
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
 			require.True(t, payload.Success, response.Body.String())
+			assert.NotContains(t, response.Body.String(), `"entry_addresses"`)
 			require.NotNil(t, payload.Data.CNAMETarget)
 			assert.Equal(t, tc.expected, *payload.Data.CNAMETarget)
 			require.NotNil(t, payload.Data.Site)
 			assert.Equal(t, site.ID, payload.Data.Site.ID)
 			require.Len(t, payload.Data.Domains, 1)
 			assert.Equal(t, domain.Host, payload.Data.Domains[0].Host)
+		})
+	}
+}
+
+func TestAdminListSubsiteUsersScopesSearchAndPaginationToRegistrationSite(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	users := []model.User{
+		{Id: 10, HomeSiteID: 1, Username: "31", Status: common.UserStatusEnabled},
+		{Id: 20, HomeSiteID: 1, Username: "member", Status: common.UserStatusDisabled},
+		{Id: 30, HomeSiteID: 1, Username: "deleted"},
+		{Id: 31, HomeSiteID: 2, Username: "other-site"},
+		{Id: 32, HomeSiteID: 0, Username: "main-site"},
+	}
+	for i := range users {
+		users[i].AffCode = fmt.Sprintf("aff-%d", users[i].Id)
+		users[i].DisplayName = fmt.Sprintf("用户 %d", users[i].Id)
+		users[i].CreatedAt = 1700000000 + int64(users[i].Id)
+	}
+	require.NoError(t, db.Create(&users).Error)
+	require.NoError(t, db.Delete(&users[2]).Error)
+	router := gin.New()
+	router.GET("/api/admin/subsites/:id/users", AdminListSubsiteUsers)
+	for _, tc := range []struct {
+		query string
+		total int
+		want  *model.User
+	}{
+		{"p=1&page_size=1", 2, &users[1]},
+		{"p=2&page_size=1", 2, &users[0]},
+		{"keyword=member", 1, &users[1]},
+		{"keyword=20", 1, &users[1]},
+		{"keyword=31", 1, &users[0]},
+		{"keyword=main-site", 0, nil},
+		{"keyword=deleted", 0, nil},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/admin/subsites/1/users?"+tc.query, nil))
+			require.Equal(t, http.StatusOK, response.Code)
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Total int              `json:"total"`
+					Items []map[string]any `json:"items"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			assert.Equal(t, tc.total, result.Data.Total)
+			if tc.want == nil {
+				assert.Equal(t, []map[string]any{}, result.Data.Items)
+				return
+			}
+			require.Len(t, result.Data.Items, 1)
+			assert.Equal(t, map[string]any{
+				"id": float64(tc.want.Id), "username": tc.want.Username, "display_name": tc.want.DisplayName,
+				"status": float64(tc.want.Status), "created_at": float64(tc.want.CreatedAt),
+			}, result.Data.Items[0])
 		})
 	}
 }
@@ -136,6 +200,7 @@ func TestClosedSubsiteWithdrawalSwitchCanChangeIndependently(t *testing.T) {
 		enabled bool
 	}{
 		{`{"withdrawals_enabled":true,"commission_bps":1000}`, http.StatusConflict, false},
+		{`{"withdrawals_enabled":true,"invoice_enabled":true}`, http.StatusConflict, false},
 		{`{"withdrawals_enabled":true}`, http.StatusOK, true},
 		{`{"withdrawals_enabled":false}`, http.StatusOK, false},
 	} {
@@ -148,8 +213,62 @@ func TestClosedSubsiteWithdrawalSwitchCanChangeIndependently(t *testing.T) {
 		require.Equal(t, tc.status, response.Code, response.Body.String())
 		require.NoError(t, db.First(&site, site.ID).Error)
 		assert.Equal(t, tc.enabled, site.WithdrawalsEnabled)
+		assert.False(t, site.InvoiceEnabled)
 		assert.Equal(t, model.SubsiteClosed, site.Status)
 		assert.Zero(t, site.CommissionBPS)
+	}
+}
+
+func TestAdminSubsiteInvoicePolicyControlsPublicAvailability(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	settings := operation_setting.GetInvoiceSetting()
+	previousEnabled := settings.Enabled
+	t.Cleanup(func() { model.DB, settings.Enabled = previousDB, previousEnabled })
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteAudit{}, &model.SubsiteRewardPolicy{}))
+	for i, tc := range []struct {
+		name, patch        string
+		initial            bool
+		platform, commerce bool
+		wantSite, wantOpen bool
+	}{
+		{"默认关闭", "", false, true, true, false, false},
+		{"总管理员开启", `{"invoice_enabled":true}`, false, true, true, true, true},
+		{"旧客户端更新其他设置", `{"withdrawals_enabled":true}`, true, true, true, true, true},
+		{"平台关闭", "", true, false, true, true, false},
+		{"分站商业功能关闭", "", true, true, false, true, false},
+		{"总管理员关闭", `{"invoice_enabled":false}`, true, true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings.Enabled = tc.platform
+			site := model.Subsite{Slug: fmt.Sprintf("invoice-%d", i), OwnerID: i + 1, Status: model.SubsiteActive, InvoiceEnabled: tc.initial}
+			require.NoError(t, db.Create(&site).Error)
+			if tc.patch != "" {
+				response := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(response)
+				c.Request = httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(tc.patch))
+				c.Set("id", 1)
+				c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}}
+				AdminUpdateSubsite(c)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			}
+			var current model.Subsite
+			require.NoError(t, db.First(&current, site.ID).Error)
+			assert.Equal(t, tc.wantSite, current.InvoiceEnabled)
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+			c.Request = c.Request.WithContext(model.WithSubsiteRequest(c.Request.Context(), model.SubsiteRequest{
+				Site: &current, CommerceEnabled: tc.commerce, Host: "invoice.example.org",
+			}))
+			GetStatus(c)
+			var payload struct {
+				Data map[string]any `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+			assert.Equal(t, tc.wantOpen, payload.Data["invoice_enabled"])
+		})
 	}
 }
 

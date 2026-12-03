@@ -85,6 +85,7 @@ export const subsitePolicySchema = z.object({
   settlement_days: z.number().int().min(0).max(365),
   commission_bps: z.number().int().min(0).max(10000),
   withdrawals_enabled: z.boolean(),
+  invoice_enabled: z.boolean(),
   mixed_rebates: z.boolean(),
   daily_operating_limit_units: z
     .number()

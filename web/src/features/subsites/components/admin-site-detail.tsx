@@ -53,6 +53,7 @@ import { subsitePolicySchema } from '../lib/schemas'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
 import { AdminSubsiteFinance } from './admin-finance'
 import { AdminSubsiteGroups } from './admin-groups'
+import { AdminSubsiteUsers } from './admin-users'
 import { SubsiteClosurePanel, SubsiteClosureSummary } from './closure'
 import { SubsiteDomains } from './domains'
 import { SubsiteOwnerTransferPanel } from './owner-transfer'
@@ -91,6 +92,7 @@ export function AdminSiteDetail(props: { id: number; onRemoved: () => void }) {
     <Tabs key={site.id} defaultValue='settings'>
       <TabsList className='max-w-full justify-start overflow-x-auto'>
         <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
+        <TabsTrigger value='users'>{t('Registered users')}</TabsTrigger>
         <TabsTrigger value='supply'>{t('Self-operated channels')}</TabsTrigger>
         <TabsTrigger value='finance'>{t('Finance')}</TabsTrigger>
         <TabsTrigger value='closure'>{t('Closure reconciliation')}</TabsTrigger>
@@ -112,6 +114,9 @@ export function AdminSiteDetail(props: { id: number; onRemoved: () => void }) {
         <AdminSubsiteGroups site={site} groups={detail.groups ?? []} />
         <SubsiteRecoveryPanel siteId={site.id} />
         <SubsiteRewardPanel site={site} />
+      </TabsContent>
+      <TabsContent value='users'>
+        <AdminSubsiteUsers siteId={site.id} />
       </TabsContent>
       <TabsContent value='supply'>
         <SubsiteSelfOperated
@@ -162,6 +167,7 @@ function SitePolicy(props: {
       settlement_days: props.site.settlement_days,
       commission_bps: props.site.commission_bps,
       withdrawals_enabled: props.site.withdrawals_enabled,
+      invoice_enabled: props.site.invoice_enabled === true,
       mixed_rebates: props.site.mixed_rebates,
       daily_operating_limit_units: props.site.daily_operating_limit_units,
       max_redeem_quota: props.site.max_redeem_quota,
@@ -286,22 +292,40 @@ function SitePolicy(props: {
                   disabled={closed}
                 />
               </div>
-              <FormField
-                control={form.control}
-                name='withdrawals_enabled'
-                render={({ field }) => (
-                  <FormItem className='flex items-center gap-3'>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                        disabled={update.isPending}
-                      />
-                    </FormControl>
-                    <FormLabel>{t('Allow commission withdrawals')}</FormLabel>
-                  </FormItem>
-                )}
-              />
+              <div className='flex flex-wrap items-center gap-x-8 gap-y-4'>
+                <FormField
+                  control={form.control}
+                  name='withdrawals_enabled'
+                  render={({ field }) => (
+                    <FormItem className='flex items-center gap-3'>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                          disabled={update.isPending}
+                        />
+                      </FormControl>
+                      <FormLabel>{t('Allow commission withdrawals')}</FormLabel>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name='invoice_enabled'
+                  render={({ field }) => (
+                    <FormItem className='flex items-center gap-3'>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                          disabled={readOnly}
+                        />
+                      </FormControl>
+                      <FormLabel>{t('Allow invoice applications')}</FormLabel>
+                    </FormItem>
+                  )}
+                />
+              </div>
               <FormField
                 control={form.control}
                 name='mixed_rebates'

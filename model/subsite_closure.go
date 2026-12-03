@@ -123,7 +123,7 @@ func AcceptSubsiteTakeover(ctx context.Context, userID int) error {
 				return ErrSubsiteFinanceConflict
 			}
 			total += batch.Available
-			if batch.Source != "payment" {
+			if batch.Source != "payment" && batch.Source != subsiteInvoiceTaxRefundSource {
 				unpaid += batch.Available
 			}
 			if err := tx.Model(&batch).Updates(map[string]any{"transferred": batch.Transferred + batch.Available, "available": 0}).Error; err != nil {

@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { Cloud, Globe, Network, Server } from 'lucide-react'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,12 +33,12 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { useAuthStore } from '@/stores/auth-store'
 
-import { subsites, type SubsiteDomain } from '../api'
+import type { SubsiteDomain } from '../api'
 
 export type DnsProvider = 'cloudflare' | 'aliyun' | 'dnspod' | 'other'
-type RecordMethod = 'claim' | 'shared' | 'address'
+type RecordMethod = 'claim' | 'shared'
+const dnsLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
 export function DnsProviderPicker(props: {
   value: DnsProvider
@@ -89,7 +88,7 @@ export function DnsProviderPicker(props: {
 }
 
 function DnsRecord(props: {
-  type: 'A' | 'AAAA' | 'CNAME' | 'TXT'
+  type: 'CNAME' | 'TXT'
   name: string
   value: string
 }) {
@@ -97,14 +96,10 @@ function DnsRecord(props: {
   const nameLabels = {
     TXT: t('TXT record name'),
     CNAME: t('CNAME record name'),
-    A: t('Record name'),
-    AAAA: t('Record name'),
   }
   const valueLabels = {
     TXT: t('TXT record value'),
     CNAME: t('CNAME target'),
-    A: t('Record value'),
-    AAAA: t('Record value'),
   }
   const fields = [
     { label: t('Type'), value: props.type, field: t('Type') },
@@ -149,7 +144,6 @@ export function DomainDnsGuide(props: {
 }) {
   const { t } = useTranslation()
   const id = useId()
-  const userId = useAuthStore((state) => state.auth.user?.id)
   const [zoneInput, setZoneInput] = useState<string>()
   const [relativeFormat, setRelativeFormat] = useState(false)
   const [chosenMethod, setChosenMethod] = useState<RecordMethod>()
@@ -174,30 +168,25 @@ export function DomainDnsGuide(props: {
     props.provider === 'aliyun' ||
     props.provider === 'dnspod' ||
     (props.provider === 'other' && relativeFormat)
-  const target = props.cnameTarget !== host ? props.cnameTarget : undefined
+  const candidate = props.cnameTarget?.trim().toLowerCase().replace(/\.$/, '')
+  const target =
+    candidate &&
+    candidate !== host &&
+    candidate.includes('.') &&
+    candidate.length <= 253 &&
+    !/^[0-9.]+$/.test(candidate) &&
+    candidate.split('.').every((label) => dnsLabelPattern.test(label))
+      ? candidate
+      : undefined
   const canClaim =
     props.claimEnabled &&
     target &&
     txtValue &&
-    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(txtValue) &&
+    dnsLabelPattern.test(txtValue) &&
     txtValue.length + 1 + target.length <= 253
   const claimTarget = canClaim ? txtValue + '.' + target : undefined
   const isApex = zoneValid && zone === host
-  let method: RecordMethod = chosenMethod ?? (claimTarget ? 'claim' : 'shared')
-  if (isApex) method = 'address'
-  else if (method === 'claim' && !claimTarget) method = 'shared'
-  const entry = useQuery({
-    queryKey: ['subsites', 'owner-dns-entry', userId, target],
-    queryFn: ({ signal }) => subsites.ownerDnsEntry(signal),
-    enabled: Boolean(userId && target && method === 'address'),
-    staleTime: 60_000,
-    retry: false,
-    meta: { errorToast: false, errorRedirect: false },
-  })
-  const addresses =
-    target && entry.data?.cname_target === target
-      ? (entry.data.entry_addresses ?? [])
-      : []
+  const method = claimTarget ? (chosenMethod ?? 'claim') : 'shared'
   function recordName(fullName: string) {
     if (!relative) return fullName
     if (fullName === zone) return '@'
@@ -206,7 +195,7 @@ export function DomainDnsGuide(props: {
   const showRecords = !relative || zoneValid
   return (
     <div className='grid gap-3 text-sm'>
-      <div className='grid items-end gap-3 sm:grid-cols-2'>
+      <div className='grid items-end gap-3 empty:hidden sm:grid-cols-2'>
         {props.provider === 'other' && (
           <div className='grid gap-1.5'>
             <Label htmlFor={id + '-format'}>{t('DNS record format')}</Label>
@@ -244,28 +233,23 @@ export function DomainDnsGuide(props: {
             </p>
           </div>
         )}
-        {target && (
+        {claimTarget && (
           <div className='grid gap-1.5'>
             <Label htmlFor={id + '-method'}>{t('DNS setup method')}</Label>
             <NativeSelect
               id={id + '-method'}
               value={method}
               onChange={(event) =>
-                setChosenMethod(event.target.value as RecordMethod)
+                setChosenMethod(
+                  event.target.value === 'claim' ? 'claim' : 'shared'
+                )
               }
             >
-              {claimTarget && !isApex && (
-                <NativeSelectOption value='claim'>
-                  {t('Dedicated CNAME')}
-                </NativeSelectOption>
-              )}
-              {!isApex && (
-                <NativeSelectOption value='shared'>
-                  {t('TXT + CNAME')}
-                </NativeSelectOption>
-              )}
-              <NativeSelectOption value='address'>
-                {t('TXT + A/AAAA')}
+              <NativeSelectOption value='claim'>
+                {t('Dedicated CNAME')}
+              </NativeSelectOption>
+              <NativeSelectOption value='shared'>
+                {t('TXT + CNAME')}
               </NativeSelectOption>
             </NativeSelect>
           </div>
@@ -273,13 +257,9 @@ export function DomainDnsGuide(props: {
       </div>
       {props.provider === 'cloudflare' && (
         <p className='text-muted-foreground'>
-          {method === 'address'
-            ? t(
-                'The proxy returns Cloudflare addresses. Select DNS only so the platform can verify the target.'
-              )
-            : t(
-                'Cloudflare: open your domain, select DNS, then Records and Add record. Choose DNS only for the CNAME.'
-              )}
+          {t(
+            'Cloudflare: open your domain, select DNS, then Records and Add record. Choose DNS only for the CNAME.'
+          )}
         </p>
       )}
       {(props.provider === 'aliyun' || props.provider === 'dnspod') && (
@@ -292,53 +272,24 @@ export function DomainDnsGuide(props: {
       {showRecords && method !== 'claim' && txtName && txtValue && (
         <DnsRecord type='TXT' name={recordName(txtName)} value={txtValue} />
       )}
-      {showRecords && target && method !== 'address' && (
+      {showRecords && target && (
         <DnsRecord
           type='CNAME'
           name={recordName(host)}
           value={method === 'claim' && claimTarget ? claimTarget : target}
         />
       )}
-      {showRecords && target && method === 'address' && (
-        <div className='grid gap-2'>
-          {addresses.map((ip) => (
-            <DnsRecord
-              key={ip}
-              type={ip.includes(':') ? 'AAAA' : 'A'}
-              name={recordName(host)}
-              value={ip}
-            />
-          ))}
-          {addresses.length > 0 ? (
-            <p className='text-muted-foreground'>
-              {t('Add one record for each address listed.')}
-            </p>
-          ) : (
-            <div className='flex flex-wrap items-center gap-2' role='status'>
-              {entry.isFetching
-                ? t('Loading...')
-                : t(
-                    'Check the public A and AAAA records for {{target}} with your platform administrator.',
-                    { target }
-                  )}
-              {userId && !entry.isFetching && (
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  onClick={() => void entry.refetch()}
-                >
-                  {t('Retry')}
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
       {!target && (
         <p className='text-muted-foreground'>
           {t(
             'The platform has not configured a CNAME target. Contact the site administrator.'
+          )}
+        </p>
+      )}
+      {isApex && (
+        <p className='text-muted-foreground'>
+          {t(
+            'If your provider cannot publish a CNAME at the root, add a subdomain such as api.example.com to your subsite and use the DNS records shown for that subdomain.'
           )}
         </p>
       )}
@@ -378,7 +329,7 @@ export function DomainDnsFaq(props: { claimEnabled?: boolean }) {
       id: 'apex',
       title: t('How do I connect a root domain?'),
       answer: t(
-        'For a root domain, keep the TXT record and use the public A or AAAA addresses of the CNAME target.'
+        'If your provider cannot publish a CNAME at the root, add a subdomain such as api.example.com to your subsite and use the DNS records shown for that subdomain.'
       ),
     },
     {
@@ -394,7 +345,7 @@ export function DomainDnsFaq(props: { claimEnabled?: boolean }) {
       answer: [
         props.claimEnabled
           ? t(
-              'Use the dedicated CNAME to verify ownership. The shared target and direct IP records require TXT.'
+              'A shared CNAME requires a TXT record for ownership verification. A dedicated CNAME also verifies ownership.'
             )
           : t('Add the TXT record shown to verify ownership.'),
         t(
