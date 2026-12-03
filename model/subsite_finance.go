@@ -66,38 +66,40 @@ type SubsiteTopUpCredit struct {
 }
 
 type SubsiteWalletHold struct {
-	ID                 int64  `gorm:"primaryKey"`
-	SiteID             int    `gorm:"not null;index"`
-	UserID             int    `gorm:"not null;index"`
-	TeamID             int    `gorm:"not null;default:0;index"`
-	TokenID            int    `gorm:"not null;default:0"`
-	Reference          string `gorm:"size:100;not null;uniqueIndex"`
-	Status             string `gorm:"size:16;not null"`
-	InitialQuota       int    `gorm:"type:bigint;not null"`
-	Quota              int    `gorm:"type:bigint;not null"`
-	OwnerID            int    `gorm:"not null"`
-	SettlementDays     int    `gorm:"not null"`
-	CommissionBPS      int    `gorm:"not null"`
-	RebateInviterID    int    `gorm:"not null;default:0"`
-	RebateBPS          int    `gorm:"not null;default:0"`
-	RebateDailyLimit   int    `gorm:"type:bigint;not null;default:0"`
-	RebateTotalLimit   int    `gorm:"type:bigint;not null;default:0"`
-	FloorUnits         int64  `gorm:"type:bigint;not null"`
-	ProcurementUnits   int64  `gorm:"type:bigint;not null"`
-	CommissionEligible bool   `gorm:"not null"`
-	GroupID            int
-	GroupName          string `gorm:"size:191"`
-	QuoteRevision      int64
-	RetailRatio        float64
-	FloorRatio         float64
-	CreatedAt          int64  `gorm:"autoCreateTime:false"`
-	FinishedAt         int64  `gorm:"not null;default:0"`
-	PendingSettlement  string `json:"-" gorm:"type:text"`
-	PricingSnapshot    string `json:"-" gorm:"type:text"`
-	LeaseUntil         int64  `gorm:"not null;default:0"`
-	TaskID             int64  `gorm:"not null;default:0"`
-	ReviewedBy         int    `gorm:"not null;default:0"`
-	ReviewEvidence     string `gorm:"type:text"`
+	ID                   int64  `gorm:"primaryKey"`
+	SiteID               int    `gorm:"not null;index"`
+	UserID               int    `gorm:"not null;index"`
+	TeamID               int    `gorm:"not null;default:0;index"`
+	TokenID              int    `gorm:"not null;default:0"`
+	Reference            string `gorm:"size:100;not null;uniqueIndex"`
+	Status               string `gorm:"size:16;not null"`
+	InitialQuota         int    `gorm:"type:bigint;not null"`
+	Quota                int    `gorm:"type:bigint;not null"`
+	OwnerID              int    `gorm:"not null"`
+	SettlementDays       int    `gorm:"not null"`
+	CommissionBPS        int    `gorm:"not null"`
+	RebateInviterID      int    `gorm:"not null;default:0"`
+	RebatePlatformFunded bool   `gorm:"not null;default:false"`
+	RebatePlatformBPS    int    `gorm:"not null;default:0"`
+	RebateBPS            int    `gorm:"not null;default:0"`
+	RebateDailyLimit     int    `gorm:"type:bigint;not null;default:0"`
+	RebateTotalLimit     int    `gorm:"type:bigint;not null;default:0"`
+	FloorUnits           int64  `gorm:"type:bigint;not null"`
+	ProcurementUnits     int64  `gorm:"type:bigint;not null"`
+	CommissionEligible   bool   `gorm:"not null"`
+	GroupID              int
+	GroupName            string `gorm:"size:191"`
+	QuoteRevision        int64
+	RetailRatio          float64
+	FloorRatio           float64
+	CreatedAt            int64  `gorm:"autoCreateTime:false"`
+	FinishedAt           int64  `gorm:"not null;default:0"`
+	PendingSettlement    string `json:"-" gorm:"type:text"`
+	PricingSnapshot      string `json:"-" gorm:"type:text"`
+	LeaseUntil           int64  `gorm:"not null;default:0"`
+	TaskID               int64  `gorm:"not null;default:0"`
+	ReviewedBy           int    `gorm:"not null;default:0"`
+	ReviewEvidence       string `gorm:"type:text"`
 }
 
 type SubsiteWalletAllocation struct {
@@ -740,19 +742,18 @@ func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...sub
 		if err != nil {
 			return err
 		}
-		if release || !input.CommissionEligible || input.Quota == 0 || hold.CommissionBPS == 0 || hold.OwnerID == input.UserID {
+		if release || !input.CommissionEligible || paidQuota == 0 || hold.OwnerID == input.UserID ||
+			(hold.CommissionBPS == 0 && !hold.RebatePlatformFunded) {
 			return nil
 		}
 		sales, err := SubsiteQuotaToMoneyUnits(input.Quota)
 		if err != nil {
 			return err
 		}
-		if sales <= input.FloorUnits || paidQuota == 0 {
-			return nil
-		}
-		spread := subsiteProportion(sales-input.FloorUnits, int64(paidQuota), int64(input.Quota))
+		spread := subsiteProportion(max(0, sales-input.FloorUnits), int64(paidQuota), int64(input.Quota))
 		gross := subsiteProportion(spread, int64(hold.CommissionBPS), 10000)
-		if gross == 0 {
+		if gross == 0 && (!hold.RebatePlatformFunded || hold.RebateInviterID == 0 ||
+			!IsGroupRebateEligible(input.GroupName) || subsiteProportion(int64(paidQuota), int64(hold.RebateBPS), 10000) == 0) {
 			return nil
 		}
 		commission := SubsiteCommissionEntry{SiteID: input.SiteID, OwnerID: hold.OwnerID, HoldID: hold.ID,

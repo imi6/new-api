@@ -36,6 +36,10 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatBillingCurrencyFromUSD,
+  formatQuotaWithCurrency,
+} from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
 import {
@@ -141,7 +145,12 @@ function ReferralSettings({
   })
   const locked =
     readOnly || !settings.authorized || save.isPending || verification.isActive
-  const maximum = formatNumber(settings.max_rate_bps / 100, locale)
+  const baseRate = settings.base_rate_bps
+  const defaultRate = settings.rate_bps ?? baseRate
+  const previewSiteRate =
+    siteRate === '' ? baseRate : Math.round(Number(siteRate) * 100)
+  const previewMemberRate =
+    memberRate === '' ? defaultRate : Math.round(Number(memberRate) * 100)
 
   return (
     <div className='grid gap-4'>
@@ -153,7 +162,7 @@ function ReferralSettings({
           {!settings.authorized ? (
             <p className='text-muted-foreground text-sm'>
               {t(
-                'The platform must authorize a rebate rate and budget for this subsite.'
+                'The platform must enable referral rebates and set a budget for this subsite.'
               )}
             </p>
           ) : (
@@ -186,16 +195,67 @@ function ReferralSettings({
                   max={settings.max_rate_bps / 100}
                   step='0.01'
                   value={siteRate}
-                  placeholder={maximum}
+                  placeholder={String(baseRate / 100)}
                   disabled={locked}
+                  aria-describedby='subsite-referral-rate-help'
                   onChange={(event) => setSiteRate(event.currentTarget.value)}
                 />
-                <p className='text-muted-foreground text-xs'>
-                  {t('Leave blank to use the platform limit of {{rate}}%.', {
-                    rate: maximum,
-                  })}
+                <p
+                  id='subsite-referral-rate-help'
+                  className='text-muted-foreground text-xs'
+                >
+                  {t(
+                    'Leave blank to inherit the main site rebate rate of {{rate}}%.',
+                    {
+                      rate: formatNumber(baseRate / 100, locale),
+                    }
+                  )}
                 </p>
               </div>
+              <ReferralFunding
+                rate={previewSiteRate}
+                baseRate={baseRate}
+                maxRate={settings.max_rate_bps}
+              />
+              {(settings.available_commission_units != null ||
+                settings.owner_available_quota != null) && (
+                <dl className='grid grid-cols-2 gap-3 text-sm'>
+                  {settings.available_commission_units != null && (
+                    <div>
+                      <dt className='text-muted-foreground'>
+                        {t('Available commission')}
+                      </dt>
+                      <dd className='font-medium tabular-nums'>
+                        {formatBillingCurrencyFromUSD(
+                          settings.available_commission_units / 1_000_000,
+                          { locale, digitsLarge: 6, digitsSmall: 6 }
+                        )}
+                      </dd>
+                    </div>
+                  )}
+                  {settings.owner_available_quota != null && (
+                    <div>
+                      <dt className='text-muted-foreground'>
+                        {t('Platform balance')}
+                      </dt>
+                      <dd className='font-medium tabular-nums'>
+                        {formatQuotaWithCurrency(
+                          settings.owner_available_quota,
+                          {
+                            locale,
+                            abbreviate: false,
+                          }
+                        )}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              )}
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Your share comes from available commission first, then from your main site balance. If these funds cannot cover your full share or you have outstanding refund debt, the rebate falls back to the platform share.'
+                )}
+              </p>
               {!readOnly && (
                 <Button
                   type='submit'
@@ -264,9 +324,7 @@ function ReferralSettings({
                     cell: (row) => {
                       const rate = settings.enabled
                         ? Math.min(
-                            row.rate_bps ??
-                              settings.rate_bps ??
-                              settings.max_rate_bps,
+                            row.rate_bps ?? defaultRate,
                             settings.max_rate_bps
                           )
                         : 0
@@ -333,12 +391,21 @@ function ReferralSettings({
                 max={settings.max_rate_bps / 100}
                 value={memberRate}
                 disabled={locked}
+                aria-describedby='subsite-referral-member-rate-help'
                 onChange={(event) => setMemberRate(event.currentTarget.value)}
               />
-              <p className='text-muted-foreground text-xs'>
+              <p
+                id='subsite-referral-member-rate-help'
+                className='text-muted-foreground text-xs'
+              >
                 {t('Leave blank to use the subsite rate.')}
               </p>
             </div>
+            <ReferralFunding
+              rate={previewMemberRate}
+              baseRate={baseRate}
+              maxRate={settings.max_rate_bps}
+            />
             <Button
               type='submit'
               disabled={locked}
@@ -350,6 +417,33 @@ function ReferralSettings({
         )}
       </Dialog>
       <SecureVerificationDialog {...verification.dialogProps} />
+    </div>
+  )
+}
+
+function ReferralFunding(props: {
+  rate: number
+  baseRate: number
+  maxRate: number
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  if (
+    !Number.isFinite(props.rate) ||
+    props.rate < 0 ||
+    props.rate > props.maxRate
+  ) {
+    return null
+  }
+  const platformShare = Math.min(props.rate, props.baseRate)
+  const ownerShare = props.rate - platformShare
+
+  return (
+    <div className='bg-muted/50 rounded-lg px-3 py-2 text-sm' role='status'>
+      {t('Platform share {{platform}}% · Your share {{owner}}%', {
+        platform: formatNumber(platformShare / 100, locale),
+        owner: formatNumber(ownerShare / 100, locale),
+      })}
     </div>
   )
 }

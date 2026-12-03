@@ -37,6 +37,8 @@ func CorrectSubsiteUsage(ctx context.Context, siteID, actorID int, input Subsite
 		return ErrSubsiteInvalidFinance
 	}
 	var tokenKey string
+	walletChanges := make(subsiteRebateWalletChanges)
+	defer walletChanges.invalidate()
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var site Subsite
 		if err := lockForUpdate(tx).Select("id").First(&site, siteID).Error; err != nil {
@@ -122,7 +124,7 @@ func CorrectSubsiteUsage(ctx context.Context, siteID, actorID int, input Subsite
 		if err := tx.Create(&correction).Error; err != nil {
 			return err
 		}
-		if err := reverseSubsiteUsageCommission(tx, &correction, paid, hold.RebateBPS); err != nil {
+		if err := reverseSubsiteUsageCommission(tx, &correction, paid, hold.RebateBPS, walletChanges); err != nil {
 			return err
 		}
 		tokenKey, err = adjustSubsiteTokenQuotaTx(tx, &hold, -correction.ReturnedQuota, false)
@@ -200,7 +202,7 @@ func creditSubsiteTeamCorrectionTx(tx *gorm.DB, team *SubsiteTeam, teamWallet *S
 	return tx.Model(teamWallet).Update("available", teamWallet.Available+quota).Error
 }
 
-func reverseSubsiteUsageCommission(tx *gorm.DB, correction *SubsiteUsageCorrection, paidQuota, rebateBPS int) error {
+func reverseSubsiteUsageCommission(tx *gorm.DB, correction *SubsiteUsageCorrection, paidQuota, rebateBPS int, walletChanges subsiteRebateWalletChanges) error {
 	var entry SubsiteCommissionEntry
 	result := tx.Where("site_id = ? AND hold_id = ?", correction.SiteID, correction.HoldID).Find(&entry)
 	if result.Error != nil || result.RowsAffected == 0 {
@@ -234,11 +236,11 @@ func reverseSubsiteUsageCommission(tx *gorm.DB, correction *SubsiteUsageCorrecti
 		return err
 	}
 	proposedQuota := int(subsiteProportion(int64(paidQuota), int64(rebateBPS), 10000))
-	recoveredUnits, lossUnits, err := reverseSubsiteRebateTx(tx, &rebate, capUnits, proposedQuota)
+	recoveredUnits, lossUnits, err := reverseSubsiteRebateTx(tx, &entry, &rebate, capUnits, proposedQuota, walletChanges)
 	if err != nil {
 		return err
 	}
-	correction.ReversedUnits = max(0, entry.ConfirmedUnits-entry.ReversedUnits-max(0, capUnits-rebate.GrantUnits))
+	correction.ReversedUnits = max(0, entry.ConfirmedUnits-entry.ReversedUnits-max(0, capUnits-rebate.commissionShare()))
 	correction.RebateLossUnits = lossUnits
 	correction.RebateRecoveredUnits = recoveredUnits
 	if err := tx.Model(&entry).Update("reversed_units", entry.ReversedUnits+correction.ReversedUnits).Error; err != nil {

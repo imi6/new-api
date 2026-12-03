@@ -120,6 +120,8 @@ func ApplySubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeID 
 	if siteID <= 0 || actorID <= 0 || disputeID <= 0 || !validSubsiteFinancialReference(evidence) || !validSubsiteMoney(netLossUnits) {
 		return ErrSubsiteInvalidFinance
 	}
+	walletChanges := make(subsiteRebateWalletChanges)
+	defer walletChanges.invalidate()
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var site Subsite
 		if err := lockForUpdate(tx).Select("id").First(&site, siteID).Error; err != nil {
@@ -185,7 +187,7 @@ func ApplySubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeID 
 		if reserved > 0 {
 			return ErrSubsiteFinanceConflict
 		}
-		if err := recordSubsiteDisputeCorrections(tx, siteID, &dispute); err != nil {
+		if err := recordSubsiteDisputeCorrections(tx, siteID, &dispute, walletChanges); err != nil {
 			return err
 		}
 		if err := tx.Model(&dispute).Updates(map[string]any{"status": "applied", "settlement_evidence": evidence, "net_loss_units": netLossUnits, "resolved_at": common.GetTimestamp()}).Error; err != nil {
@@ -199,7 +201,7 @@ func ApplySubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeID 
 	})
 }
 
-func recordSubsiteDisputeCorrections(tx *gorm.DB, siteID int, dispute *SubsitePaymentDispute) error {
+func recordSubsiteDisputeCorrections(tx *gorm.DB, siteID int, dispute *SubsitePaymentDispute, walletChanges subsiteRebateWalletChanges) error {
 	now := common.GetTimestamp()
 	var entries []SubsiteCommissionEntry
 	return subsiteDisputeCommissions(tx, siteID, dispute.BatchID).Where("confirmed_at > 0").Order("id ASC").
@@ -216,12 +218,12 @@ func recordSubsiteDisputeCorrections(tx *gorm.DB, siteID int, dispute *SubsitePa
 				if err := tx.Where("hold_id = ? AND site_id = ?", entry.HoldID, siteID).Find(&rebate).Error; err != nil {
 					return err
 				}
-				recoveredUnits, lossUnits, err := reverseSubsiteRebateTx(tx, &rebate, capUnits, rebate.GrantQuota)
+				recoveredUnits, lossUnits, err := reverseSubsiteRebateTx(tx, &entry, &rebate, capUnits, rebate.GrantQuota, walletChanges)
 				if err != nil {
 					return err
 				}
 				correction := SubsiteDisputeCorrection{DisputeID: dispute.ID, CommissionID: entry.ID,
-					ReversedUnits:   max(0, entry.ConfirmedUnits-entry.ReversedUnits-max(0, capUnits-rebate.GrantUnits)),
+					ReversedUnits:   max(0, entry.ConfirmedUnits-entry.ReversedUnits-max(0, capUnits-rebate.commissionShare())),
 					RebateLossUnits: lossUnits, RebateRecoveredUnits: recoveredUnits}
 				if correction.ReversedUnits == 0 && correction.RebateLossUnits == 0 && correction.RebateRecoveredUnits == 0 {
 					continue
