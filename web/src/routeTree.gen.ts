@@ -52,6 +52,7 @@ import { Route as AuthenticatedKeysIndexRouteImport } from './routes/_authentica
 import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
 import { Route as AuthenticatedModelsSectionRouteImport } from './routes/_authenticated/models/$section'
 import { Route as AuthenticatedMySubsiteIndexRouteImport } from './routes/_authenticated/my-subsite/index'
+import { Route as AuthenticatedMySubsiteGuideRouteImport } from './routes/_authenticated/my-subsite/guide'
 import { Route as AuthenticatedPartnerApplyIndexRouteImport } from './routes/_authenticated/partner-apply/index'
 import { Route as AuthenticatedPartnerOffersIndexRouteImport } from './routes/_authenticated/partner-offers/index'
 import { Route as AuthenticatedPlaygroundIndexRouteImport } from './routes/_authenticated/playground/index'
@@ -318,6 +319,12 @@ const AuthenticatedMySubsiteIndexRoute =
   AuthenticatedMySubsiteIndexRouteImport.update({
     id: '/my-subsite/',
     path: '/my-subsite/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedMySubsiteGuideRoute =
+  AuthenticatedMySubsiteGuideRouteImport.update({
+    id: '/my-subsite/guide',
+    path: '/my-subsite/guide',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedPartnerApplyIndexRoute =
@@ -596,6 +603,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
+  '/my-subsite/guide': typeof AuthenticatedMySubsiteGuideRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/affiliate-rewards/': typeof AuthenticatedAffiliateRewardsIndexRoute
@@ -679,6 +687,7 @@ export interface FileRoutesByTo {
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
+  '/my-subsite/guide': typeof AuthenticatedMySubsiteGuideRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/affiliate-rewards': typeof AuthenticatedAffiliateRewardsIndexRoute
@@ -766,6 +775,7 @@ export interface FileRoutesById {
   '/_authenticated/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
+  '/_authenticated/my-subsite/guide': typeof AuthenticatedMySubsiteGuideRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
   '/_authenticated/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/_authenticated/affiliate-rewards/': typeof AuthenticatedAffiliateRewardsIndexRoute
@@ -852,6 +862,7 @@ export interface FileRouteTypes {
     | '/dashboard/$section'
     | '/errors/$error'
     | '/models/$section'
+    | '/my-subsite/guide'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
     | '/affiliate-rewards/'
@@ -935,6 +946,7 @@ export interface FileRouteTypes {
     | '/dashboard/$section'
     | '/errors/$error'
     | '/models/$section'
+    | '/my-subsite/guide'
     | '/usage-logs/$section'
     | '/usage-logs/audit'
     | '/affiliate-rewards'
@@ -1021,6 +1033,7 @@ export interface FileRouteTypes {
     | '/_authenticated/dashboard/$section'
     | '/_authenticated/errors/$error'
     | '/_authenticated/models/$section'
+    | '/_authenticated/my-subsite/guide'
     | '/_authenticated/usage-logs/$section'
     | '/_authenticated/usage-logs/audit'
     | '/_authenticated/affiliate-rewards/'
@@ -1398,6 +1411,13 @@ declare module '@tanstack/react-router' {
       path: '/my-subsite'
       fullPath: '/my-subsite/'
       preLoaderRoute: typeof AuthenticatedMySubsiteIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/my-subsite/guide': {
+      id: '/_authenticated/my-subsite/guide'
+      path: '/my-subsite/guide'
+      fullPath: '/my-subsite/guide'
+      preLoaderRoute: typeof AuthenticatedMySubsiteGuideRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/partner-apply/': {
@@ -1786,6 +1806,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedDashboardSectionRoute: typeof AuthenticatedDashboardSectionRoute
   AuthenticatedErrorsErrorRoute: typeof AuthenticatedErrorsErrorRoute
   AuthenticatedModelsSectionRoute: typeof AuthenticatedModelsSectionRoute
+  AuthenticatedMySubsiteGuideRoute: typeof AuthenticatedMySubsiteGuideRoute
   AuthenticatedUsageLogsSectionRoute: typeof AuthenticatedUsageLogsSectionRoute
   AuthenticatedUsageLogsAuditRoute: typeof AuthenticatedUsageLogsAuditRoute
   AuthenticatedAffiliateRewardsIndexRoute: typeof AuthenticatedAffiliateRewardsIndexRoute
@@ -1829,6 +1850,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedDashboardSectionRoute: AuthenticatedDashboardSectionRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,
   AuthenticatedModelsSectionRoute: AuthenticatedModelsSectionRoute,
+  AuthenticatedMySubsiteGuideRoute: AuthenticatedMySubsiteGuideRoute,
   AuthenticatedUsageLogsSectionRoute: AuthenticatedUsageLogsSectionRoute,
   AuthenticatedUsageLogsAuditRoute: AuthenticatedUsageLogsAuditRoute,
   AuthenticatedAffiliateRewardsIndexRoute:
