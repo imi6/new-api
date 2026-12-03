@@ -451,7 +451,7 @@ export function QuotaSettingsSection({
                     </FormControl>
                     <FormDescription>
                       {t(
-                        'Leave empty so every group earns rebate. Consumption in an excluded group still counts toward the invitee threshold but earns no rebate.'
+                        'An empty list allows all groups on the main site and pauses new rebates on subsites. On subsites, only selected groups authorized for resale qualify. All paid consumption still counts toward the thresholds.'
                       )}
                     </FormDescription>
                     <FormMessage />
