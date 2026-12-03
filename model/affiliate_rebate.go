@@ -156,14 +156,22 @@ func paidConsumptionDelta(unpaidBalance int, paidConsumed int, usedDelta int) in
 // previous behaviour. Consumption in an excluded group still counts toward the
 // downstream threshold; only the rebate grant is withheld.
 func IsGroupRebateEligible(group string) bool {
-	allowed := strings.TrimSpace(common.AffiliateRebateGroups)
-	if allowed == "" {
+	common.OptionMapRWMutex.RLock()
+	allowed := common.AffiliateRebateGroups
+	common.OptionMapRWMutex.RUnlock()
+	if strings.TrimSpace(allowed) == "" {
 		return true
 	}
+	return matchesRebateGroup(group, rebateGroupsFromSetting(allowed))
+}
+
+func matchesRebateGroup(group string, allowed []string) bool {
 	// 改名期间同一分组的别名也算命中。
-	names := append([]string{group}, common.GroupRenameCounterparts(group)...)
-	for entry := range strings.SplitSeq(allowed, ",") {
-		if slices.Contains(names, strings.TrimSpace(entry)) {
+	if slices.Contains(allowed, group) {
+		return true
+	}
+	for _, alias := range common.GroupRenameCounterparts(group) {
+		if slices.Contains(allowed, alias) {
 			return true
 		}
 	}
@@ -186,8 +194,15 @@ func inviterHasSpecialRatio(inviterID int) bool {
 // rebateEligibleGroups returns the configured groups as a list. An empty list
 // means the setting is unset and every group earns rebate.
 func rebateEligibleGroups() []string {
+	common.OptionMapRWMutex.RLock()
+	allowed := common.AffiliateRebateGroups
+	common.OptionMapRWMutex.RUnlock()
+	return rebateGroupsFromSetting(allowed)
+}
+
+func rebateGroupsFromSetting(allowed string) []string {
 	groups := make([]string, 0)
-	for entry := range strings.SplitSeq(common.AffiliateRebateGroups, ",") {
+	for entry := range strings.SplitSeq(allowed, ",") {
 		if name := strings.TrimSpace(entry); name != "" {
 			groups = append(groups, name)
 		}
