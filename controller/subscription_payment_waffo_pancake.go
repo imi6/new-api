@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -22,6 +23,10 @@ type SubscriptionWaffoPancakePayRequest struct {
 
 func SubscriptionRequestWaffoPancakePay(c *gin.Context) {
 	if !requirePaymentCompliance(c) {
+		return
+	}
+	if !nativePayMethodAvailable(model.PaymentMethodWaffoPancake, middleware.CurrentSubsiteID(c)) {
+		common.ApiErrorT(c, "Payment method does not exist")
 		return
 	}
 
