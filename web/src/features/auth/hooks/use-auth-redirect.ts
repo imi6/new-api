@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef } from 'react'
 
 import {
   getSavedLanguage,
+  isSubsiteAfterSalesOnly,
   sanitizeAuthRedirect,
 } from '@/features/auth/lib/auth-redirect'
 import { applyAuthBundle, isAuthBundle } from '@/lib/api'
@@ -71,7 +72,7 @@ export function useAuthRedirect() {
         !status.subsite_id &&
         bundle.user.subsite_after_sales_only === false
       const restricted =
-        bundle.user.subsite_after_sales_only === true ||
+        isSubsiteAfterSalesOnly(bundle.user, status) ||
         (homeSite > 0 &&
           !mainSiteTakeover &&
           (status?.subsite_id !== homeSite ||

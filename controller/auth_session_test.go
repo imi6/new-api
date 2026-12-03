@@ -72,6 +72,7 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		common.QuotaForNewUser = previousBonus
 	})
 	t.Setenv("SUBSITE_MAIN_HOSTS", "main.example.com,api.example.com")
+	t.Setenv("SUBSITE_COMMERCE_ENABLED", "false")
 	var db *gorm.DB
 	if databaseType == common.DatabaseTypeSQLite {
 		var err error
@@ -84,7 +85,7 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		db, _ = newAuditTestDatabase(t, database, dsn)
 	}
 	common.SetDatabaseTypes(databaseType, databaseType)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserIDReservation{}, &model.UserSession{}, &model.AuthFlow{}, &model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteAudit{}, &model.SubsiteNotice{}, &model.SubsiteOAuthIdentity{}, &model.SubsiteTakeover{}, &model.SubsiteWallet{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.Log{}, &model.AuditLog{}, &model.Token{}, &model.SubsiteRewardPolicy{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserIDReservation{}, &model.UserSession{}, &model.AuthFlow{}, &model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteAudit{}, &model.SubsiteNotice{}, &model.SubsiteOAuthIdentity{}, &model.SubsiteTakeover{}, &model.SubsiteWallet{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.Log{}, &model.AuditLog{}, &model.Token{}, &model.SubsiteRewardPolicy{}, &model.SubsiteInvitationRebate{}, &model.SubsiteCommissionEntry{}))
 	model.DB, model.LOG_DB = db, db
 	common.RedisEnabled, common.SessionCookieSecure = false, true
 	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled, common.PasswordLoginEnabled = true, true, true, true
@@ -122,12 +123,28 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 	router.GET("/api/oauth/wechat", WeChatAuth)
 	router.GET("/api/oauth/:provider", HandleOAuth)
 	router.GET("/api/user/self", middleware.UserAuth(), GetSelf)
+	router.GET("/api/audit/self", middleware.UserAuth(), GetAuditLogs)
+	router.GET("/api/audit", middleware.AdminAuth(), GetAuditLogs)
+	router.GET("/api/user/access_tokens/scopes", middleware.UserAuth(), GetAccessTokenScopes)
+	router.GET("/api/user/self/subsite-referrals", middleware.UserAuth(), GetMySubsiteReferral)
+	router.GET("/api/user/self/subsite-referrals/records", middleware.UserAuth(), ListMySubsiteReferralRecords)
 	router.GET("/api/log/self", middleware.UserAuth(), GetUserLogs)
 	router.GET("/api/log/self/export", middleware.UserAuth(), ExportUserLogs)
 	router.GET("/api/log/self/stat", middleware.UserAuth(), GetLogsSelfStat)
 	router.GET("/api/subscription/self", middleware.UserAuth(), GetSubscriptionSelf)
 	router.GET("/api/user/topup/self", middleware.UserAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	router.POST("/api/user/pay", middleware.UserAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/api/group-health", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/api/rankings", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.NoRoute(func(c *gin.Context) {
+		switch c.Request.URL.Path {
+		case "/security/", "/referral/", "/wallet/", "/invoice/", "/usage-logs/audit/", "/usage-logs/common/", "/usage-logs/task/",
+			"/dashboard/overview/", "/keys/", "/health/", "/channel-status/", "/rankings/", "/console/token", "/register/":
+			c.Status(http.StatusOK)
+		default:
+			c.Status(http.StatusNotFound)
+		}
+	})
 	request := func(method, host, path, body, bearer string, options func(*http.Request)) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, "https://"+host+path, strings.NewReader(body))
 		req.Header.Set("Origin", "https://"+host)
@@ -470,6 +487,84 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		return "", nil
 	}
 	access, cookie := logIn("site.example.com", false)
+	t.Run("subsite page reloads reach the web router without enabling blocked APIs", func(t *testing.T) {
+		for _, path := range []string{"/invoice/", "/usage-logs/common/", "/usage-logs/task/", "/dashboard/overview/", "/keys/", "/health/", "/channel-status/", "/rankings/", "/console/token", "/register/"} {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				assert.Equal(t, http.StatusOK, request(method, "site.example.com", path, "", "", nil).Code, path)
+			}
+		}
+		for _, path := range []string{"/api/group-health", "/api/rankings"} {
+			assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodGet, "site.example.com", path, "", access, nil).Code, path)
+		}
+	})
+	t.Run("subsite browser can open after-sales pages and read only its own audit data", func(t *testing.T) {
+		for _, path := range []string{"/security/", "/referral/", "/wallet/", "/usage-logs/audit/"} {
+			assert.Equal(t, http.StatusOK, request(http.MethodGet, "site.example.com", path, "", "", nil).Code, path)
+		}
+		audit := request(http.MethodGet, "site.example.com", "/api/audit/self", "", access, nil)
+		require.Equal(t, http.StatusOK, audit.Code)
+		assert.True(t, gjson.GetBytes(audit.Body.Bytes(), "success").Bool(), audit.Body.String())
+		assert.Equal(t, http.StatusOK, request(http.MethodGet, "site.example.com", "/api/user/access_tokens/scopes", "", access, nil).Code)
+		assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "site.example.com", "/api/audit/self", "", "", nil).Code)
+		assert.Equal(t, http.StatusUnauthorized, request(http.MethodGet, "alias.example.com", "/api/audit/self", "", access, nil).Code)
+		assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodGet, "site.example.com", "/api/audit", "", access, nil).Code)
+		for _, path := range []string{"/api/user/self/subsite-referrals", "/api/user/self/subsite-referrals/records"} {
+			response := request(http.MethodGet, "site.example.com", path, "", access, nil)
+			require.Equal(t, http.StatusOK, response.Code, path)
+			assert.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool(), response.Body.String())
+		}
+	})
+	t.Run("subsite supplier applications require a local session when public on the platform", func(t *testing.T) {
+		t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+		common.OptionMapRWMutex.Lock()
+		previousOptions := common.OptionMap
+		common.OptionMap = map[string]string{"HeaderNavModules": `{"partner":{"enabled":true,"requireAuth":false}}`}
+		common.OptionMapRWMutex.Unlock()
+		t.Cleanup(func() {
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap = previousOptions
+			common.OptionMapRWMutex.Unlock()
+		})
+		commercialBoundary, err := middleware.SubsiteBoundaryFromEnvironment()
+		require.NoError(t, err)
+		commercialRouter := gin.New()
+		commercialRouter.Use(commercialBoundary)
+		commercialRouter.GET("/api/partner/config", middleware.HeaderNavModuleAuth(middleware.HeaderNavModulePartner), RequireSubsitePartnerSession, GetPartnerConfig)
+		for _, tc := range []struct {
+			host, token string
+			status      int
+		}{
+			{"main.example.com", "", http.StatusOK},
+			{"site.example.com", "", http.StatusUnauthorized},
+			{"site.example.com", access, http.StatusOK},
+			{"alias.example.com", access, http.StatusUnauthorized},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "https://"+tc.host+"/api/partner/config", nil)
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			response := httptest.NewRecorder()
+			commercialRouter.ServeHTTP(response, req)
+			assert.Equal(t, tc.status, response.Code, tc.host)
+		}
+	})
+	t.Run("commercial subsite routing admits scoped health data and rejects platform data", func(t *testing.T) {
+		t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+		commercialBoundary, err := middleware.SubsiteBoundaryFromEnvironment()
+		require.NoError(t, err)
+		commercialRouter := gin.New()
+		commercialRouter.Use(commercialBoundary)
+		for path, wantStatus := range map[string]int{
+			"/api/group-health":  http.StatusNoContent,
+			"/api/rankings":      http.StatusServiceUnavailable,
+			"/api/uptime/status": http.StatusServiceUnavailable,
+		} {
+			commercialRouter.GET(path, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			response := httptest.NewRecorder()
+			commercialRouter.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "https://site.example.com"+path, nil))
+			assert.Equal(t, wantStatus, response.Code, path)
+		}
+	})
 	profile := request(http.MethodGet, "site.example.com", "/api/user/self", "", access, nil)
 	require.Equal(t, http.StatusOK, profile.Code)
 	assert.Equal(t, gjson.False, gjson.GetBytes(profile.Body.Bytes(), "data.subsite_after_sales_only").Type)

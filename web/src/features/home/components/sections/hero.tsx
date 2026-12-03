@@ -24,6 +24,8 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { canShowSignUp } from '@/features/auth/lib/registration'
 import { useStatus } from '@/hooks/use-status'
+import { getModuleAccessFromStatus, getPublicDocsUrl } from '@/lib/nav-modules'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { HeroTerminalDemo } from '../hero-terminal-demo'
 
@@ -49,11 +51,20 @@ const MoreIcon = () => (
 export function Hero(props: HeroProps) {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const docsUrl =
-    (status?.docs_link as string | undefined) || 'https://docs.newapi.pro'
+  const afterSalesOnly = useAuthStore(
+    (state) => state.auth.user?.subsite_after_sales_only
+  )
+  const restrictedConsole =
+    afterSalesOnly ||
+    (Boolean(status?.subsite_id) && status?.subsite_commerce_enabled !== true)
+  const pricing = getModuleAccessFromStatus(
+    status as Record<string, unknown> | null,
+    'pricing'
+  )
+  const docsUrl = getPublicDocsUrl(status?.docs_link)
 
   const renderDocsButton = () => {
-    const isExternal = docsUrl.startsWith('http')
+    const isExternal = /^https?:\/\//i.test(docsUrl)
     if (isExternal) {
       return (
         <Button
@@ -142,9 +153,11 @@ export function Hero(props: HeroProps) {
               <>
                 <Button
                   className='group h-11 rounded-lg px-5 text-sm font-medium'
-                  render={<Link to='/dashboard' />}
+                  render={
+                    <Link to={restrictedConsole ? '/profile' : '/dashboard'} />
+                  }
                 >
-                  {t('Go to Dashboard')}
+                  {restrictedConsole ? t('Profile') : t('Go to Dashboard')}
                   <ArrowRight className='ml-1.5 size-4 transition-transform duration-200 group-hover:translate-x-0.5' />
                 </Button>
                 {renderDocsButton()}
@@ -160,13 +173,15 @@ export function Hero(props: HeroProps) {
                   {t('Get Started')}
                   <ArrowRight className='ml-1.5 size-4 transition-transform duration-200 group-hover:translate-x-0.5' />
                 </Button>
-                <Button
-                  variant='outline'
-                  className='border-border/50 hover:border-border hover:bg-muted/50 h-11 rounded-lg px-5 text-sm font-medium'
-                  render={<Link to='/pricing' />}
-                >
-                  {t('View Pricing')}
-                </Button>
+                {pricing.enabled && (
+                  <Button
+                    variant='outline'
+                    className='border-border/50 hover:border-border hover:bg-muted/50 h-11 rounded-lg px-5 text-sm font-medium'
+                    render={<Link to='/pricing' />}
+                  >
+                    {t('View Pricing')}
+                  </Button>
+                )}
                 {renderDocsButton()}
               </>
             )}

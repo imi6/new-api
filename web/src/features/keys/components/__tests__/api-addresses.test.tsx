@@ -72,6 +72,22 @@ function renderAddresses(status: StatusData) {
   )
 }
 
+it.each([0, 7])(
+  'only shows the platform intelligence test on the main site (site ID %s)',
+  (siteId) => {
+    renderAddresses({
+      subsite_id: siteId,
+      intelligence_user_test_enabled: true,
+    })
+    const button = screen.queryByRole('button', { name: 'Intelligence test' })
+    if (siteId === 0) {
+      expect(button).toBeVisible()
+    } else {
+      expect(button).not.toBeInTheDocument()
+    }
+  }
+)
+
 it('shows every configured address and copies only the chosen visible URL', async () => {
   const user = userEvent.setup()
   const writeText = vi.spyOn(navigator.clipboard, 'writeText')
