@@ -50,7 +50,12 @@ export function SubsiteSetupGuide() {
                   </h3>
                   <p className='text-muted-foreground leading-relaxed'>
                     {t(
-                      'The application page shows your verified recharge total, the fee waiver threshold, and any application fee. The system applies the waiver first. Otherwise, if paid applications are available, confirm the fee to pay from your platform balance.'
+                      'Only principal from successful main-site recharges and redemption code credits count toward the threshold.'
+                    )}
+                  </p>
+                  <p className='text-muted-foreground leading-relaxed'>
+                    {t(
+                      'Your application fee is waived automatically when you reach the threshold. If your total is below the threshold and paid applications are available, you can pay from your platform balance.'
                     )}
                   </p>
                 </li>

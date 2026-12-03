@@ -180,7 +180,7 @@ it('lets the owner navigation wrap to its full height without an internal scroll
   }
 })
 
-it('groups verified recharge under the free threshold and displays the configured fee when the charge is waived', async () => {
+it('uses verified recharge for an older offer and displays the configured fee when it is waived', async () => {
   renderApplication({
     ...paidOffer,
     verified_paid_quota: 350_000_000,
@@ -188,7 +188,7 @@ it('groups verified recharge under the free threshold and displays the configure
   })
 
   const free = await screen.findByRole('region', { name: thresholdLabel })
-  expect(within(free).getByText('Verified recharge total')).toBeVisible()
+  expect(within(free).getByText('Qualifying recharge total')).toBeVisible()
   expect(
     within(free).getByText('Recharge threshold for a free application')
   ).toBeVisible()
@@ -199,45 +199,56 @@ it('groups verified recharge under the free threshold and displays the configure
   const eligibility = screen.getByRole('region', {
     name: 'Application eligibility and fees (either option)',
   })
-  const recharge = within(eligibility).getByText('Recharge total')
+  const recharge = within(eligibility).getByText('Online recharge total')
   expect(recharge.nextElementSibling).toHaveTextContent('$700')
+  expect(
+    within(eligibility).queryByText('Redemption code top-up')
+  ).not.toBeInTheDocument()
 
   const paid = within(eligibility).getByRole('region', { name: feeLabel })
   expect(within(paid).getByText('Subsite application fee')).toBeVisible()
   expect(within(paid).getByText('$188')).toBeVisible()
   expect(
-    within(paid).queryByText('Verified recharge total')
+    within(paid).queryByText('Qualifying recharge total')
   ).not.toBeInTheDocument()
 })
 
-it('shows historical recharges while using the verified amount for the free threshold', async () => {
+it('applies the waiver when wallet recharges and redeemed credits together meet the threshold', async () => {
   renderApplication({
     ...paidOffer,
-    total_paid_quota: 350_000_000,
-    verified_paid_quota: 100_000_000,
+    total_paid_quota: 150_000_000,
+    redeemed_quota: 200_000_000,
+    eligible_recharge_quota: 350_000_000,
+    charge_quota: 0,
   })
 
   const free = await screen.findByRole('region', { name: thresholdLabel })
-  expect(within(free).getByText('$200')).toBeVisible()
-  expect(within(free).getByText('Recharge threshold not met')).toBeVisible()
-  expect(screen.getByText('$700')).toBeVisible()
+  expect(within(free).getByText('$700')).toBeVisible()
+  expect(within(free).getByText('Free application available')).toBeVisible()
+  expect(screen.getByText('Online recharge total')).toBeVisible()
+  expect(screen.getByText('$300')).toBeVisible()
+  expect(screen.getByText('Redemption code top-up')).toBeVisible()
+  expect(screen.getByText('$400')).toBeVisible()
   expect(
-    screen.getByRole('button', { name: 'Pay $188 and submit' })
+    screen.getByRole('button', { name: 'Submit application' })
   ).toBeVisible()
 })
 
-it('shows the recharge total when the application has no fee policy', async () => {
+it('shows the recharge and redemption amounts when the application has no fee policy', async () => {
   renderApplication({
     ...paidOffer,
     enabled: false,
     minimum_paid_quota: 0,
     total_paid_quota: 350_000_000,
+    redeemed_quota: 5_000_000,
     fee_quota: 0,
     charge_quota: 0,
   })
 
-  expect(await screen.findByText('Recharge total')).toBeVisible()
+  expect(await screen.findByText('Online recharge total')).toBeVisible()
   expect(screen.getByText('$700')).toBeVisible()
+  expect(screen.getByText('Redemption code top-up')).toBeVisible()
+  expect(screen.getByText('$10')).toBeVisible()
   expect(
     screen.getByRole('button', { name: 'Submit application' })
   ).toBeVisible()
@@ -248,11 +259,14 @@ it('shows the payment pause and hides the application form when there is no free
     ...paidOffer,
     minimum_paid_quota: 0,
     total_paid_quota: 350_000_000,
+    redeemed_quota: 5_000_000,
     can_apply: false,
   })
 
   const paid = await screen.findByRole('region', { name: feeLabel })
   expect(screen.getByText('$700')).toBeVisible()
+  expect(screen.getByText('Redemption code top-up')).toBeVisible()
+  expect(screen.getByText('$10')).toBeVisible()
   expect(
     within(paid).getByText('Paid applications are temporarily unavailable')
   ).toBeVisible()
@@ -328,12 +342,14 @@ it('shows the wallet balance and recharge link and prevents submission when the 
   ).toBeDisabled()
 })
 
-it('submits a free application without requesting payment confirmation when the threshold is met', async () => {
+it('submits a free application without payment confirmation when qualifying recharges equal the threshold', async () => {
   const user = userEvent.setup()
   renderApplication(
     {
       ...paidOffer,
-      verified_paid_quota: paidOffer.minimum_paid_quota,
+      total_paid_quota: 150_000_000,
+      redeemed_quota: 150_000_000,
+      eligible_recharge_quota: paidOffer.minimum_paid_quota,
       charge_quota: 0,
     },
     { balanceQuota: 0 }

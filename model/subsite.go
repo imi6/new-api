@@ -270,7 +270,7 @@ func SubmitSubsiteApplication(ctx context.Context, application *SubsiteApplicati
 				return err
 			}
 		}
-		offer, err := subsiteApplicationFeeOffer(tx, application.UserID)
+		offer, err := subsiteApplicationFeeOffer(tx, application.UserID, false)
 		if err != nil {
 			return err
 		}
