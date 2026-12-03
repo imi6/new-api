@@ -50,6 +50,13 @@ export type SubsiteApplicationFee = {
   automatic_approval?: boolean
   version: number
 }
+
+export type SubsiteReferralRequirements = {
+  downstream_minimum: number
+  upstream_minimum: number
+  rebate_groups: string[] | null
+}
+
 export type SubsiteReferralSettings = {
   authorized: boolean
   enabled: boolean
@@ -59,6 +66,7 @@ export type SubsiteReferralSettings = {
   owner_available_quota?: number
   available_commission_units?: number
   version: number
+  requirements?: SubsiteReferralRequirements
 }
 
 export type SubsiteReferralMember = {
@@ -76,6 +84,9 @@ export type SubsiteReferralSummary = {
   pending_quota: number
   frozen_quota: number
   unrecovered_quota: number
+  requirements?: SubsiteReferralRequirements
+  own_paid_quota?: number
+  weekly_rebate_available_quota?: number
 }
 
 export type SubsiteReferralRecord = {

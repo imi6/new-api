@@ -211,10 +211,13 @@ func reverseSubsiteUsageCommission(tx *gorm.DB, correction *SubsiteUsageCorrecti
 	if correction.GrossUnits > entry.GrossUnits || entry.FrozenAt != 0 {
 		return ErrSubsiteFinanceConflict
 	}
+	proposedQuota := int(subsiteProportion(int64(paidQuota), int64(rebateBPS), 10000))
+	if err := tx.Model(&SubsiteInvitationRebate{}).Where("site_id = ? AND hold_id = ? AND finished_at = 0", correction.SiteID, correction.HoldID).
+		Update("proposed_quota", gorm.Expr("CASE WHEN proposed_quota > ? THEN ? ELSE proposed_quota END", proposedQuota, proposedQuota)).Error; err != nil {
+		return err
+	}
 	if entry.ConfirmedAt == 0 {
-		proposedQuota := subsiteProportion(int64(paidQuota), int64(rebateBPS), 10000)
-		return tx.Model(&SubsiteInvitationRebate{}).Where("site_id = ? AND hold_id = ?", correction.SiteID, correction.HoldID).
-			Update("proposed_quota", gorm.Expr("CASE WHEN proposed_quota > ? THEN ? ELSE proposed_quota END", proposedQuota, proposedQuota)).Error
+		return nil
 	}
 	transferIDs := tx.Model(&SubsiteWithdrawal{}).Select("transfer_id").Where("site_id = ? AND status IN ?", correction.SiteID, []string{"pending", "approved", "paying"})
 	var reserved int64
@@ -235,7 +238,6 @@ func reverseSubsiteUsageCommission(tx *gorm.DB, correction *SubsiteUsageCorrecti
 	if err := tx.Where("hold_id = ? AND site_id = ?", entry.HoldID, correction.SiteID).Find(&rebate).Error; err != nil {
 		return err
 	}
-	proposedQuota := int(subsiteProportion(int64(paidQuota), int64(rebateBPS), 10000))
 	recoveredUnits, lossUnits, err := reverseSubsiteRebateTx(tx, &entry, &rebate, capUnits, proposedQuota, walletChanges)
 	if err != nil {
 		return err
