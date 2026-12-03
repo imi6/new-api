@@ -36,6 +36,8 @@ import {
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import {
   subsiteKeys,
@@ -78,21 +80,10 @@ const schema = z
     telegram_notifications: z.boolean(),
     checkin: rule,
     telegram_trial: rule,
-    consume_rebate_bps: z.number().int().min(0).max(10000),
     consume_rebate_daily_limit: integer,
     consume_rebate_total_limit: integer,
   })
   .superRefine((values, context) => {
-    if (
-      values.consume_rebate_bps > 0 &&
-      values.consume_rebate_daily_limit === 0
-    ) {
-      context.addIssue({
-        code: 'custom',
-        path: ['consume_rebate_daily_limit'],
-        message: 'Enter an amount greater than zero',
-      })
-    }
     if (values.consume_rebate_total_limit < values.consume_rebate_daily_limit) {
       context.addIssue({
         code: 'custom',
@@ -125,12 +116,19 @@ function RewardForm({
   site: Subsite
   settings: SubsiteRewardPolicy
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const client = useQueryClient()
   const verification = useSubsiteVerification()
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
-    defaultValues: settings,
+    defaultValues: {
+      telegram_notifications: settings.telegram_notifications,
+      checkin: settings.checkin,
+      telegram_trial: settings.telegram_trial,
+      consume_rebate_daily_limit: settings.consume_rebate_daily_limit,
+      consume_rebate_total_limit: settings.consume_rebate_total_limit,
+    },
   })
   const save = useMutation({
     mutationFn: async (values: z.infer<typeof schema>) => {
@@ -218,6 +216,11 @@ function RewardForm({
               ))}
               <div className='grid gap-3 rounded-lg border p-3'>
                 <p className='text-sm font-medium'>{t('Consumption rebate')}</p>
+                <p className='text-muted-foreground text-sm'>
+                  {t('Inherits the main site rebate rate of {{rate}}%.', {
+                    rate: formatNumber(settings.base_rate_bps / 100, locale),
+                  })}
+                </p>
                 {!site.mixed_rebates && (
                   <p className='text-muted-foreground text-sm'>
                     {t(
@@ -225,13 +228,7 @@ function RewardForm({
                     )}
                   </p>
                 )}
-                <div className='grid gap-3 sm:grid-cols-3'>
-                  <TextField
-                    control={form.control}
-                    name='consume_rebate_bps'
-                    label={t('Rebate rate (basis points)')}
-                    type='number'
-                  />
+                <div className='grid gap-3 sm:grid-cols-2'>
                   <TextField
                     control={form.control}
                     name='consume_rebate_daily_limit'

@@ -1,40 +1,20 @@
 import Decimal from 'decimal.js-light'
 
-export function groupRatioCeiling(base: number, maxMarkup: number): number {
-  return Math.min(100000, new Decimal(base).times(maxMarkup).toNumber())
-}
+export const maxSubsiteGroupRatio = 100000
 
-// 例如 0.7 × 3 在后端以二进制浮点数保存，站长看到的上限仍为十进制的 2.1。
-export function displayRetailRatio(
-  retail: number,
-  base: number,
-  maxMarkup: number
-): number {
-  return retail === base * maxMarkup
-    ? groupRatioCeiling(base, maxMarkup)
-    : retail
-}
-
-export function clampGroupRatio(
-  ratio: number,
-  base: number,
-  maxMarkup: number
-): number {
-  // 小数上限与后端 float64 乘积偶尔相差一个浮点间距，提交时取二者中较小的值。
-  const ceiling = Math.min(groupRatioCeiling(base, maxMarkup), base * maxMarkup)
-  return Math.max(base, Math.min(ratio, ceiling))
+export function clampGroupRatio(ratio: number, base: number): number {
+  return Math.max(base, Math.min(ratio, maxSubsiteGroupRatio))
 }
 
 export function markedUpGroupRatio(
   base: number,
   amount: number,
-  maxMarkup: number,
   mode: 'percent' | 'difference' = 'percent'
 ): number {
   if (!Number.isFinite(amount)) return Number.NaN
   const floor = new Decimal(base)
   const spread = mode === 'percent' ? floor.times(amount).div(100) : amount
-  return clampGroupRatio(floor.plus(spread).toNumber(), base, maxMarkup)
+  return clampGroupRatio(floor.plus(spread).toNumber(), base)
 }
 
 const formatters = new Map<
