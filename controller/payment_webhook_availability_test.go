@@ -157,7 +157,7 @@ func TestWaffoPancakeWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 	require.False(t, isWaffoPancakeWebhookEnabled())
 }
 
-func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
+func TestEpayWebhookAvailabilityIndependentOfNewOrders(t *testing.T) {
 	confirmPaymentComplianceForTest(t)
 	originalPayAddress := operation_setting.PayAddress
 	originalEpayID := operation_setting.EpayId
@@ -189,9 +189,17 @@ func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 
 	operation_setting.EpayKey = "epay_key"
 	require.True(t, isEpayWebhookEnabled())
+	require.True(t, isEpayTopUpEnabled())
 
 	operation_setting.PayMethods = nil
-	require.False(t, isEpayWebhookEnabled())
+	require.True(t, isEpayWebhookEnabled())
+	require.False(t, isEpayTopUpEnabled())
+
+	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
+	paymentSetting.ComplianceConfirmed = false
+	require.True(t, isEpayWebhookEnabled())
+	require.False(t, isEpayTopUpEnabled())
+	paymentSetting.ComplianceConfirmed = true
 
 	// RSA needs both keys, and the MD5 key no longer counts.
 	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
@@ -339,6 +347,8 @@ func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
 	paymentSetting := operation_setting.GetPaymentSetting()
 	paymentSetting.EpaySignType = operation_setting.EpaySignTypeMD5
 	operation_setting.EpayKey = "test-key"
+	paymentSetting.ComplianceConfirmed = false
+	operation_setting.PayMethods = nil
 	require.True(t, isEpayWebhookEnabled())
 
 	// Both ambiguous maps below had this same valid signing string in v0.0.4.

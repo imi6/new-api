@@ -1326,6 +1326,11 @@ export function buildContentRequest(ctx) {
   return { url: url, method: ctx.clientRequest.method, credentialless: true };
 }
 
+function nativeTaskReceipt(task) {
+  const statuses = { IN_PROGRESS: "RUNNING", SUCCESS: "SUCCEEDED", FAILURE: "FAILED", UNKNOWN: "UNKNOWN" };
+  return { output: { task_id: task.task_id, task_status: statuses[task.status] || "PENDING" } };
+}
+
 export const native = {
   // DashScope's own body. The gateway asks the asynchronous endpoints for a
   // task itself; interleaved output from the synchronous multimodal endpoint
@@ -1346,7 +1351,7 @@ export const native = {
     return { kind: "submit", model: req.model, requestBody: requestBody };
   },
   imageCreated: function (ctx, task) {
-    return task.data || {};
+    return task.data || nativeTaskReceipt(task);
   },
   // DashScope's own body, sent to the endpoint the client called for
   // DashScope to check.
@@ -1375,14 +1380,14 @@ export const native = {
   },
   // DashScope's create reply.
   taskCreated: function (ctx, task) {
-    return task.data || {};
+    return task.data || nativeTaskReceipt(task);
   },
   // DashScope's last task reply; the gateway can fail a task DashScope still
   // reports as pending or running (poll failures or the task timeout).
   taskStatus: function (ctx, task) {
-    const data = task.data || {},
+    const data = task.data || nativeTaskReceipt(task),
       output = Object.assign({}, data.output || {}, { task_id: task.task_id });
-    if (task.status === "FAILURE" && ["PENDING", "RUNNING", undefined].includes(output.task_status)) {
+    if (task.status === "FAILURE" && (!task.data || ["PENDING", "RUNNING", undefined].includes(output.task_status))) {
       output.task_status = "FAILED";
       output.code = "InternalError";
       output.message = task.fail_reason || "task failed";

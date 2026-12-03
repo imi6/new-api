@@ -95,6 +95,7 @@ type TaskSubmitResponse struct {
 	ClientResponse any
 	Immediate      *relaycommon.TaskInfo
 	PluginState    []byte
+	DeferredSSE    string
 }
 
 type OpenAIVideoConverter interface {

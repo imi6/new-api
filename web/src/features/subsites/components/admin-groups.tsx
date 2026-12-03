@@ -557,6 +557,16 @@ function GroupAuthorizationForm({
             status={group.authorized && group.enabled ? 'active' : 'disabled'}
           />
         )}
+        {!newGroup && (
+          <>
+            <Badge variant='outline'>
+              {t('Commission')} · {t(group.commission_eligible ? 'Yes' : 'No')}
+            </Badge>
+            <Badge variant='outline'>
+              {t('Consumption rebate')} · {t(group.rebate_eligible ? 'Yes' : 'No')}
+            </Badge>
+          </>
+        )}
       </div>
       <Form {...form}>
         <form

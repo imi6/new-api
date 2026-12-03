@@ -58,6 +58,7 @@ type Task struct {
 	UserId                   int                   `json:"user_id" gorm:"index"`
 	SiteID                   int                   `json:"-" gorm:"not null;default:0;index"`
 	SubsiteSettlementPending bool                  `json:"-" gorm:"not null;default:false;index"`
+	SubsiteResultExpiresAt   int64                 `json:"-" gorm:"not null;default:0;index"`
 	Group                    string                `json:"group" gorm:"type:varchar(50)"` // 修正计费用
 	ChannelId                int                   `json:"channel_id" gorm:"index"`
 	Quota                    int                   `json:"quota"`
@@ -138,6 +139,8 @@ type TaskPrivateData struct {
 	// ResultDiscarded marks an immediate result delivered inline by openai_image
 	// or a route with retainResult: false. Retrieval treats the task as missing.
 	ResultDiscarded bool `json:"result_discarded,omitempty"`
+	// ChunkedResult 表示图片快照保存在独立分片中。
+	ChunkedResult bool `json:"chunked_result,omitempty"`
 	// CredentialAccount is the account of the plugin credential that
 	// submitted the task, which polls the task and fetches its content.
 	CredentialAccount string `json:"credential_account,omitempty"`
@@ -208,7 +211,33 @@ type TaskBillingContext struct {
 // ResultRetrievable reports whether retrieval surfaces (native query routes,
 // protocol retrieve endpoints, artifact projection) may serve this task.
 func (t *Task) ResultRetrievable() bool {
-	return !t.PrivateData.ResultDiscarded
+	return !t.IsResultDiscarded() && !t.SubsiteResultWithheld()
+}
+
+func (t *Task) IsResultDiscarded() bool {
+	return t.PrivateData.ResultDiscarded || t.SubsiteResultExpiresAt > 0 && t.SubsiteResultExpiresAt <= common.GetTimestamp()
+}
+
+func (t *Task) SubsiteResultWithheld() bool {
+	return t.SiteID > 0 && (t.SubsiteSettlementPending || t.Status != TaskStatusSuccess)
+}
+
+func (t *Task) SubsiteResultAwaitingSettlement() bool {
+	return t.SiteID > 0 && (t.SubsiteSettlementPending || t.Status != TaskStatusSuccess && t.Status != TaskStatusFailure)
+}
+
+func (t *Task) ClientStatus() TaskStatus {
+	if t.SubsiteSettlementPending && t.Status == TaskStatusSuccess {
+		return TaskStatusInProgress
+	}
+	return t.Status
+}
+
+func (t *Task) ClientProgress() string {
+	if t.ClientStatus() != t.Status {
+		return "99%"
+	}
+	return t.Progress
 }
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
@@ -253,7 +282,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
-		!p.ResultDiscarded && p.RequestPlugins == nil {
+		!p.ResultDiscarded && !p.ChunkedResult && p.RequestPlugins == nil {
 		return nil, nil
 	}
 	// 同 Properties.Value:string 避免 PG simple protocol 的 bytea 编码。
@@ -554,25 +583,28 @@ func (Task *Task) InsertWithContext(ctx context.Context, omitColumns ...string) 
 	tx := DB.WithContext(ctx)
 	if bc := Task.PrivateData.BillingContext; Task.SiteID > 0 && Task.PrivateData.BillingSource == SubsiteWalletBillingSource &&
 		bc != nil && bc.SubsiteReference != "" {
-		return tx.Transaction(func(tx *gorm.DB) error {
-			var hold SubsiteWalletHold
-			if err := lockForUpdate(tx).Select("id", "status", "task_id", "pending_settlement").
-				Where("site_id = ? AND user_id = ? AND reference = ?", Task.SiteID, Task.UserId, bc.SubsiteReference).Take(&hold).Error; err != nil {
-				return err
-			}
-			if hold.Status != "held" || hold.TaskID != 0 || hold.PendingSettlement != "" {
-				return ErrSubsiteFinanceConflict
-			}
-			if err := tx.Omit(omitColumns...).Create(Task).Error; err != nil {
-				return err
-			}
-			return tx.Model(&hold).Update("task_id", Task.ID).Error
-		})
+		return tx.Transaction(func(tx *gorm.DB) error { return Task.insertWithTx(tx, omitColumns...) })
 	}
-	if len(omitColumns) > 0 {
-		tx = tx.Omit(omitColumns...)
+	return tx.Omit(omitColumns...).Create(Task).Error
+}
+
+func (t *Task) insertWithTx(tx *gorm.DB, omitColumns ...string) error {
+	bc := t.PrivateData.BillingContext
+	if t.SiteID == 0 || t.PrivateData.BillingSource != SubsiteWalletBillingSource || bc == nil || bc.SubsiteReference == "" {
+		return tx.Omit(omitColumns...).Create(t).Error
 	}
-	return tx.Create(Task).Error
+	var hold SubsiteWalletHold
+	if err := lockForUpdate(tx).Select("id", "status", "task_id", "pending_settlement").
+		Where("site_id = ? AND user_id = ? AND reference = ?", t.SiteID, t.UserId, bc.SubsiteReference).Take(&hold).Error; err != nil {
+		return err
+	}
+	if hold.Status != "held" || hold.TaskID != 0 || hold.PendingSettlement != "" {
+		return ErrSubsiteFinanceConflict
+	}
+	if err := tx.Omit(omitColumns...).Create(t).Error; err != nil {
+		return err
+	}
+	return tx.Model(&hold).Update("task_id", t.ID).Error
 }
 
 type taskSnapshot struct {
@@ -630,23 +662,100 @@ func ListPendingSubsiteTaskSettlements(ctx context.Context, afterID int64) ([]*T
 	return tasks, err
 }
 
-// CompleteSubsiteTaskSettlement 与完成标记一起调整订阅任务的令牌余额。
+// ReviewedSubsiteTaskQuota 读取已经人工结清的任务钱包实收额。
+func (t *Task) ReviewedSubsiteTaskQuota(ctx context.Context, reference string) (quota int, found bool, err error) {
+	var hold SubsiteWalletHold
+	result := DB.WithContext(ctx).Select("quota", "pending_settlement").
+		Where("site_id = ? AND user_id = ? AND reference = ? AND task_id = ? AND status = ? AND reviewed_by > 0",
+			t.SiteID, t.UserId, reference, t.ID, "settled").
+		Find(&hold)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return 0, false, result.Error
+	}
+	var pending SubsiteUsageSettlement
+	if hold.Quota < 0 || hold.Quota >= t.Quota ||
+		common.UnmarshalJsonStr(hold.PendingSettlement, &pending) != nil || pending.Quota != t.Quota || pending.TaskID != t.ID {
+		return 0, false, ErrSubsiteFinanceConflict
+	}
+	return hold.Quota, true, nil
+}
+
+// CompleteSubsiteTaskSettlement 同时提交任务完成标记、订阅用量、统计和消费日志。
 // 钱包任务的令牌已由资金占用记录在同一事务中处理。
-func (t *Task) CompleteSubsiteTaskSettlement(ctx context.Context, subscriptionTokenDelta int) (bool, error) {
+func (t *Task) CompleteSubsiteTaskSettlement(ctx context.Context, chargedQuota, subscriptionID int, logOther *LogOther) (bool, error) {
 	var key string
-	var completed bool
+	var completed, pending bool
+	resultExpiresAt := t.SubsiteResultExpiresAt
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(t).Where("site_id = ? AND subsite_settlement_pending = ?", t.SiteID, true).
-			Update("subsite_settlement_pending", false)
-		if result.Error != nil || result.RowsAffected == 0 {
+		if subscriptionID > 0 {
+			bc := t.PrivateData.BillingContext
+			if bc == nil || bc.SubsiteReference == "" || t.Quota < 0 || t.Quota > common.MaxQuota {
+				return ErrSubsiteInvalidFinance
+			}
+			// 锁定任务，防止例行重试与同步结算同时调整同一笔额度。
+			var pendingTask Task
+			query := lockForUpdate(tx).Select("id", "quota").
+				Where("id = ? AND site_id = ? AND subsite_settlement_pending = ?", t.ID, t.SiteID, true).
+				Find(&pendingTask)
+			if query.Error != nil || query.RowsAffected == 0 {
+				return query.Error
+			}
+			if pendingTask.Quota < 0 || pendingTask.Quota > common.MaxQuota {
+				return ErrSubsiteInvalidFinance
+			}
+			charge, err := settleSubsiteSubscriptionPreConsumeTx(tx, bc.SubsiteReference, subscriptionID, t.SiteID,
+				t.UserId, t.PrivateData.TokenId, int64(pendingTask.Quota), true, nil)
+			if err != nil {
+				return err
+			}
+			if charge.pending {
+				pending = true
+				return nil
+			}
+			chargedQuota = int(charge.charged)
+			key = charge.tokenKey
+		}
+		updates := map[string]any{"subsite_settlement_pending": false, "quota": chargedQuota}
+		if resultExpiresAt < 0 {
+			resultExpiresAt = common.GetTimestamp() + 24*60*60
+			updates["subsite_result_expires_at"] = resultExpiresAt
+		}
+		result := tx.Model(&Task{}).Where("id = ? AND site_id = ? AND subsite_settlement_pending = ?", t.ID, t.SiteID, true).Updates(updates)
+		if result.Error != nil {
 			return result.Error
 		}
-		completed = true
-		var err error
-		key, err = adjustSubsiteTokenQuotaTx(tx, &SubsiteWalletHold{SiteID: t.SiteID, UserID: t.UserId, TokenID: t.PrivateData.TokenId}, subscriptionTokenDelta, false)
-		return err
+		completed = result.RowsAffected > 0
+		if !completed && subscriptionID > 0 {
+			return ErrSubsiteFinanceConflict
+		}
+		if completed && t.Status == TaskStatusSuccess {
+			if err := recordSubsiteUsageTx(tx, t.UserId, t.ChannelId, chargedQuota); err != nil {
+				return err
+			}
+			if common.LogConsumeEnabled {
+				return t.recordSubsiteTaskBillingLogTx(tx, chargedQuota, logOther)
+			}
+		}
+		return nil
 	})
 	if err == nil {
+		if pending {
+			return false, ErrSubsiteInsufficientQuota
+		}
+		if completed {
+			t.Quota = chargedQuota
+			t.SubsiteSettlementPending = false
+			t.SubsiteResultExpiresAt = resultExpiresAt
+		} else {
+			var settledTask Task
+			if err := DB.WithContext(ctx).Select("quota", "subsite_settlement_pending", "subsite_result_expires_at").Where("site_id = ?", t.SiteID).
+				First(&settledTask, t.ID).Error; err != nil {
+				return false, err
+			}
+			t.Quota = settledTask.Quota
+			t.SubsiteSettlementPending = settledTask.SubsiteSettlementPending
+			t.SubsiteResultExpiresAt = settledTask.SubsiteResultExpiresAt
+		}
 		syncSubsiteTokenQuota(key)
 	}
 	return completed && err == nil, err
@@ -751,11 +860,11 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 func (t *Task) ToOpenAIVideo() *dto.OpenAIVideo {
 	openAIVideo := dto.NewOpenAIVideo()
 	openAIVideo.ID = t.TaskID
-	openAIVideo.Status = t.Status.ToVideoStatus()
+	openAIVideo.Status = t.ClientStatus().ToVideoStatus()
 	openAIVideo.Model = t.Properties.OriginModelName
-	openAIVideo.SetProgressStr(t.Progress)
+	openAIVideo.SetProgressStr(t.ClientProgress())
 	openAIVideo.CreatedAt = t.CreatedAt
-	if t.Status == TaskStatusSuccess {
+	if t.ClientStatus() == TaskStatusSuccess {
 		if t.FinishTime != 0 {
 			openAIVideo.CompletedAt = t.FinishTime
 		} else {

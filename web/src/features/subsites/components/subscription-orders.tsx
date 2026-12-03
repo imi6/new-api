@@ -44,16 +44,24 @@ import {
   subsiteKeys,
   type Subsite,
   type SubsiteSubscriptionOrder,
+  type SubsiteSubscriptionRefundAction,
 } from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
 import { SubsiteStatusBadge } from './status-badge'
 import { SubsiteTable } from './subsite-table'
 import { TextField } from './text-field'
 
-export function SubsiteSubscriptionOrdersPanel({ site }: { site: Subsite }) {
+export function SubsiteSubscriptionOrdersPanel({
+  site,
+}: {
+  site: Pick<Subsite, 'id' | 'status'>
+}) {
   const { t, i18n } = useTranslation()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
-  const [order, setOrder] = useState<SubsiteSubscriptionOrder | null>(null)
+  const [selected, setSelected] = useState<{
+    order: SubsiteSubscriptionOrder
+    action: SubsiteSubscriptionRefundAction
+  } | null>(null)
   const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const query = useQuery({
@@ -126,27 +134,48 @@ export function SubsiteSubscriptionOrdersPanel({ site }: { site: Subsite }) {
                   site.status === 'closed' &&
                   (row.closure_refund === 'review' ||
                     row.closure_refund === 'processing') && (
-                    <Button
-                      size='sm'
-                      variant='outline'
-                      disabled={query.isPlaceholderData}
-                      onClick={() => setOrder(row)}
-                    >
-                      {row.closure_refund === 'review'
-                        ? t('Start subscription refund')
-                        : t('Record refund payment')}
-                    </Button>
+                    <div className='flex flex-wrap gap-2'>
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        disabled={query.isPlaceholderData}
+                        onClick={() =>
+                          setSelected({
+                            order: row,
+                            action:
+                              row.closure_refund === 'review' ? 'start' : 'confirm',
+                          })
+                        }
+                      >
+                        {row.closure_refund === 'review'
+                          ? t('Start subscription refund')
+                          : t('Record refund payment')}
+                      </Button>
+                      {row.closure_refund === 'processing' && (
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          disabled={query.isPlaceholderData}
+                          onClick={() =>
+                            setSelected({ order: row, action: 'fail' })
+                          }
+                        >
+                          {t('Confirm failure and retry')}
+                        </Button>
+                      )}
+                    </div>
                   ),
               },
             ]}
           />
         )}
       </CardContent>
-      {order && (
+      {selected && (
         <SubscriptionRefundDialog
           siteId={site.id}
-          order={order}
-          close={() => setOrder(null)}
+          order={selected.order}
+          action={selected.action}
+          close={() => setSelected(null)}
         />
       )}
     </Card>
@@ -155,22 +184,26 @@ export function SubsiteSubscriptionOrdersPanel({ site }: { site: Subsite }) {
 
 const schema = z.object({
   paid_minor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  evidence: z.string().trim().max(191),
+  evidence: z.string().trim().max(100),
 })
 
 function SubscriptionRefundDialog({
   siteId,
   order,
+  action,
   close,
 }: {
   siteId: number
   order: SubsiteSubscriptionOrder
+  action: SubsiteSubscriptionRefundAction
   close: () => void
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const verification = useSubsiteVerification()
-  const start = order.closure_refund === 'review'
+  const start = action === 'start'
+  const failed = action === 'fail'
+  const refundVersion = order.closure_refund_version
   const form = useForm({
     resolver: zodResolver(schema),
     defaultValues: {
@@ -190,17 +223,27 @@ function SubscriptionRefundDialog({
         form.setError('evidence', { message: 'Required' })
         return false
       }
-      const body = start
-        ? { paid_minor: input.paid_minor }
-        : { paid_minor: order.closure_refund_minor, evidence: input.evidence }
-      const action = start ? 'subscription_refund_start' : 'subscription_refund'
+      const bodies = {
+        start: { paid_minor: input.paid_minor, version: refundVersion },
+        confirm: {
+          paid_minor: order.closure_refund_minor,
+          version: refundVersion,
+          evidence: input.evidence,
+        },
+        fail: { version: refundVersion, evidence: input.evidence },
+      }
+      const verificationActions = {
+        start: 'subscription_refund_start',
+        confirm: 'subscription_refund',
+        fail: 'subscription_refund_failed',
+      }
       const proof = await verification.authorize(
         siteId,
-        `${action}/${order.id}`,
-        body
+        `${verificationActions[action]}/${order.id}`,
+        bodies[action]
       )
       if (!proof) return false
-      await subsites.refundSubscription(siteId, order.id, start, proof)
+      await subsites.refundSubscription(siteId, order.id, action, proof)
       return true
     },
     onSuccess: async (saved) => {
@@ -210,14 +253,20 @@ function SubscriptionRefundDialog({
       toast.success(t('Saved successfully'))
     },
   })
-  const title = start
-    ? t('Start subscription refund')
-    : t('Record refund payment')
+  const titles = {
+    start: t('Start subscription refund'),
+    confirm: t('Record refund payment'),
+    fail: t('Confirm failure and retry'),
+  }
+  const title = titles[action]
   return (
     <>
       <Dialog
         open={!verification.isActive}
         title={title}
+        description={
+          failed ? t('Enter the payment provider’s evidence.') : undefined
+        }
         onOpenChange={(open) => {
           if (!open && !refund.isPending) close()
         }}

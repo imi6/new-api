@@ -366,11 +366,14 @@ func checkEpayTopUpCapacity(c *gin.Context, userID int, amount int64) (int, erro
 	if err != nil {
 		return 0, err
 	}
+	if !isEpayTopUpEnabled() {
+		return 0, common.NewMessage("Payment information has not been configured by administrator")
+	}
 	site := middleware.CurrentSubsite(c)
 	if site == nil {
 		return quota, model.ValidateTopUpQuotaCapacity(userID, quota)
 	}
-	if site.Status != model.SubsiteActive || !isEpayTopUpEnabled() {
+	if site.Status != model.SubsiteActive {
 		return 0, common.NewMessage("Payment information has not been configured by administrator")
 	}
 	wallet, err := model.GetSubsiteWallet(site.ID, userID)
