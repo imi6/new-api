@@ -1,12 +1,14 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
@@ -37,12 +39,27 @@ var (
 )
 
 func GetTask(c *gin.Context) {
-	task, exists, err := model.GetBySiteTaskID(c.GetInt("id"), c.Param("key"), middleware.CurrentSubsiteID(c))
+	siteID, userID, taskID := middleware.CurrentSubsiteID(c), c.GetInt("id"), c.Param("key")
+	task, exists, err := model.GetBySiteTaskID(userID, taskID, siteID)
 	if err != nil {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
 	}
 	if !exists {
+		submission, err := model.GetSubsiteTaskSubmission(c.Request.Context(), siteID, userID, taskID)
+		if err != nil {
+			videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
+			return
+		}
+		if submission != nil {
+			status := "acceptance_unknown"
+			if submission.ReceivedAt > 0 {
+				status = "receipt_pending"
+			}
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusAccepted, gin.H{"task_id": taskID, "status": status, "created_at": submission.CreatedAt})
+			return
+		}
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
 	}
@@ -54,15 +71,35 @@ func GetTask(c *gin.Context) {
 	if task.Status == model.TaskStatusSuccess && taskFailReasonIsLegacyResultURL(task.FailReason) {
 		failReason = ""
 	}
-	c.JSON(http.StatusOK, gin.H{
+	finishedAt := task.FinishTime
+	if task.SubsiteResultAwaitingSettlement() {
+		finishedAt = 0
+		failReason = ""
+	}
+	body := gin.H{
 		"task_id":     task.TaskID,
 		"platform":    task.Platform,
-		"status":      task.Status,
-		"progress":    task.Progress,
+		"status":      task.ClientStatus(),
+		"progress":    task.ClientProgress(),
 		"fail_reason": failReason,
 		"created_at":  createdAt,
-		"finished_at": task.FinishTime,
-	})
+		"finished_at": finishedAt,
+	}
+	if task.SubsiteResultExpiresAt > 0 && task.ResultRetrievable() {
+		view, err := service.BuildTaskPluginView(task)
+		if err != nil {
+			videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to load task result")
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		if view.Data != nil {
+			body["data"] = view.Data
+		}
+		if task.PrivateData.ResultURL != "" {
+			body["result_url"] = task.PrivateData.ResultURL
+		}
+	}
+	c.JSON(http.StatusOK, body)
 }
 
 func GetTaskArtifacts(c *gin.Context) {
@@ -113,7 +150,7 @@ func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
 		})
 	}
 	response := gin.H{"task_id": task.TaskID, "artifacts": items}
-	if dashboard && task.Status == model.TaskStatusSuccess && task.Platform == constant.TaskPlatformSuno {
+	if dashboard && task.Status == model.TaskStatusSuccess && task.ResultRetrievable() && task.Platform == constant.TaskPlatformSuno {
 		response["legacy_audio_clips"] = legacySunoAudioClips(task.Data)
 	}
 	if legacyVideoAvailable(task) {
@@ -167,6 +204,11 @@ func legacySunoAudioClips(data json.RawMessage) []map[string]any {
 func projectTaskArtifacts(task *model.Task) ([]relaychannel.TaskArtifact, error) {
 	if task == nil || task.Status != model.TaskStatusSuccess || !taskHasPluginExecution(task) || !task.ResultRetrievable() {
 		return []relaychannel.TaskArtifact{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := task.LoadSubsiteTaskResult(ctx); err != nil {
+		return nil, fmt.Errorf("%w: load task result: %v", errTaskArtifactPlugin, err)
 	}
 	adaptor := relay.GetTaskAdaptor(task.Platform)
 	if adaptor == nil {
@@ -253,7 +295,7 @@ func taskHasPluginExecution(task *model.Task) bool {
 }
 
 func legacyVideoAvailable(task *model.Task) bool {
-	if task == nil || task.Status != model.TaskStatusSuccess ||
+	if task == nil || task.Status != model.TaskStatusSuccess || !task.ResultRetrievable() ||
 		taskHasPluginExecution(task) || task.Platform == constant.TaskPlatformSuno ||
 		strings.TrimSpace(task.GetResultURL()) == "" {
 		return false
@@ -470,7 +512,7 @@ func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskD
 		}
 		item := relay.TaskModel2Dto(task)
 		item.LegacyVideoAvailable = legacyVideoAvailable(task)
-		item.ResultDiscarded = task.PrivateData.ResultDiscarded
+		item.ResultDiscarded = task.IsResultDiscarded()
 		if task.Status == model.TaskStatusSuccess {
 			item.ResultURL = ""
 			if taskFailReasonIsLegacyResultURL(task.FailReason) {

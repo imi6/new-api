@@ -153,6 +153,9 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 		order = clickHouseLogOrder("")
 	}
 	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
+	if err == nil {
+		err = refreshSubsiteLogSettlements(logs)
+	}
 	formatUserLogs(logs, 0)
 	return logs, err
 }
@@ -573,6 +576,9 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		assignDisplayLogIds(logs, startIdx)
 	}
+	if err := refreshSubsiteLogSettlements(logs); err != nil {
+		return nil, 0, err
+	}
 
 	channelIds := types.NewSet[int]()
 	for _, log := range logs {
@@ -639,6 +645,9 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 		return nil, 0, common.NewMessage("Failed to query logs")
 	}
 
+	if err := refreshSubsiteLogSettlements(logs); err != nil {
+		return nil, 0, err
+	}
 	formatUserLogs(logs, startIdx)
 	return logs, total, err
 }
@@ -656,7 +665,7 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 		visibility = logOtherVisibilityRoot
 	}
 	channelNames := make(map[int]string)
-	return streamLogs(tx, "logs.created_at desc, logs.id desc", func(log *Log) error {
+	return streamLogs(tx, true, filter.SiteID == nil || *filter.SiteID > 0, func(log *Log) error {
 		if log.ChannelId != 0 {
 			name, ok := channelNames[log.ChannelId]
 			if !ok {
@@ -680,7 +689,7 @@ func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*
 		return err
 	}
 	count := 0
-	return streamLogs(tx, "logs.id desc", func(log *Log) error {
+	return streamLogs(tx, false, filter.SiteID == nil || *filter.SiteID > 0, func(log *Log) error {
 		count++
 		log.Id = count
 		log.ChannelName = ""
@@ -689,25 +698,86 @@ func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*
 	})
 }
 
-func streamLogs(tx *gorm.DB, order string, fn func(*Log) error) error {
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+func streamLogs(tx *gorm.DB, byTime, reconcile bool, fn func(*Log) error) error {
+	const batchSize = 256
+	clickHouse := common.UsingLogDatabase(common.DatabaseTypeClickHouse)
+	order := "logs.id desc"
+	if clickHouse {
 		order = clickHouseLogOrder("logs.")
+	} else if byTime {
+		order = "logs.created_at desc, logs.id desc"
+	}
+	if reconcile && !clickHouse {
+		// 同库部署可仅使用一个连接。每页读取后归还连接，再查结算账本。
+		var last *Log
+		for {
+			page := tx.Session(&gorm.Session{}).Model(&Log{}).Order(order).Limit(batchSize)
+			if last != nil {
+				if byTime {
+					page = page.Where("(logs.created_at < ? OR (logs.created_at = ? AND logs.id < ?))", last.CreatedAt, last.CreatedAt, last.Id)
+				} else {
+					page = page.Where("logs.id < ?", last.Id)
+				}
+			}
+			var logs []*Log
+			if err := page.Find(&logs).Error; err != nil {
+				return err
+			}
+			if len(logs) > 0 {
+				cursor := *logs[len(logs)-1]
+				last = &cursor
+			}
+			if err := refreshSubsiteLogSettlements(logs); err != nil {
+				return err
+			}
+			for _, log := range logs {
+				if err := fn(log); err != nil {
+					return err
+				}
+			}
+			if len(logs) < batchSize {
+				return nil
+			}
+		}
 	}
 	rows, err := tx.Model(&Log{}).Order(order).Rows()
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	batch := make([]*Log, 0, batchSize)
+	flush := func() error {
+		if err := refreshSubsiteLogSettlements(batch); err != nil {
+			return err
+		}
+		for _, log := range batch {
+			if err := fn(log); err != nil {
+				return err
+			}
+		}
+		batch = batch[:0]
+		return nil
+	}
 	for rows.Next() {
 		var log Log
 		if err := LOG_DB.ScanRows(rows, &log); err != nil {
 			return err
 		}
-		if err := fn(&log); err != nil {
+		if reconcile {
+			batch = append(batch, &log)
+			if len(batch) == batchSize {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		} else if err := fn(&log); err != nil {
 			return err
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return flush()
 }
 
 type Stat struct {
@@ -722,7 +792,7 @@ type UserLogScope struct {
 }
 
 func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, scope ...UserLogScope) (stat Stat, err error) {
-	tx := LOG_DB.Table("logs").Select("COALESCE(sum(quota), 0) quota")
+	tx := LOG_DB.Table("logs")
 
 	// 为rpm和tpm创建单独的查询
 	rpmTpmQuery := LOG_DB.Table("logs").Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
@@ -769,9 +839,20 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	rpmTpmQuery = rpmTpmQuery.Where("created_at >= ?", time.Now().Add(-60*time.Second).Unix())
 
 	// 执行查询
-	if err := tx.Scan(&stat).Error; err != nil {
+	if err := tx.Session(&gorm.Session{}).Select("COALESCE(sum(quota), 0) quota").Scan(&stat).Error; err != nil {
 		common.SysError(common.LogText("failed to query log stat: %s", err.Error()))
 		return stat, common.NewMessage("Failed to query statistics")
+	}
+	if len(scope) == 0 || scope[0].SiteID > 0 {
+		pending := tx.Session(&gorm.Session{}).
+			Where("logs.site_id > 0 AND logs.quota = 0 AND logs.other LIKE ?", `%"billing_pending":true%`).
+			Select("logs.id", "logs.created_at", "logs.site_id", "logs.user_id", "logs.request_id", "logs.type", "logs.quota", "logs.other")
+		if err := streamLogs(pending, false, true, func(log *Log) error {
+			stat.Quota += log.Quota
+			return nil
+		}); err != nil {
+			return stat, common.NewMessage("Failed to query statistics")
+		}
 	}
 	var rateStat struct {
 		Rpm int

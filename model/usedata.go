@@ -85,9 +85,16 @@ func logQuotaDataCache(quotaData *QuotaData) {
 }
 
 func LogQuotaData(params QuotaDataLogParams) {
+	quotaData := hourlyQuotaData(params)
+	CacheQuotaDataLock.Lock()
+	defer CacheQuotaDataLock.Unlock()
+	logQuotaDataCache(quotaData)
+}
+
+func hourlyQuotaData(params QuotaDataLogParams) *QuotaData {
 	// 只精确到小时
 	createdAt := params.CreatedAt - (params.CreatedAt % 3600)
-	quotaData := &QuotaData{
+	return &QuotaData{
 		UserID:              params.UserID,
 		SiteID:              params.SiteID,
 		Username:            params.Username,
@@ -103,43 +110,34 @@ func LogQuotaData(params QuotaDataLogParams) {
 		CacheReadTokens:     max(0, params.CacheReadTokens),
 		CacheCreationTokens: max(0, params.CacheCreationTokens),
 	}
-
-	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
-	logQuotaDataCache(quotaData)
 }
 
 func SaveQuotaDataCache() {
 	CacheQuotaDataLock.Lock()
 	defer CacheQuotaDataLock.Unlock()
 	size := len(CacheQuotaData)
-	// 如果缓存中有数据，就保存到数据库中
-	// 1. 先查询数据库中是否有数据
-	// 2. 如果有数据，就更新数据
-	// 3. 如果没有数据，就插入数据
 	for _, quotaData := range CacheQuotaData {
-		quotaDataDB := &QuotaData{}
-		DB.Model(&QuotaData{}).
-			Where("user_id = ? AND site_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-				quotaData.UserID, quotaData.SiteID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-			First(quotaDataDB)
-		if quotaDataDB.Id > 0 {
-			//quotaDataDB.Count += quotaData.Count
-			//quotaDataDB.Quota += quotaData.Quota
-			//DB.Table("quota_data").Save(quotaDataDB)
-			increaseQuotaData(quotaData)
-		} else {
-			DB.Create(quotaData)
+		if err := persistHourlyQuotaData(DB, quotaData); err != nil {
+			common.SysLog(common.LogText("increaseQuotaData error: %s", err))
 		}
 	}
 	CacheQuotaData = make(map[string]*QuotaData)
 	common.SysLog(common.LogText("saved dashboard data, %d records", size))
 }
 
-func increaseQuotaData(quotaData *QuotaData) {
-	err := DB.Model(&QuotaData{}).
+func persistHourlyQuotaData(db *gorm.DB, quotaData *QuotaData) error {
+	var existing QuotaData
+	result := db.Select("id").
 		Where("user_id = ? AND site_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
 			quotaData.UserID, quotaData.SiteID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
+		Order("id ASC").Limit(1).Find(&existing)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return db.Create(quotaData).Error
+	}
+	return db.Model(&existing).
 		Updates(map[string]any{
 			"count":                 gorm.Expr("count + ?", quotaData.Count),
 			"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
@@ -147,9 +145,6 @@ func increaseQuotaData(quotaData *QuotaData) {
 			"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
 			"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
 		}).Error
-	if err != nil {
-		common.SysLog(common.LogText("increaseQuotaData error: %s", err))
-	}
 }
 
 func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {

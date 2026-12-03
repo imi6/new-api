@@ -299,7 +299,7 @@ func OwnerSubsiteAudit(c *gin.Context) {
 		subsiteError(c, err)
 		return
 	}
-	listSubsiteRows[model.SubsiteAudit](c, model.DB.Where("site_id = ? AND action NOT IN ?", id, []string{model.SubsiteRecoveryIssueAudit, model.SubsiteRecoveryCompleteAudit}))
+	listSubsiteRows[model.SubsiteAudit](c, model.DB.Omit("payment_evidence").Where("site_id = ? AND action NOT IN ?", id, []string{model.SubsiteRecoveryIssueAudit, model.SubsiteRecoveryCompleteAudit}))
 }
 
 func AdminSubsiteAudit(c *gin.Context) {
@@ -459,9 +459,14 @@ func AdminUpdateSubsite(c *gin.Context) {
 		return
 	}
 	action := "policy_update"
-	if req.TakeoverEnabled != nil && req.Status == nil && req.SettlementDays == nil && req.CommissionBPS == nil &&
-		req.WithdrawalsEnabled == nil && req.MixedRebates == nil && req.DailyOperatingLimitUnits == nil && req.MaxRedeemQuota == nil {
-		action = "takeover_policy"
+	if req.Status == nil && req.SettlementDays == nil && req.CommissionBPS == nil && req.MixedRebates == nil &&
+		req.DailyOperatingLimitUnits == nil && req.MaxRedeemQuota == nil {
+		switch {
+		case req.TakeoverEnabled != nil && req.WithdrawalsEnabled == nil:
+			action = "takeover_policy"
+		case req.WithdrawalsEnabled != nil && req.TakeoverEnabled == nil:
+			action = "withdrawal_policy"
+		}
 	}
 	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), false, action, id, func(tx *gorm.DB, site *model.Subsite) error {
 		if req.Status != nil && *req.Status != site.Status {

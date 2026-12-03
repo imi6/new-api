@@ -195,6 +195,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
+	if responseTextBuilder.Len() > 0 || info.StreamStatus != nil && info.StreamStatus.IsNormalEnd() {
+		service.SetSubsiteLocalTextUsage(info, responseTextBuilder.String())
+	}
 	return usage, nil
 }
 
@@ -369,5 +372,18 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
+	if info.SubsiteQuote.UsesLocalTextUsage() {
+		var output strings.Builder
+		for _, choice := range simpleResponse.Choices {
+			output.WriteString(choice.Message.StringContent())
+			output.WriteString(choice.Message.GetReasoningContent())
+			for _, call := range choice.Message.ParseToolCalls() {
+				output.WriteString(call.Function.Name)
+				output.WriteString(call.Function.Arguments)
+				output.Write(call.Custom)
+			}
+		}
+		service.SetSubsiteLocalTextUsage(info, output.String())
+	}
 	return &simpleResponse.Usage, nil
 }

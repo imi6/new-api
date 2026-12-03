@@ -42,7 +42,10 @@ func RequestSubsiteQuote(c *gin.Context, group string) (model.SubsiteQuote, erro
 	if err != nil {
 		return model.SubsiteQuote{}, err
 	}
-	quote, ok := quotes[common.CurrentGroupName(group)]
+	if model.SubsiteSupplyGroupID(group) == 0 {
+		group = common.CurrentGroupName(group)
+	}
+	quote, ok := quotes[group]
 	if !ok {
 		return model.SubsiteQuote{}, errors.New("subsite group is unavailable")
 	}
@@ -64,6 +67,10 @@ func GetRequestUsableGroups(c *gin.Context, userGroup string) (map[string]string
 	}
 	result := make(map[string]string, len(quotes))
 	for group, quote := range quotes {
+		if quote.SupplyPlatform != "" {
+			result[group] = quote.Description
+			continue
+		}
 		if description, ok := common.LookupRenamedGroup(group, func(name string) (string, bool) {
 			description, exists := usable[name]
 			return description, exists
@@ -78,6 +85,15 @@ func GetRequestUsableGroups(c *gin.Context, userGroup string) (map[string]string
 		result["auto"] = description
 	}
 	return result, quotes, nil
+}
+
+// RequestUsesSubsiteSupplyGroup 仅在本分站的上下文中识别自营分组键。
+func RequestUsesSubsiteSupplyGroup(c *gin.Context, group string) bool {
+	if c == nil || c.Request == nil || model.SubsiteSupplyGroupID(group) == 0 {
+		return false
+	}
+	request, _ := model.GetSubsiteRequest(c.Request.Context())
+	return request.Site != nil
 }
 
 // GroupInUserUsableGroups 改名期间同一分组可能以别名出现在令牌或配置里，任一名字可用即可。
@@ -160,7 +176,8 @@ func GetRequestAutoGroups(c *gin.Context, userGroup string) []string {
 	}
 	authorized := make([]string, 0, len(result))
 	for _, group := range result {
-		if _, ok := quotes[common.CurrentGroupName(group)]; ok {
+		// Auto 选用平台渠道，报价也必须来自平台分组。
+		if quote, ok := quotes[common.CurrentGroupName(group)]; ok && !quote.SelfOperated {
 			authorized = append(authorized, group)
 		}
 	}

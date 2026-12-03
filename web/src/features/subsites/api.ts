@@ -181,6 +181,8 @@ export type SubsiteGroup = {
   base_ratio: number
   retail_ratio: number
   procurement_rate?: number | null
+  commission_eligible?: boolean
+  rebate_eligible?: boolean
   sort_order?: number
 }
 export type SubsiteGroupImpact = {
@@ -257,6 +259,7 @@ export type SubsiteAudit = {
   id: number
   actor_id: number
   action: string
+  payment_evidence?: string
   subject_id: number
   created_at: number
 }
@@ -451,6 +454,8 @@ export type SubsiteWalletHold = {
   known_result: boolean
   can_review: boolean
   can_settle: boolean
+  can_waive: boolean
+  expected_quota?: number
 }
 export type SubsiteSubscriptionOffer = { plan_id: number; price_minor: number }
 export type SubsiteRewardRule = {
@@ -478,7 +483,9 @@ export type SubsiteSubscriptionOrder = {
   paid_minor: number
   closure_refund: '' | 'review' | 'processing' | 'refunded'
   closure_refund_minor: number
+  closure_refund_version: number
 }
+export type SubsiteSubscriptionRefundAction = 'start' | 'confirm' | 'fail'
 export type SubsiteSubscriptionOffers = {
   offers: SubsiteSubscriptionOffer[]
   plans: { id: number; title: string; price_amount: number; enabled: boolean }[]
@@ -1017,12 +1024,12 @@ export const subsites = {
   refundSubscription: (
     id: number,
     orderId: number,
-    start: boolean,
+    action: SubsiteSubscriptionRefundAction,
     proof: SubsiteProof
   ) =>
     read(
       api.post(
-        `${adminPath}/${id}/subscription-orders/${orderId}/refund${start ? '/start' : ''}`,
+        `${adminPath}/${id}/subscription-orders/${orderId}/refund${action === 'confirm' ? '' : `/${action}`}`,
         proof.body,
         proofConfig(proof)
       )

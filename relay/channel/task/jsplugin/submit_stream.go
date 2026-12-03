@@ -23,6 +23,7 @@ import (
 type submitEventStream struct {
 	client     *gin.Context
 	frameLimit int64
+	buffer     *strings.Builder
 }
 
 // readSubmitEvents owns only SSE framing and bounded JSON state. The plugin
@@ -86,6 +87,14 @@ func (a *TaskAdaptor) readSubmitEvents(parent context.Context, resp *http.Respon
 		if stream.client != nil {
 			frame.WriteString(line)
 			frame.WriteByte('\n')
+		}
+		if stream.buffer != nil {
+			if int64(stream.buffer.Len())+int64(len(line))+1 > stream.frameLimit {
+				readErr = fmt.Errorf("deferred task submit stream exceeds size limit")
+				break
+			}
+			stream.buffer.WriteString(line)
+			stream.buffer.WriteByte('\n')
 		}
 		if line != "" {
 			field, value, _ := strings.Cut(line, ":")
@@ -164,6 +173,8 @@ func (a *TaskAdaptor) readSubmitEvents(parent context.Context, resp *http.Respon
 	}
 	switch {
 	case readErr == nil && completed:
+		return result, false, nil
+	case readErr == nil && stream.buffer != nil && stream.buffer.Len() > 0 && frameBytes == 0:
 		return result, false, nil
 	case !relayed:
 		if readErr == nil {

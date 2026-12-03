@@ -221,6 +221,79 @@ func TestExecuteTaskSubmissionRetainsAcceptedSubsiteHoldWhenInsertFails(t *testi
 	}
 }
 
+func TestSubsiteTaskReceiptRecoveryKeepsResultBehindSettlement(t *testing.T) {
+	db, _ := openTaskDialectDatabase(t, &model.Task{}, &model.SubsiteWalletHold{},
+		&model.SubsiteTaskSubmission{}, &model.SubsiteTaskResultChunk{})
+	previous := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previous })
+
+	const siteID, userID, channelID = 21, 2, 5
+	const taskID, reference = "task_recover", "subsite-receipt-recovery"
+	hold := model.SubsiteWalletHold{SiteID: siteID, UserID: userID, Reference: reference, Status: "held"}
+	require.NoError(t, db.Create(&hold).Error)
+	id, err := model.BeginSubsiteTaskSubmission(t.Context(), siteID, userID, channelID, taskID, reference)
+	require.NoError(t, err)
+	pending, err := model.GetSubsiteTaskSubmission(t.Context(), siteID, userID, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	assert.Zero(t, pending.ReceivedAt)
+	otherUser, err := model.GetSubsiteTaskSubmission(t.Context(), siteID, userID+1, taskID)
+	require.NoError(t, err)
+	assert.Nil(t, otherUser)
+
+	image := strings.Repeat("a", 1<<20+20)
+	task := &model.Task{
+		TaskID: taskID, SiteID: siteID, UserId: userID, ChannelId: channelID,
+		Status: model.TaskStatusSuccess, SubsiteSettlementPending: true, SubsiteResultExpiresAt: -1,
+		PrivateData: model.TaskPrivateData{
+			UpstreamTaskID: "private-upstream-id",
+			BillingSource:  service.BillingSourceSubsiteWallet,
+			BillingContext: &model.TaskBillingContext{SubsiteReference: reference},
+		},
+	}
+	task.SetData(map[string]any{"image": image})
+	require.NoError(t, model.SaveSubsiteTaskReceipt(t.Context(), id, task))
+	insertError := errors.New("temporary task insert failure")
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:task-recovery-insert", func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Task" {
+			_ = tx.AddError(insertError)
+		}
+	}))
+	require.ErrorIs(t, model.RecoverSubsiteTaskReceipt(t.Context(), id, nil), insertError)
+	pending, err = model.GetSubsiteTaskSubmission(t.Context(), siteID, userID, taskID)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	assert.Positive(t, pending.ReceivedAt)
+	require.NoError(t, db.Callback().Create().Remove("test:task-recovery-insert"))
+	require.NoError(t, model.RecoverSubsiteTaskReceipts(t.Context()))
+	require.NoError(t, model.RecoverSubsiteTaskReceipts(t.Context()))
+	require.NoError(t, db.First(&hold, hold.ID).Error)
+	stored, found, err := model.GetBySiteTaskID(userID, taskID, siteID)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, stored.ID, hold.TaskID)
+	assert.Equal(t, "private-upstream-id", stored.GetUpstreamTaskID())
+	assert.Empty(t, stored.Data)
+	view, err := service.BuildTaskPluginView(stored)
+	require.NoError(t, err)
+	assert.Nil(t, view.Data)
+
+	require.NoError(t, db.Model(stored).Updates(map[string]any{
+		"subsite_settlement_pending": false, "subsite_result_expires_at": time.Now().Add(time.Hour).Unix(),
+	}).Error)
+	view, err = service.BuildTaskPluginView(stored)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"image": image}, view.Data)
+	require.NoError(t, db.Model(stored).Update("subsite_result_expires_at", time.Now().Add(-time.Second).Unix()).Error)
+	require.NoError(t, model.DeleteExpiredSubsiteTaskResults(t.Context()))
+	stored, found, err = model.GetBySiteTaskID(userID, taskID, siteID)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.True(t, stored.IsResultDiscarded())
+	assert.Empty(t, stored.Data)
+}
+
 func TestExecuteTaskSubmissionSettlementFailureStaysDurableAndWritesNothing(t *testing.T) {
 	events := make([]string, 0, 3)
 	database := setupTaskSubmissionDatabase(t, true, &events)

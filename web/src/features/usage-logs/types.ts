@@ -338,6 +338,11 @@ export interface LogOtherData {
   po?: string[]
   request_plugins?: RequestPluginRecordItem[]
   billing_source?: string
+  billing_pending?: boolean
+  subsite_expected_quota?: number
+  subsite_pending_quota?: number
+  subsite_reserved_quota?: number
+  subsite_waived_quota?: number
   group?: string
   stream_status?: {
     status?: string

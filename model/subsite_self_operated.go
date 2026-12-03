@@ -17,13 +17,55 @@ import (
 
 const SubsiteSupplyLimit = 100
 
+const subsiteSupplyGroupPrefix = "subsite-supply:"
+
+func SubsiteSupplyGroupID(key string) int {
+	value, ok := strings.CutPrefix(key, subsiteSupplyGroupPrefix)
+	if !ok {
+		return 0
+	}
+	id, err := strconv.Atoi(value)
+	if err != nil || id <= 0 || strconv.Itoa(id) != value {
+		return 0
+	}
+	return id
+}
+
+func SubsiteSupplyRelayChannelType(platform string) int {
+	switch platform {
+	case "openai":
+		return constant.ChannelTypeOpenAI
+	case "anthropic":
+		return constant.ChannelTypeAnthropic
+	case "gemini":
+		return constant.ChannelTypeGemini
+	default:
+		return 0
+	}
+}
+
+func GetSubsiteSupplyRelayAccounts(ctx context.Context, siteID int, quote SubsiteQuote) ([]SubsiteSupplyAccount, error) {
+	var accounts []SubsiteSupplyAccount
+	db := DB.WithContext(ctx)
+	activeSite := db.Model(&Subsite{}).Select("id").Where("id = ? AND status = ?", siteID, SubsiteActive)
+	groups := db.Model(&SubsiteSupplyGroup{}).Select("id").
+		Where("id = ? AND site_id IN (?) AND platform = ? AND version = ? AND enabled = ? AND admin_disabled = ?",
+			quote.GroupID, activeSite, quote.SupplyPlatform, quote.Revision, true, false)
+	memberships := db.Model(&SubsiteSupplyMembership{}).Select("account_id").
+		Where("site_id = ? AND group_id IN (?)", siteID, groups)
+	err := db.Where("site_id = ? AND platform = ? AND enabled = ? AND admin_disabled = ? AND has_api_key = ? AND id IN (?)",
+		siteID, quote.SupplyPlatform, true, false, true, memberships).Order("id").Find(&accounts).Error
+	return accounts, err
+}
+
 var (
-	ErrSubsiteSupplyAttached   = errors.New("subsite supply group has attached accounts")
-	ErrSubsiteSupplyName       = errors.New("duplicate subsite supply name")
-	ErrSubsiteSupplyLimit      = errors.New("subsite supply limit reached")
-	ErrSubsiteSupplyRekey      = errors.New("new upstream credential required")
-	ErrSubsiteSupplyMembership = errors.New("invalid subsite supply membership")
-	ErrSubsiteSupplyDisabled   = errors.New("subsite supply disabled by administrator")
+	ErrSubsiteSupplyAttached    = errors.New("subsite supply group has attached accounts")
+	ErrSubsiteSupplyName        = errors.New("duplicate subsite supply name")
+	ErrSubsiteSupplyLimit       = errors.New("subsite supply limit reached")
+	ErrSubsiteSupplyRekey       = errors.New("new upstream credential required")
+	ErrSubsiteSupplyMembership  = errors.New("invalid subsite supply membership")
+	ErrSubsiteSupplyDisabled    = errors.New("subsite supply disabled by administrator")
+	ErrSubsiteSupplyBillingMode = errors.New("subsite supply billing mode cannot be changed")
 )
 
 // 自营配置独立存储，不向平台渠道、能力缓存或分销报价发布。
@@ -225,13 +267,16 @@ func SaveOwnedSubsiteSupplyGroup(ctx context.Context, siteID, ownerID, id int, d
 		if current.AdminDisabled {
 			return 0, ErrSubsiteSupplyDisabled
 		}
+		if current.BillingMode != draft.BillingMode {
+			return 0, ErrSubsiteSupplyBillingMode
+		}
 		if current.Platform != draft.Platform {
 			if err := ensureDetachedSubsiteSupplyGroup(tx, siteID, id); err != nil {
 				return 0, err
 			}
 		}
 		changes := map[string]any{
-			"name": draft.Name, "name_key": nameKey, "platform": draft.Platform, "billing_mode": draft.BillingMode,
+			"name": draft.Name, "name_key": nameKey, "platform": draft.Platform,
 			"ratio": draft.Ratio, "enabled": draft.Enabled, "version": current.Version + 1,
 		}
 		// 兼容未提供描述的旧客户端。显式提交空字符串时才清空原有描述。
