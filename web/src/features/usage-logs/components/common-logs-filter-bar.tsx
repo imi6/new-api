@@ -59,6 +59,7 @@ import { getGroups } from '@/features/users/api'
 import { useMediaQuery } from '@/hooks'
 import { getUserGroups } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { statusQueryOptions } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -159,6 +160,12 @@ export function CommonLogsFilterBar<TData>(
   const afterSalesOnly = useAuthStore(
     (state) => state.auth.user?.subsite_after_sales_only === true
   )
+  const { data: status } = useQuery(statusQueryOptions)
+  const canLoadUserGroups =
+    !afterSalesOnly &&
+    Boolean(
+      status && (!status.subsite_id || status.subsite_commerce_enabled === true)
+    )
   const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
   const { data: adminGroups } = useQuery({
@@ -169,10 +176,10 @@ export function CommonLogsFilterBar<TData>(
   const { data: userGroups } = useQuery({
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
-    enabled: !isAdmin && !afterSalesOnly,
+    enabled: !isAdmin && canLoadUserGroups,
   })
   const groupOptions = useMemo(() => {
-    if (afterSalesOnly) return []
+    if (!isAdmin && !canLoadUserGroups) return []
     const groups = isAdmin
       ? (adminGroups?.data ?? [])
       : Object.keys(userGroups?.data ?? {})
@@ -191,7 +198,7 @@ export function CommonLogsFilterBar<TData>(
             ) : undefined,
         }
       })
-  }, [afterSalesOnly, isAdmin, adminGroups, userGroups, sensitiveVisible])
+  }, [isAdmin, canLoadUserGroups, adminGroups, userGroups, sensitiveVisible])
 
   const searchState = useMemo<CommonLogDraft>(() => {
     const { start, end } = getDefaultTimeRange()

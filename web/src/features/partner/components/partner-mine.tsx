@@ -27,10 +27,10 @@ import { getMyPartnerSites } from '../api'
 import { PARTNER_CONTACT_LABEL_KEYS } from '../types'
 
 /** The signed-in user's own submissions. They are read only. */
-export function PartnerMine() {
+export function PartnerMine({ userId }: { userId: number }) {
   const { t } = useTranslation()
   const query = useQuery({
-    queryKey: ['partner', 'mine'],
+    queryKey: ['partner', 'mine', userId],
     queryFn: getMyPartnerSites,
   })
   const sites = query.data ?? []

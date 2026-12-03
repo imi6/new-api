@@ -77,22 +77,26 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
 
   return {
     navGroups: [
-      {
-        id: 'chat',
-        title: t('Chat'),
-        items: [
-          {
-            title: t('Playground'),
-            url: '/playground',
-            icon: FlaskConical,
-          },
-          {
-            title: t('Chat'),
-            icon: MessageSquare,
-            type: 'chat-presets',
-          },
-        ],
-      },
+      ...(status?.subsite_id
+        ? []
+        : [
+            {
+              id: 'chat',
+              title: t('Chat'),
+              items: [
+                {
+                  title: t('Playground'),
+                  url: '/playground',
+                  icon: FlaskConical,
+                },
+                {
+                  title: t('Chat'),
+                  icon: MessageSquare,
+                  type: 'chat-presets' as const,
+                },
+              ],
+            },
+          ]),
       {
         id: 'general',
         title: t('General'),

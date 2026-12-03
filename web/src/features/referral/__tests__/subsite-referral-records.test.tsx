@@ -23,7 +23,10 @@ import { expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { formatQuota } from '@/lib/format'
+import { STATUS_STORAGE_KEY } from '@/lib/status-query'
+import { useAuthStore } from '@/stores/auth-store'
 
+import { ReferralPage } from '..'
 import { SubsiteReferralRecords } from '../components/subsite-referral-records'
 
 function renderRecords() {
@@ -114,4 +117,54 @@ it('allows retrying a failed request and shows an empty ledger when no entries e
   await user.click(await screen.findByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('No records')).toBeVisible()
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
+})
+
+it('shows subsite rebate history on the main site while platform status is unavailable', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  window.localStorage.removeItem(STATUS_STORAGE_KEY)
+  useAuthStore.getState().auth.setUser({
+    id: 13,
+    username: 'subsite-user',
+    role: 1,
+    home_site_id: 7,
+    subsite_after_sales_only: true,
+  })
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/self/subsite-referrals') {
+      return {
+        data: {
+          success: true,
+          data: {
+            enabled: true,
+            invite_code: 'invite-only-on-subsite',
+            invitees: 2,
+            credited_quota: 1_000_000,
+            pending_quota: 0,
+            frozen_quota: 0,
+            unrecovered_quota: 0,
+          },
+        },
+      }
+    }
+    if (url === '/api/user/self/subsite-referrals/records') {
+      return { data: { success: true, data: { total: 0, items: [] } } }
+    }
+    throw new Error(`Unavailable: ${url}`)
+  })
+
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <ReferralPage />
+      </QueryClientProvider>
+    )
+    expect(await screen.findByText('Credited quota')).toBeVisible()
+    expect(screen.queryByText('Your Referral Link')).not.toBeInTheDocument()
+    expect(get.mock.calls.map(([url]) => url)).not.toContain('/api/user/aff')
+  } finally {
+    client.clear()
+    useAuthStore.getState().auth.reset()
+  }
 })

@@ -16,10 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Navigate } from '@tanstack/react-router'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
@@ -66,23 +69,47 @@ interface WalletProps {
 
 export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
+  const { status, loading, isPlaceholderData, error, refetch } = useStatus()
   const afterSalesOnly = useAuthStore(
     (s) => s.auth.user?.subsite_after_sales_only === true
   )
-  if (afterSalesOnly) {
+  const siteStatus = isPlaceholderData || error ? null : status
+  const subsite = Boolean(siteStatus?.subsite_id)
+  if (props.initialPanel === 'referral' && (subsite || afterSalesOnly)) {
+    return <Navigate to='/referral' replace />
+  }
+  if (
+    afterSalesOnly ||
+    (subsite && siteStatus?.subsite_commerce_enabled !== true)
+  ) {
     return (
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
         <SectionPageLayout.Content>
-          <BillingHistoryCard />
+          <BillingHistoryCard invoiceSupport={subsite} />
         </SectionPageLayout.Content>
       </SectionPageLayout>
     )
   }
-  return <FullWallet {...props} />
+  if (loading || isPlaceholderData) return <LoadingState />
+  if (!siteStatus) return <ErrorState onRetry={() => void refetch()} />
+  return (
+    <FullWallet
+      {...props}
+      subsite={subsite}
+      platformReferral={!subsite}
+      priceRatio={(siteStatus.price as number) || 1}
+    />
+  )
 }
 
-function FullWallet(props: WalletProps) {
+function FullWallet(
+  props: WalletProps & {
+    subsite: boolean
+    platformReferral: boolean
+    priceRatio: number
+  }
+) {
   const { t } = useTranslation()
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
@@ -104,7 +131,6 @@ function FullWallet(props: WalletProps) {
   const [selectedCreemProduct, setSelectedCreemProduct] =
     useState<CreemProduct | null>(null)
 
-  const { status } = useStatus()
   const { currency } = useSystemConfig()
   const { topupInfo, presetAmounts, loading: topupLoading } = useTopupInfo()
 
@@ -126,7 +152,7 @@ function FullWallet(props: WalletProps) {
     loading: affiliateLoading,
     transferQuota,
     transferring,
-  } = useAffiliate()
+  } = useAffiliate(props.platformReferral)
   const { redeeming, redeemCode } = useRedemption()
   const { processing: creemProcessing, processCreemPayment } = useCreemPayment()
   const { processing: waffoProcessing, processWaffoPayment } = useWaffoPayment()
@@ -188,6 +214,7 @@ function FullWallet(props: WalletProps) {
       topupAmountInitializedRef.current = true
       const minTopup = getLowestTopupAmount(topupInfo)
       setTopupAmount(minTopup)
+      if (props.subsite && !topupInfo.enable_online_topup) return
 
       // Calculate initial payment amount with default payment type
       const method = topupInfo.pay_methods?.find(
@@ -201,7 +228,7 @@ function FullWallet(props: WalletProps) {
         method ? paymentMethodGateway(method) : 'epay'
       )
     }
-  }, [topupInfo, calculatePaymentAmount])
+  }, [topupInfo, calculatePaymentAmount, props.subsite])
 
   // Get current payment type (selected or default)
   function getCurrentPaymentSelection(amount: number) {
@@ -342,17 +369,17 @@ function FullWallet(props: WalletProps) {
   const getDiscountRate = useCallback(() => {
     return topupInfo?.discount?.[topupAmount] || DEFAULT_DISCOUNT_RATE
   }, [topupInfo, topupAmount])
+  const showPlatformReferral =
+    props.platformReferral && props.initialPanel === 'referral'
 
   return (
     <>
       <SectionPageLayout>
         <SectionPageLayout.Title>
-          {props.initialPanel === 'referral'
-            ? t('Referral rebate')
-            : t('Wallet')}
+          {showPlatformReferral ? t('Referral rebate') : t('Wallet')}
         </SectionPageLayout.Title>
         <SectionPageLayout.Content>
-          {props.initialPanel === 'referral' ? (
+          {showPlatformReferral ? (
             <AffiliateRebatePage onClaimed={refreshWallet} />
           ) : (
             <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
@@ -361,7 +388,7 @@ function FullWallet(props: WalletProps) {
               <div id='wallet-add-funds' className='scroll-mt-4'>
                 <RechargeFormCard
                   topupInfo={topupInfo}
-                  subsite={Boolean(status?.subsite_id)}
+                  subsite={props.subsite}
                   presetAmounts={presetAmounts}
                   selectedPreset={selectedPreset}
                   onSelectPreset={handleSelectPreset}
@@ -377,7 +404,7 @@ function FullWallet(props: WalletProps) {
                   redeeming={redeeming}
                   topupLink={topupInfo?.topup_link}
                   loading={topupLoading}
-                  priceRatio={(status?.price as number) || 1}
+                  priceRatio={props.priceRatio}
                   usdExchangeRate={effectiveUsdExchangeRate}
                   creemProducts={topupInfo?.creem_products}
                   enableCreemTopup={topupInfo?.enable_creem_topup}
@@ -398,7 +425,7 @@ function FullWallet(props: WalletProps) {
               >
                 <BillingHistoryCard
                   refreshKey={billingRefreshKey}
-                  invoiceSupport={Boolean(status?.subsite_id)}
+                  invoiceSupport={props.subsite}
                   paymentMethods={topupInfo?.pay_methods
                     ?.map((method) => method.type)
                     .filter(Boolean)}
@@ -407,20 +434,22 @@ function FullWallet(props: WalletProps) {
 
               <SubscriptionPlansCard
                 topupInfo={topupInfo}
-                subsite={!!status?.subsite_id}
+                subsite={props.subsite}
                 userQuota={user?.quota}
                 onPurchaseSuccess={refreshWallet}
               />
 
-              <AffiliateRewardsCard
-                user={user}
-                affiliateLink={affiliateLink}
-                onTransfer={() => setTransferDialogOpen(true)}
-                complianceConfirmed={
-                  topupInfo?.payment_compliance_confirmed !== false
-                }
-                loading={affiliateLoading}
-              />
+              {props.platformReferral && (
+                <AffiliateRewardsCard
+                  user={user}
+                  affiliateLink={affiliateLink}
+                  onTransfer={() => setTransferDialogOpen(true)}
+                  complianceConfirmed={
+                    topupInfo?.payment_compliance_confirmed !== false
+                  }
+                  loading={affiliateLoading}
+                />
+              )}
             </div>
           )}
         </SectionPageLayout.Content>
@@ -439,13 +468,15 @@ function FullWallet(props: WalletProps) {
         usdExchangeRate={effectiveUsdExchangeRate}
       />
 
-      <TransferDialog
-        open={transferDialogOpen}
-        onOpenChange={setTransferDialogOpen}
-        onConfirm={handleTransfer}
-        availableQuota={user?.aff_quota ?? 0}
-        transferring={transferring}
-      />
+      {props.platformReferral && (
+        <TransferDialog
+          open={transferDialogOpen}
+          onOpenChange={setTransferDialogOpen}
+          onConfirm={handleTransfer}
+          availableQuota={user?.aff_quota ?? 0}
+          transferring={transferring}
+        />
+      )}
 
       <CreemConfirmDialog
         open={creemDialogOpen}

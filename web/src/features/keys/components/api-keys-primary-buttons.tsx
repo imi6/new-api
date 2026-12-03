@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Brain, ChevronDown, Globe, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -36,7 +37,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { useStatus } from '@/hooks/use-status'
+import { statusQueryOptions } from '@/lib/status-query'
 
 import { useApiKeyEndpoints } from '../hooks/use-api-key-endpoints'
 import { useApiKeys } from './api-keys-provider'
@@ -46,8 +47,10 @@ export function ApiKeysPrimaryButtons() {
   const { t } = useTranslation()
   const { setOpen } = useApiKeys()
   const intelligenceTest = useIntelligenceTest()
-  const { status, loading } = useStatus()
-  const { endpoints: addresses } = useApiKeyEndpoints()
+  const { data: status } = useQuery(statusQueryOptions)
+  const { endpoints: addresses, loading } = useApiKeyEndpoints()
+  const showIntelligenceTest =
+    !status?.subsite_id && status?.intelligence_user_test_enabled === true
 
   return (
     <div className='flex flex-wrap gap-2'>
@@ -101,7 +104,7 @@ export function ApiKeysPrimaryButtons() {
           )}
         </PopoverContent>
       </Popover>
-      {status?.intelligence_user_test_enabled === true && (
+      {showIntelligenceTest && (
         <Button
           variant='outline'
           size='sm'
