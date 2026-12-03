@@ -535,7 +535,7 @@ export function RechargeFormCard({
         description={
           subsite
             ? t(
-                'Bonus codes credit your subsite bonus balance. Spending this balance is currently unavailable.'
+                'Bonus balance can only be spent in self-operated groups that use bonus balance.'
               )
             : codePrompt
         }

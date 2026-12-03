@@ -63,6 +63,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 	imageCounter.Commit(info)
 
+	if info.SubsiteQuote.UsesLocalTextUsage() {
+		service.SetSubsiteLocalTextUsage(info, service.SubsiteResponsesOutputText(&responsesResponse))
+	}
 	return usage, nil
 }
 

@@ -771,7 +771,8 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 func verifySubsiteTeamQuotaAPI(t *testing.T) {
 	db := model.DB
 	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteGroup{}, &model.SubsiteUserGroup{}, &model.SubsiteTeam{}, &model.SubsiteTeamMember{},
-		&model.SubsiteWallet{}, &model.SubsiteRechargeBatch{}, &model.SubsiteWalletHold{}, &model.SubsiteUsageCorrection{}))
+		&model.SubsiteWallet{}, &model.SubsiteRechargeBatch{}, &model.SubsiteWalletHold{}, &model.SubsiteUsageCorrection{},
+		&model.SubsiteSupplyGroup{}, &model.SubsiteSupplyAccount{}, &model.SubsiteSupplyMembership{}))
 	settings := operation_setting.GetGeneralSetting()
 	originalDisplay, originalQuota := settings.QuotaDisplayType, common.QuotaPerUnit
 	originalTokenStat, originalCookie := common.DisplayTokenStatEnabled, common.SessionCookieSecure

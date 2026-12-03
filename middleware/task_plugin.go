@@ -501,7 +501,7 @@ func selectTaskPluginQuery(userID, subsiteID int, queries []taskPluginQuery, sha
 	}
 	tasks := make(map[taskKey]*model.Task, len(rows))
 	for _, task := range rows {
-		if task.ResultRetrievable() {
+		if !task.IsResultDiscarded() {
 			tasks[taskKey{task.Platform, task.TaskID}] = task
 		}
 	}
@@ -1476,7 +1476,7 @@ func renderTaskPluginQuery(c *gin.Context, pinned pluginruntime.PinnedRoute, req
 	seenMissed := map[string]struct{}{}
 	for _, taskID := range taskIDs {
 		task := tasksByID[taskID]
-		if task == nil {
+		if task == nil || task.IsResultDiscarded() {
 			if !collectMissing {
 				logger.LogDebug(
 					c,
@@ -1494,6 +1494,18 @@ func renderTaskPluginQuery(c *gin.Context, pinned pluginruntime.PinnedRoute, req
 				missed = append(missed, taskID)
 			}
 			continue
+		}
+		if task.SubsiteSettlementPending && task.Status == model.TaskStatusSuccess {
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusConflict, gin.H{
+				"task_id": task.TaskID,
+				"status":  task.ClientStatus(),
+				"error": gin.H{
+					"code":    "task_settlement_pending",
+					"message": "The task result is waiting for billing settlement.",
+				},
+			})
+			return
 		}
 		view, viewErr := service.BuildTaskPluginView(task)
 		if viewErr != nil {
