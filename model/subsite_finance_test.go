@@ -1187,9 +1187,9 @@ func verifySubsiteSupplyIsolation(t *testing.T, db *gorm.DB) {
 		return CreditSubsiteTopUpTx(tx, SubsiteTopUpCredit{SiteID: site.ID, UserID: member.Id, OrderNo: "supply-cap-payment",
 			Quota: 20, Currency: "CNY", PaidMinor: 2000})
 	}))
-	quote := commonRelay.SubsiteRequestQuote{GroupID: group.ID, GroupName: "subsite-supply:cap", RetailRatio: group.Ratio, SelfOperated: true}
-	require.NoError(t, ReserveSubsiteQuota(site.ID, member.Id, "supply-cap", 3, 0, 0, quote))
-	usage, err := SubsiteUsageForQuote(site.ID, member.Id, 0, "supply-cap", 10, quote)
+	billingQuote := commonRelay.SubsiteRequestQuote{GroupID: group.ID, GroupName: "subsite-supply:cap", RetailRatio: group.Ratio, SelfOperated: true}
+	require.NoError(t, ReserveSubsiteQuota(site.ID, member.Id, "supply-cap", 3, 0, 0, billingQuote))
+	usage, err := SubsiteUsageForQuote(site.ID, member.Id, 0, "supply-cap", 10, billingQuote)
 	require.NoError(t, err)
 	require.NoError(t, StageSubsiteSettlement(usage))
 	require.NoError(t, SettleSubsiteQuota(usage))
