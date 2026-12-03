@@ -427,107 +427,133 @@ function TicketWorkspace(
         )}
         <div
           className={
-            listEnabled ? 'flex flex-wrap items-center gap-3' : 'hidden'
+            isSubsite
+              ? 'flex flex-wrap items-center justify-between gap-3'
+              : undefined
           }
         >
-          <Select
-            items={filterStatusItems}
-            value={filters.status || 'all'}
-            onValueChange={(value) =>
-              setFilters((previous) => ({
-                ...previous,
-                page: 1,
-                status: value === 'all' ? '' : (value as TicketStatus),
-              }))
+          <div
+            className={
+              listEnabled ? 'flex flex-wrap items-center gap-3' : 'hidden'
             }
           >
-            <SelectTrigger aria-label={t('Status')} className='min-w-36'>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {filterStatusItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          {props.admin && (
-            <>
-              <Select
-                items={filterCategoryItems}
-                value={filters.category || 'all'}
-                onValueChange={(value) =>
-                  setFilters((previous) => ({
-                    ...previous,
-                    page: 1,
-                    category: value === 'all' ? '' : (value as TicketCategory),
-                  }))
-                }
-              >
-                <SelectTrigger
-                  aria-label={t('Ticket category')}
-                  className='min-w-36'
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {filterCategoryItems.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <form
-                className='flex items-center gap-2'
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  setFilters((previous) => ({
-                    ...previous,
-                    page: 1,
-                    userId: userIdInput,
-                    siteId: siteIdInput,
-                  }))
-                }}
-              >
-                <Input
-                  aria-label={t('User ID')}
-                  placeholder={t('User ID')}
-                  inputMode='numeric'
-                  className='w-28'
-                  value={userIdInput}
-                  onChange={(event) =>
-                    setUserIdInput(
-                      event.target.value.replaceAll(/\D/g, '').slice(0, 10)
-                    )
+            <Select
+              items={filterStatusItems}
+              value={filters.status || 'all'}
+              onValueChange={(value) =>
+                setFilters((previous) => ({
+                  ...previous,
+                  page: 1,
+                  status: value === 'all' ? '' : (value as TicketStatus),
+                }))
+              }
+            >
+              <SelectTrigger aria-label={t('Status')} className='min-w-36'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {filterStatusItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            {props.admin && (
+              <>
+                <Select
+                  items={filterCategoryItems}
+                  value={filters.category || 'all'}
+                  onValueChange={(value) =>
+                    setFilters((previous) => ({
+                      ...previous,
+                      page: 1,
+                      category: value === 'all' ? '' : (value as TicketCategory),
+                    }))
                   }
-                />
-                {!isSubsite && (
+                >
+                  <SelectTrigger
+                    aria-label={t('Ticket category')}
+                    className='min-w-36'
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {filterCategoryItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <form
+                  className='flex items-center gap-2'
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    setFilters((previous) => ({
+                      ...previous,
+                      page: 1,
+                      userId: userIdInput,
+                      siteId: siteIdInput,
+                    }))
+                  }}
+                >
                   <Input
-                    aria-label={t('Subsite')}
-                    placeholder={t('Subsite')}
+                    aria-label={t('User ID')}
+                    placeholder={t('User ID')}
                     inputMode='numeric'
                     className='w-28'
-                    value={siteIdInput}
+                    value={userIdInput}
                     onChange={(event) =>
-                      setSiteIdInput(
+                      setUserIdInput(
                         event.target.value.replaceAll(/\D/g, '').slice(0, 10)
                       )
                     }
                   />
-                )}
-                <Button type='submit' variant='outline' size='sm'>
-                  {t('Search')}
-                </Button>
-              </form>
-            </>
+                  {!isSubsite && (
+                    <Input
+                      aria-label={t('Subsite')}
+                      placeholder={t('Subsite')}
+                      inputMode='numeric'
+                      className='w-28'
+                      value={siteIdInput}
+                      onChange={(event) =>
+                        setSiteIdInput(
+                          event.target.value.replaceAll(/\D/g, '').slice(0, 10)
+                        )
+                      }
+                    />
+                  )}
+                  <Button type='submit' variant='outline' size='sm'>
+                    {t('Search')}
+                  </Button>
+                </form>
+              </>
+            )}
+          </div>
+          {isSubsite && (
+            <div className='flex flex-wrap items-center gap-2'>
+              {actions}
+              <Link
+                to='/support-tickets'
+                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+              >
+                {t('My support tickets')}
+              </Link>
+            </div>
           )}
         </div>
+        {props.siteId !== undefined && listEnabled && (
+          <SubsiteTicketReminders
+            siteId={props.siteId}
+            userId={props.userId}
+            onOpen={setDetailId}
+          />
+        )}
         {canDelete && (
           <DataTableBulkActions
             table={table}
@@ -612,23 +638,7 @@ function TicketWorkspace(
   )
   if (props.siteId !== undefined) {
     return (
-      <div className='space-y-4'>
-        <div className='flex flex-wrap items-center gap-2'>
-          {actions}
-          <Link
-            to='/support-tickets'
-            className={buttonVariants({ variant: 'outline', size: 'sm' })}
-          >
-            {t('My support tickets')}
-          </Link>
-        </div>
-        {listEnabled && (
-          <SubsiteTicketReminders
-            siteId={props.siteId}
-            userId={props.userId}
-            onOpen={setDetailId}
-          />
-        )}
+      <>
         {workspace}
         {detailId !== null && (
           <TicketDetailDialog
@@ -640,7 +650,7 @@ function TicketWorkspace(
             onClose={() => setDetailId(null)}
           />
         )}
-      </div>
+      </>
     )
   }
   return (
