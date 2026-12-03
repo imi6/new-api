@@ -70,7 +70,7 @@ export function SubsiteWithdrawals({
   const config = useQuery({
     queryKey: subsiteKeys.withdrawalConfig(site.id),
     queryFn: ({ signal }) => subsites.withdrawalConfig(site.id, signal),
-    enabled: !admin && site.withdrawals_enabled && site.status === 'active',
+    enabled: !admin,
   })
   const list = useQuery({
     queryKey: subsiteKeys.withdrawals(site.id, admin, params),
@@ -114,7 +114,7 @@ export function SubsiteWithdrawals({
   }
   return (
     <div className='grid gap-4'>
-      {!admin && site.withdrawals_enabled && site.status === 'active' && (
+      {!admin && (
         <>
           {config.isPending && <LoadingState />}
           {config.isError && (

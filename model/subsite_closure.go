@@ -53,7 +53,7 @@ func GetSubsiteTakeoverStatus(ctx context.Context, userID int) (SubsiteTakeoverS
 		return result, err
 	}
 	result.Available, result.Held, result.Disputed = wallet.Spendable(), wallet.Held, wallet.Disputed
-	result.Allowed = site.Status == SubsiteClosed && site.TakeoverEnabled && accepted.AcceptedAt == 0 && wallet.Held == 0 && wallet.Disputed == 0
+	result.Allowed = site.Status == SubsiteClosed && site.TakeoverEnabled && accepted.AcceptedAt == 0 && wallet.Held == 0 && wallet.BonusHeld == 0 && wallet.Disputed == 0
 	return result, nil
 }
 
@@ -92,7 +92,7 @@ func AcceptSubsiteTakeover(ctx context.Context, userID int) error {
 		if err := tx.Model(&SubsiteWalletHold{}).Where("site_id = ? AND user_id = ? AND status = ?", siteID, userID, "held").Count(&openHolds).Error; err != nil {
 			return err
 		}
-		if wallet.Held != 0 || openHolds != 0 {
+		if wallet.Held != 0 || wallet.BonusHeld != 0 || openHolds != 0 {
 			return ErrSubsiteFinanceConflict
 		}
 		origins := tx.Model(&SubsiteRechargeBatch{}).Select("id").Where("site_id = ? AND user_id = ?", siteID, userID)

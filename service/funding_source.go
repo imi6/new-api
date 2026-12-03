@@ -93,10 +93,11 @@ func (f *subsiteFunding) Settle(delta int) error {
 	if err != nil {
 		return err
 	}
-	if err := model.SettleSubsiteQuota(input); err != nil {
-		return errors.Join(err, model.StageSubsiteSettlement(input))
+	input.TrackUsage = f.info.SubsiteRecordUsage
+	if input.TrackUsage && !f.info.SubsiteQuote.SelfOperated {
+		input.ChannelID = f.info.ChannelId
 	}
-	return nil
+	return model.SettleOrStageSubsiteQuota(input)
 }
 
 func (f *subsiteFunding) Refund() error {
@@ -150,9 +151,11 @@ func (w *WalletFunding) Refund() error {
 // ---------------------------------------------------------------------------
 
 type SubscriptionFunding struct {
+	info           *relaycommon.RelayInfo
 	requestId      string
 	userId         int
 	siteID         int
+	tokenID        int
 	amount         int64 // 预扣的订阅额度（subConsume）
 	subscriptionId int
 	preConsumed    int64
@@ -168,7 +171,7 @@ func (s *SubscriptionFunding) Source() string { return BillingSourceSubscription
 
 func (s *SubscriptionFunding) PreConsume(_ int) error {
 	// amount 参数被忽略，使用内部 s.amount（已在构造时根据 preConsumedQuota 计算）
-	res, err := model.PreConsumeUserSubscriptionForSite(s.requestId, s.userId, s.siteID, s.amount)
+	res, err := model.PreConsumeUserSubscriptionWithToken(s.requestId, s.userId, s.siteID, s.tokenID, s.amount)
 	if err != nil {
 		return err
 	}
@@ -188,7 +191,11 @@ func (s *SubscriptionFunding) Settle(delta int) error {
 	var applied int64
 	var err error
 	if s.siteID > 0 {
-		applied, err = model.SettleSubsiteSubscriptionPreConsumeWithDelta(s.requestId, s.subscriptionId, s.siteID, s.userId, s.preConsumed+int64(delta))
+		var usage *model.SubsiteSubscriptionUsage
+		if s.info != nil && s.info.SubsiteRecordUsage {
+			usage = &model.SubsiteSubscriptionUsage{ChannelID: s.info.ChannelId}
+		}
+		applied, err = model.SettleSubsiteSubscriptionWithToken(s.requestId, s.subscriptionId, s.siteID, s.userId, s.tokenID, s.preConsumed+int64(delta), usage)
 	} else if delta != 0 {
 		applied, err = model.SettleUserSubscriptionDelta(s.subscriptionId, int64(delta))
 	}

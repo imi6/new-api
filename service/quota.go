@@ -85,24 +85,37 @@ func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
 	return common.QuotaFromDecimalChecked(quota)
 }
 
-// PreWssConsumeQuota charges the usage of one Realtime response and returns
-// the quota it charged.
+func subsiteRealtimeQuota(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage) int {
+	ok, quota, _ := TryTieredSettle(info, billingexpr.TokenParams{
+		P: float64(usage.InputTokens), C: float64(usage.OutputTokens), Len: float64(usage.InputTokens),
+	})
+	if !ok {
+		var clamp *common.QuotaClamp
+		quota, clamp = calculateAudioQuota(QuotaInfo{
+			InputDetails:  TokenDetails{TextTokens: usage.InputTokenDetails.TextTokens, AudioTokens: usage.InputTokenDetails.AudioTokens},
+			OutputDetails: TokenDetails{TextTokens: usage.OutputTokenDetails.TextTokens, AudioTokens: usage.OutputTokenDetails.AudioTokens},
+			ModelName:     info.OriginModelName, UsePrice: info.PriceData.UsePrice,
+			ModelRatio: info.PriceData.ModelRatio, ModelPrice: info.PriceData.ModelPrice,
+			GroupRatio: info.PriceData.GroupRatioInfo.GroupRatio,
+		})
+		noteQuotaClamp(info, clamp)
+	}
+	return quota
+}
+
+// ReserveSubsiteRealtimeUsage 在转发本轮增量前按已观测用量补足预扣。
+func ReserveSubsiteRealtimeUsage(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
+	quota := subsiteRealtimeQuota(info, usage)
+	if quota > common.MaxQuota-info.RealtimeSubsiteQuota {
+		return fmt.Errorf("realtime session quota limit reached")
+	}
+	return info.Billing.ReserveBeforeSubmit(info.RealtimeSubsiteQuota + quota)
+}
+
+// PreWssConsumeQuota records one Realtime response's usage and reserves or charges it.
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) (int, error) {
 	if relayInfo.SubsiteID != 0 {
-		ok, quota, _ := TryTieredSettle(relayInfo, billingexpr.TokenParams{
-			P: float64(usage.InputTokens), C: float64(usage.OutputTokens), Len: float64(usage.InputTokens),
-		})
-		if !ok {
-			var clamp *common.QuotaClamp
-			quota, clamp = calculateAudioQuota(QuotaInfo{
-				InputDetails:  TokenDetails{TextTokens: usage.InputTokenDetails.TextTokens, AudioTokens: usage.InputTokenDetails.AudioTokens},
-				OutputDetails: TokenDetails{TextTokens: usage.OutputTokenDetails.TextTokens, AudioTokens: usage.OutputTokenDetails.AudioTokens},
-				ModelName:     relayInfo.OriginModelName, UsePrice: relayInfo.PriceData.UsePrice,
-				ModelRatio: relayInfo.PriceData.ModelRatio, ModelPrice: relayInfo.PriceData.ModelPrice,
-				GroupRatio: relayInfo.PriceData.GroupRatioInfo.GroupRatio,
-			})
-			noteQuotaClamp(relayInfo, clamp)
-		}
+		quota := subsiteRealtimeQuota(relayInfo, usage)
 		if quota > common.MaxQuota-relayInfo.RealtimeSubsiteQuota {
 			relayInfo.RealtimeSubsiteQuota = common.MaxQuota
 			return 0, fmt.Errorf("realtime session quota limit reached")
@@ -253,10 +266,6 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	if relayInfo.SubsiteID != 0 {
 		quota = relayInfo.RealtimeSubsiteQuota
 		tieredResult = nil // 分站按响应逐笔计算，整条会话没有统一的表达式档位。
-		if totalTokens != 0 {
-			model.RecordUserUsedQuotaAndRequestCount(relayInfo.UserId, quota, false, false)
-			model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
-		}
 	} else if totalTokens == 0 {
 		// in this case, must be some error happened
 		// we cannot just return, because we may have to return the pre-consumed quota
@@ -269,8 +278,12 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
-		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	if relayInfo.SubsiteID > 0 && relayInfo.Billing != nil {
+		relayInfo.SubsiteRecordUsage = totalTokens != 0
+	}
+	settleErr := SettleBilling(ctx, relayInfo, quota)
+	if settleErr != nil {
+		logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
 	}
 
 	logModel := modelName
@@ -287,7 +300,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		CompletionTokens: usage.OutputTokens,
 		ModelName:        logModel,
 		TokenName:        tokenName,
-		Quota:            quota,
+		Quota:            subsiteLoggedQuota(other, relayInfo, relayInfo.SubsiteID != 0 && settleErr != nil, quota),
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),
@@ -408,13 +421,17 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
+	} else if relayInfo.SubsiteID == 0 {
 		model.RecordUserUsedQuotaAndRequestCount(relayInfo.UserId, quota, relayInfo.BillingSource != BillingSourceSubscription, model.IsGroupRebateEligible(relayInfo.UsingGroup))
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
-		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	if relayInfo.SubsiteID > 0 && relayInfo.Billing != nil {
+		relayInfo.SubsiteRecordUsage = totalTokens != 0 || fixedPriceBilling
+	}
+	settleErr := SettleBilling(ctx, relayInfo, quota)
+	if settleErr != nil {
+		logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
 	}
 
 	logModel := billingModelName
@@ -431,7 +448,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		CompletionTokens: usage.CompletionTokens,
 		ModelName:        logModel,
 		TokenName:        tokenName,
-		Quota:            quota,
+		Quota:            subsiteLoggedQuota(other, relayInfo, relayInfo.SubsiteID != 0 && settleErr != nil, quota),
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),
