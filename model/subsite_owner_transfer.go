@@ -54,6 +54,8 @@ func TransferSubsiteOwnership(ctx context.Context, siteID, actorID, currentOwner
 	if siteID <= 0 || actorID <= 0 || currentOwnerID <= 0 || newOwnerID <= 0 || currentOwnerID == newOwnerID || reason == "" || len(reason) > 512 {
 		return ErrSubsiteInvalid
 	}
+	walletChanges := make(subsiteRebateWalletChanges)
+	defer walletChanges.invalidate()
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var site Subsite
 		if err := lockForUpdate(tx).First(&site, siteID).Error; err != nil {
@@ -72,7 +74,7 @@ func TransferSubsiteOwnership(ctx context.Context, siteID, actorID, currentOwner
 		if pendingApplication > 0 {
 			return ErrSubsiteConflict
 		}
-		if err := refreshSubsiteCommissions(tx, site.ID, currentOwnerID, common.GetTimestamp()); err != nil {
+		if err := refreshSubsiteCommissions(tx, site.ID, currentOwnerID, common.GetTimestamp(), walletChanges); err != nil {
 			return err
 		}
 		status, err := readSubsiteOwnerTransferStatus(tx, &site)
