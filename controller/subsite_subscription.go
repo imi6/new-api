@@ -72,13 +72,14 @@ func AdminConfirmSubsiteSubscriptionRefund(c *gin.Context) {
 	}
 	var req struct {
 		PaidMinor int64  `json:"paid_minor"`
+		Version   int    `json:"version"`
 		Evidence  string `json:"evidence"`
 	}
 	if c.ShouldBindJSON(&req) != nil {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
-	err := model.ConfirmSubsiteSubscriptionRefund(c.Request.Context(), siteID, orderID, c.GetInt("id"), req.PaidMinor, req.Evidence)
+	err := model.ConfirmSubsiteSubscriptionRefund(c.Request.Context(), siteID, orderID, c.GetInt("id"), req.PaidMinor, req.Version, req.Evidence)
 	subsiteMutationResult(c, err)
 }
 
@@ -89,12 +90,30 @@ func AdminStartSubsiteSubscriptionRefund(c *gin.Context) {
 	}
 	var req struct {
 		PaidMinor int64 `json:"paid_minor"`
+		Version   int   `json:"version"`
 	}
 	if c.ShouldBindJSON(&req) != nil {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
-	err := model.StartSubsiteSubscriptionRefund(c.Request.Context(), siteID, orderID, c.GetInt("id"), req.PaidMinor)
+	err := model.StartSubsiteSubscriptionRefund(c.Request.Context(), siteID, orderID, c.GetInt("id"), req.PaidMinor, req.Version)
+	subsiteMutationResult(c, err)
+}
+
+func AdminFailSubsiteSubscriptionRefund(c *gin.Context) {
+	siteID, orderID := subsiteParam(c, "id"), subsiteParam(c, "orderId")
+	if siteID <= 0 || orderID <= 0 {
+		return
+	}
+	var req struct {
+		Version  *int   `json:"version"`
+		Evidence string `json:"evidence"`
+	}
+	if c.ShouldBindJSON(&req) != nil || req.Version == nil {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return
+	}
+	err := model.FailSubsiteSubscriptionRefund(c.Request.Context(), siteID, orderID, c.GetInt("id"), *req.Version, req.Evidence)
 	subsiteMutationResult(c, err)
 }
 

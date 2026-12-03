@@ -150,6 +150,9 @@ func mergeToolSurchargeItems(items []ToolSurchargeItem) []ToolSurchargeItem {
 }
 
 func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary) decimal.Decimal {
+	if relayInfo.SubsiteQuote.UsesLocalTextUsage() {
+		return decimal.Zero
+	}
 	dGroupRatio := decimal.NewFromFloat(summary.GroupRatio)
 	dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 
@@ -398,6 +401,13 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
+	localSubsiteUsage := relayInfo.SubsiteQuote.UsesLocalTextUsage()
+	if localSubsiteUsage {
+		usage = relayInfo.SubsiteLocalUsage
+		if usage != nil {
+			common.SetContextKey(ctx, constant.ContextKeyLocalCountTokens, true)
+		}
+	}
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
 	if usage == nil {
@@ -455,6 +465,17 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, common.NewMessage("Audio input cost {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaFromDecimal(q))}))
 	}
 
+	subsiteSettlesUsage := relayInfo.SubsiteID > 0 && relayInfo.Billing != nil
+	if subsiteSettlesUsage {
+		relayInfo.SubsiteRecordUsage = summary.hasBillableUsage()
+		if localSubsiteUsage {
+			summary.Quota = min(summary.Quota, relayInfo.Billing.GetPreConsumedQuota())
+			if usage == nil {
+				summary.Quota = 0
+				relayInfo.SubsiteRecordUsage = false
+			}
+		}
+	}
 	settleErr := SettleBilling(ctx, relayInfo, summary.Quota)
 	if settleErr != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
@@ -463,7 +484,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if !summary.hasBillableUsage() {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
-	} else if !subsitePending {
+	} else if !subsitePending && !subsiteSettlesUsage {
 		model.RecordUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota, relayInfo.BillingSource == BillingSourceWallet || relayInfo.BillingSource == "", model.IsGroupRebateEligible(relayInfo.UsingGroup))
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 	}
@@ -493,11 +514,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	loggedQuota := summary.Quota
-	if subsitePending {
-		other.SetPublic("billing_pending", true)
-		other.SetAdmin("subsite_expected_quota", summary.Quota)
-		loggedQuota = 0
-	}
+	loggedQuota = subsiteLoggedQuota(other, relayInfo, subsitePending, loggedQuota)
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)
 	}

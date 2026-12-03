@@ -64,10 +64,18 @@ func GetMySubsiteTeam(c *gin.Context) {
 				subsiteError(c, err)
 				return
 			}
-			response.Groups, _, err = service.GetRequestUsableGroups(c, group)
+			var quotes map[string]model.SubsiteQuote
+			response.Groups, quotes, err = service.GetRequestUsableGroups(c, group)
 			if err != nil {
 				subsiteError(c, err)
 				return
+			}
+			for key, quote := range quotes {
+				if quote.BonusOnly {
+					delete(response.Groups, key)
+				} else if quote.SupplyPlatform != "" {
+					response.Groups[key] = quote.DisplayName
+				}
 			}
 		}
 		common.ApiSuccess(c, response)

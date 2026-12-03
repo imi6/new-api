@@ -137,7 +137,7 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 	return true
 }
 
-func validateSubsiteTokenGroup(c *gin.Context, group string) bool {
+func validateSubsiteTokenGroup(c *gin.Context, group string, teamID int) bool {
 	if middleware.CurrentSubsiteID(c) == 0 {
 		return true
 	}
@@ -152,8 +152,8 @@ func validateSubsiteTokenGroup(c *gin.Context, group string) bool {
 	if group == "auto" && len(service.GetRequestAutoGroups(c, userGroup)) > 0 {
 		return true
 	}
-	if (group == userGroup || service.IsUserSelectableGroup(userGroup, group)) && group != "auto" {
-		if _, err := service.RequestSubsiteQuote(c, group); err == nil {
+	if (group == userGroup || service.IsUserSelectableGroup(userGroup, group) || service.RequestUsesSubsiteSupplyGroup(c, group)) && group != "auto" {
+		if quote, err := service.RequestSubsiteQuote(c, group); err == nil && (teamID == 0 || !quote.BonusOnly) {
 			return true
 		}
 	}
@@ -351,7 +351,7 @@ func AddToken(c *gin.Context) {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
-	if !validateSubsiteTokenGroup(c, token.Group) {
+	if !validateSubsiteTokenGroup(c, token.Group, token.TeamID) {
 		return
 	}
 	if len(token.Name) > 50 {
@@ -501,7 +501,7 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.Status = token.Status
 	} else {
 		// If you add more fields, please also update token.Update()
-		if !validateSubsiteTokenGroup(c, token.Group) {
+		if !validateSubsiteTokenGroup(c, token.Group, cleanToken.TeamID) {
 			return
 		}
 		cleanToken.Name = token.Name

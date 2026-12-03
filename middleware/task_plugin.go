@@ -460,7 +460,7 @@ func renderTaskPluginRouteQuery(c *gin.Context, pinned pluginruntime.PinnedRoute
 		}
 		for index, candidate := range candidates {
 			if slices.ContainsFunc(tasks, func(task *model.Task) bool {
-				return task.TaskID == taskIDs[index] && task.ResultRetrievable() && slices.Contains(taskPluginLegacyPlatforms(candidate.Plugin.Meta), task.Platform)
+				return task.TaskID == taskIDs[index] && !task.IsResultDiscarded() && slices.Contains(taskPluginLegacyPlatforms(candidate.Plugin.Meta), task.Platform)
 			}) {
 				ownerIndex = index
 				break
@@ -496,7 +496,7 @@ func renderTaskPluginRouteQuery(c *gin.Context, pinned pluginruntime.PinnedRoute
 	renderTaskPluginQuery(c, pinned, requestContext, []string{taskIDs[ownerIndex]}, owner.Route.Render, false)
 }
 
-// taskPluginOwnsTasks reports whether every task id names a retrievable task
+// taskPluginOwnsTasks reports whether every task id names a retained task
 // of the caller on one of the plugin's platforms.
 func taskPluginOwnsTasks(c *gin.Context, meta pluginruntime.Meta, taskIDs []string) (bool, error) {
 	tasks, err := model.GetByTaskIdsForPlatforms(common.GetContextKeyInt(c, constant.ContextKeyUserId), taskPluginLegacyPlatforms(meta), taskIDs, CurrentSubsiteID(c))
@@ -504,7 +504,7 @@ func taskPluginOwnsTasks(c *gin.Context, meta pluginruntime.Meta, taskIDs []stri
 		return false, err
 	}
 	for _, taskID := range taskIDs {
-		if !slices.ContainsFunc(tasks, func(task *model.Task) bool { return task.TaskID == taskID && task.ResultRetrievable() }) {
+		if !slices.ContainsFunc(tasks, func(task *model.Task) bool { return task.TaskID == taskID && !task.IsResultDiscarded() }) {
 			return false, nil
 		}
 	}
@@ -1474,7 +1474,7 @@ func renderTaskPluginQuery(
 	views := make([]dto.TaskView, 0, len(taskIDs))
 	for _, taskID := range taskIDs {
 		task := tasksByID[taskID]
-		if task == nil || !task.ResultRetrievable() {
+		if task == nil || task.IsResultDiscarded() {
 			logger.LogDebug(
 				c,
 				"task_plugin subsystem=query event=lookup_failed generation=%d plugin=%q reason=task_not_found requested=%d found=%d",
@@ -1484,6 +1484,18 @@ func renderTaskPluginQuery(
 				len(tasks),
 			)
 			abortTaskPluginRouteError(c, http.StatusNotFound)
+			return
+		}
+		if task.SubsiteSettlementPending && task.Status == model.TaskStatusSuccess {
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusConflict, gin.H{
+				"task_id": task.TaskID,
+				"status":  task.ClientStatus(),
+				"error": gin.H{
+					"code":    "task_settlement_pending",
+					"message": "The task result is waiting for billing settlement.",
+				},
+			})
 			return
 		}
 		view, viewErr := service.BuildTaskPluginView(task)
