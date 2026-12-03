@@ -23,6 +23,23 @@ import (
 // admin-only for free, since model.formatUserLogs strips the whole admin_info
 // object for non-admin viewers. Creates admin_info if absent. No-op when the
 // clamp is nil (the common case: no saturation happened).
+func subsiteLoggedQuota(other *model.LogOther, info *relaycommon.RelayInfo, pending bool, expected int) int {
+	if info.SubsiteID == 0 {
+		return expected
+	}
+	other.SetPublic("subsite_expected_quota", expected)
+	if pending {
+		other.SetPublic("billing_pending", true)
+		if info.Billing != nil {
+			reserved := info.Billing.GetPreConsumedQuota()
+			other.SetPublic("subsite_reserved_quota", reserved)
+			other.SetPublic("subsite_pending_quota", max(0, expected-reserved))
+		}
+		return 0
+	}
+	return expected
+}
+
 func attachQuotaSaturationToOther(other *model.LogOther, clamp *common.QuotaClamp) {
 	if clamp == nil || other == nil {
 		return

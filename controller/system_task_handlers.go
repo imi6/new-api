@@ -42,7 +42,9 @@ func (subsiteCodeExpiryHandler) NewPayload() any { return nil }
 
 func (subsiteCodeExpiryHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	status := model.SystemTaskStatusSucceeded
-	err := errors.Join(model.ExpireSubsiteRedeemCodes(), model.RetrySubsiteSettlements(ctx), service.RetrySubsiteTaskSettlements(ctx), model.ReconcileClosedSubsites(), model.ReconcileDueSubsiteCommissions(ctx))
+	err := errors.Join(model.ExpireSubsiteRedeemCodes(), model.RecoverSubsiteTaskReceipts(ctx), model.RetrySubsiteSettlements(ctx),
+		service.RetrySubsiteTaskSettlements(ctx), model.DeleteExpiredSubsiteTaskResults(ctx), model.ReconcileClosedSubsites(),
+		model.ReconcileDueSubsiteCommissions(ctx))
 	if err != nil {
 		status = model.SystemTaskStatusFailed
 	}

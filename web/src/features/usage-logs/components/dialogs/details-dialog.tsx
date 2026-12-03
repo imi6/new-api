@@ -1380,6 +1380,49 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
 
+        {other?.subsite_expected_quota != null &&
+          (other.billing_pending || Boolean(other.subsite_waived_quota)) && (
+            <DetailSection label={t('Billing Details')}>
+              <DetailRow
+                label={t('Confirmed usage quota')}
+                value={formatLogQuota(other.subsite_expected_quota)}
+                mono
+              />
+              <DetailRow
+                label={t('Actual Amount')}
+                value={formatLogQuota(props.log.quota)}
+                mono
+              />
+              {other.billing_pending && (
+                <DetailRow
+                  label={t('Status')}
+                  value={t('Pending settlement')}
+                />
+              )}
+              {other.subsite_reserved_quota != null && (
+                <DetailRow
+                  label={t('Pre-consumed')}
+                  value={formatLogQuota(other.subsite_reserved_quota)}
+                  mono
+                />
+              )}
+              {other.subsite_pending_quota != null && (
+                <DetailRow
+                  label={t('Amount Due')}
+                  value={formatLogQuota(other.subsite_pending_quota)}
+                  mono
+                />
+              )}
+              {other.subsite_waived_quota != null && (
+                <DetailRow
+                  label={t('Waived amount')}
+                  value={formatLogQuota(other.subsite_waived_quota)}
+                  mono
+                />
+              )}
+            </DetailSection>
+          )}
+
         {other?.request_plugins?.length ? (
           <DetailSection
             icon={<Workflow className='size-3.5' aria-hidden='true' />}

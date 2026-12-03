@@ -80,6 +80,7 @@ func registerSubsiteRoutes(api *gin.RouterGroup) {
 	admin.POST("/:id/subscription-settlements/:orderId", controller.SubsiteProof("subscription_settlement", true), controller.AdminResolveSubsiteSubscriptionSettlement)
 	admin.POST("/:id/subscription-orders/:orderId/refund", controller.SubsiteProof("subscription_refund", true), controller.AdminConfirmSubsiteSubscriptionRefund)
 	admin.POST("/:id/subscription-orders/:orderId/refund/start", controller.SubsiteProof("subscription_refund_start", true), controller.AdminStartSubsiteSubscriptionRefund)
+	admin.POST("/:id/subscription-orders/:orderId/refund/fail", controller.SubsiteProof("subscription_refund_failed", true), controller.AdminFailSubsiteSubscriptionRefund)
 	admin.POST("/:id/payment-disputes", controller.SubsiteProof("payment_dispute_open", true), controller.AdminOpenSubsitePaymentDispute)
 	admin.POST("/:id/payment-disputes/:orderId", controller.SubsiteProof("payment_dispute_review", true), controller.AdminResolveSubsitePaymentDispute)
 	admin.POST("/:id/payment-disputes/:orderId/apply", controller.SubsiteProof("payment_dispute_apply", true), controller.AdminApplySubsitePaymentDispute)

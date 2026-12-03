@@ -128,21 +128,23 @@ type SubsiteDomain struct {
 }
 
 type SubsiteGroup struct {
-	ID              int      `json:"id" gorm:"primaryKey"`
-	SiteID          int      `json:"site_id" gorm:"not null;uniqueIndex:uq_subsite_group,priority:1"`
-	GroupName       string   `json:"group_name" gorm:"size:191;not null;uniqueIndex:uq_subsite_group,priority:2"`
-	DisplayName     string   `json:"display_name" gorm:"size:128"`
-	Description     string   `json:"description" gorm:"size:512"`
-	Enabled         bool     `json:"enabled"`
-	Authorized      bool     `json:"authorized"`
-	OwnerConfigured *bool    `json:"configured"`
-	Platform        string   `json:"platform,omitempty" gorm:"-"`
-	CreateOnly      bool     `json:"create_only,omitempty" gorm:"-"`
-	BaseRatio       float64  `json:"base_ratio"`
-	RetailRatio     float64  `json:"retail_ratio"`
-	ProcurementRate *float64 `json:"procurement_rate,omitempty"`
-	Revision        int64    `json:"revision"`
-	SortOrder       int      `json:"sort_order"`
+	ID                 int      `json:"id" gorm:"primaryKey"`
+	SiteID             int      `json:"site_id" gorm:"not null;uniqueIndex:uq_subsite_group,priority:1"`
+	GroupName          string   `json:"group_name" gorm:"size:191;not null;uniqueIndex:uq_subsite_group,priority:2"`
+	DisplayName        string   `json:"display_name" gorm:"size:128"`
+	Description        string   `json:"description" gorm:"size:512"`
+	Enabled            bool     `json:"enabled"`
+	Authorized         bool     `json:"authorized"`
+	OwnerConfigured    *bool    `json:"configured"`
+	Platform           string   `json:"platform,omitempty" gorm:"-"`
+	CreateOnly         bool     `json:"create_only,omitempty" gorm:"-"`
+	CommissionEligible bool     `json:"commission_eligible" gorm:"-"`
+	RebateEligible     bool     `json:"rebate_eligible" gorm:"-"`
+	BaseRatio          float64  `json:"base_ratio"`
+	RetailRatio        float64  `json:"retail_ratio"`
+	ProcurementRate    *float64 `json:"procurement_rate,omitempty"`
+	Revision           int64    `json:"revision"`
+	SortOrder          int      `json:"sort_order"`
 }
 
 // 未单独设置售价和上下架的分组跟随平台授权，兼容旧版保存为关闭的默认记录。
@@ -179,6 +181,7 @@ type SubsiteAudit struct {
 	Action                string `json:"action" gorm:"size:64;not null"`
 	SubjectID             int    `json:"subject_id"`
 	VerificationReference string `json:"verification_reference,omitempty" gorm:"size:128"`
+	PaymentEvidence       string `json:"payment_evidence,omitempty" gorm:"size:100"`
 	CreatedAt             int64  `json:"created_at"`
 }
 
@@ -508,6 +511,15 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 	if rawPlatforms != "" {
 		_ = common.UnmarshalJsonStr(rawPlatforms, &platforms)
 	}
+	referralRequirements := subsiteReferralRequirements()
+	referralsEnabled := false
+	if site.MixedRebates && site.Status == SubsiteActive {
+		policy, err := readSubsiteRewardPolicy(DB.WithContext(ctx), site.ID)
+		if err != nil {
+			return nil, err
+		}
+		referralsEnabled = policy.referralsEnabled()
+	}
 	for i := range detail.Groups {
 		group := &detail.Groups[i]
 		// 升级前的分组沿用现有上架状态，并在管理页作为已配置分组展示。
@@ -515,6 +527,10 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 			group.OwnerConfigured = new(true)
 		}
 		group.Platform = platforms[common.CurrentGroupName(group.GroupName)]
+		available := site.Status == SubsiteActive && subsiteGroupHasPublicPrice(*group) && group.ProcurementRate != nil
+		group.CommissionEligible = available && site.CommissionBPS > 0
+		group.RebateEligible = available && referralsEnabled &&
+			matchesRebateGroup(common.CurrentGroupName(group.GroupName), referralRequirements.RebateGroups)
 	}
 	return detail, nil
 }
@@ -530,7 +546,7 @@ func MutateSubsite(ctx context.Context, siteID, actor int, ownerOnly bool, actio
 		if err != nil {
 			return err
 		}
-		if site.Status == SubsiteClosed && (ownerOnly || action != "takeover_policy") || ownerOnly && site.Status == SubsiteSuspended {
+		if site.Status == SubsiteClosed && (ownerOnly || action != "takeover_policy" && action != "withdrawal_policy") || ownerOnly && site.Status == SubsiteSuspended {
 			return ErrSubsiteConflict
 		}
 		if err := update(tx, site); err != nil {

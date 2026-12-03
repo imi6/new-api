@@ -100,7 +100,7 @@ func prepareSubsiteRemovalTx(tx *gorm.DB, site *Subsite) error {
 		return ErrSubsiteRemovalObligations
 	}
 	for _, query := range []*gorm.DB{
-		tx.Model(&SubsiteWallet{}).Where("(available <> 0 OR held <> 0 OR bonus_available <> 0)"),
+		tx.Model(&SubsiteWallet{}).Where("(available <> 0 OR held <> 0 OR bonus_held <> 0)"),
 		tx.Model(&SubsiteRechargeBatch{}).Where("(available <> 0 OR held <> 0 OR (source = ? AND origin_batch_id = 0 AND cleared_at = 0))", "payment"),
 		tx.Model(&UserSubscription{}).Where("status = ? AND end_time > ?", "active", now.Unix()),
 		tx.Model(&SubsiteCommissionEntry{}).Where("(confirmed_at = 0 OR (frozen_at <> 0 AND confirmed_units - reversed_units > spent_units))"),
@@ -115,6 +115,11 @@ func prepareSubsiteRemovalTx(tx *gorm.DB, site *Subsite) error {
 		if found != 0 {
 			return ErrSubsiteRemovalObligations
 		}
+	}
+
+	// 已无注册用户且没有冻结金额时，解绑站点并注销仅限本站消费的赠金。
+	if err := tx.Model(&SubsiteWallet{}).Where("site_id = ? AND bonus_available > 0", site.ID).Update("bonus_available", 0).Error; err != nil {
+		return err
 	}
 
 	var domains []SubsiteDomain

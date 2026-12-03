@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,6 +90,15 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 		defer targetWriteMu.Unlock()
 		return helper.WssString(c, targetConn, string(message))
 	}
+	stopForQuota := func() {
+		clientWriteMu.Lock()
+		defer clientWriteMu.Unlock()
+		helper.WssError(c, clientConn, types.OpenAIError{
+			Message: "Subsite realtime quota is insufficient",
+			Type:    "insufficient_quota",
+			Code:    "insufficient_user_quota",
+		})
+	}
 	plugins := requestplugin.NewRealtime(c, info, func(message []byte) {
 		if err := writeClient(message); err != nil {
 			reportError(fmt.Errorf("error writing to client: %v", err))
@@ -167,7 +177,22 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				localUsage.InputTokens += textToken + audioToken
 				localUsage.InputTokenDetails.TextTokens += textToken
 				localUsage.InputTokenDetails.AudioTokens += audioToken
+				if info.SubsiteID > 0 && (textToken > 0 || audioToken > 0 || realtimeEvent.Type == dto.RealtimeEventTypeResponseCreate) {
+					err = service.ReserveSubsiteRealtimeUsage(info, localUsage)
+					if err != nil {
+						// 此事件尚未发往上游，不计入会话的最终用量。
+						localUsage.TotalTokens -= textToken + audioToken
+						localUsage.InputTokens -= textToken + audioToken
+						localUsage.InputTokenDetails.TextTokens -= textToken
+						localUsage.InputTokenDetails.AudioTokens -= audioToken
+					}
+				}
 				usageMu.Unlock()
+				if err != nil {
+					stopForQuota()
+					reportError(err)
+					return
+				}
 
 				err = writeTarget(message)
 				if err != nil {
@@ -229,6 +254,9 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 						localUsage = &dto.RealtimeUsage{}
 						if err != nil {
 							usageMu.Unlock()
+							if info.SubsiteID > 0 {
+								stopForQuota()
+							}
 							reportError(fmt.Errorf("error consume usage: %v", err))
 							return
 						}
@@ -249,6 +277,9 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 						localUsage = &dto.RealtimeUsage{}
 						if err != nil {
 							usageMu.Unlock()
+							if info.SubsiteID > 0 {
+								stopForQuota()
+							}
 							reportError(fmt.Errorf("error consume usage: %v", err))
 							return
 						}
@@ -266,7 +297,16 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 						info.OutputAudioFormat = common.GetStringIfEmpty(realtimeSession.OutputAudioFormat, info.OutputAudioFormat)
 					}
 				} else {
-					textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
+					billingEvent := *realtimeEvent
+					if info.SubsiteID > 0 {
+						switch billingEvent.Type {
+						case "response.output_audio.delta":
+							billingEvent.Type = dto.RealtimeEventResponseAudioDelta
+						case "response.text.delta", "response.output_text.delta", "response.output_audio_transcript.delta":
+							billingEvent.Type = dto.RealtimeEventResponseAudioTranscriptionDelta
+						}
+					}
+					textToken, audioToken, err := service.CountTokenRealtime(info, billingEvent, info.UpstreamModelName)
 					if err != nil {
 						usageMu.Unlock()
 						reportError(fmt.Errorf("error counting text token: %v", err))
@@ -277,6 +317,14 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					localUsage.OutputTokens += textToken + audioToken
 					localUsage.OutputTokenDetails.TextTokens += textToken
 					localUsage.OutputTokenDetails.AudioTokens += audioToken
+					if info.SubsiteID > 0 && (textToken > 0 || audioToken > 0 || strings.HasPrefix(realtimeEvent.Type, "response.")) {
+						if err := service.ReserveSubsiteRealtimeUsage(info, localUsage); err != nil {
+							usageMu.Unlock()
+							stopForQuota()
+							reportError(err)
+							return
+						}
+					}
 				}
 				usageMu.Unlock()
 

@@ -166,6 +166,9 @@ func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayIn
 	if result.Usage != nil && result.Usage.TotalTokens != 0 {
 		usage = result.Usage
 	}
+	if info.SubsiteQuote.UsesLocalTextUsage() {
+		service.SetSubsiteLocalTextUsage(info, service.SubsiteResponsesOutputText(response))
+	}
 	return result.Value, usage, nil
 }
 
@@ -339,6 +342,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			}
 		}
 		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
+		service.SetSubsiteLocalTextUsage(info, state.UsageText())
 		streamErr.SetMessage(common.MessageWithRequestId(streamErr.Error(), c.GetString(common.RequestIdKey)))
 		if info.RelayFormat == types.RelayFormatClaude {
 			c.JSON(streamErr.StatusCode, gin.H{"type": "error", "error": streamErr.ToClaudeError(common.UpstreamAddresses(c)...)})
@@ -348,6 +352,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return usage, nil
 	}
 
+	if state.UsageText() != "" || info.StreamStatus.IsNormalEnd() {
+		service.SetSubsiteLocalTextUsage(info, state.UsageText())
+	}
 	usage := state.Usage()
 	if usage == nil || usage.TotalTokens == 0 {
 		usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())

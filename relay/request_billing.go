@@ -21,8 +21,24 @@ import (
 // provide the current request body through BodyStorage or BillingRequestInput;
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	if service.RequestUsesSubsiteSupplyGroup(c, info.UsingGroup) {
+		groupRatio := helper.HandleGroupRatio(c, info)
+		if err := helper.ApplySubsiteQuote(c, info, &groupRatio); err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+	}
+	localSubsiteUsage := info.SubsiteQuote.UsesLocalTextUsage()
+	unsupportedLocalRequest := func() *types.NewAPIError {
+		return types.NewErrorWithStatusCode(
+			errors.New("Self-managed balance groups support self-contained text requests and text embeddings."),
+			types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry(),
+		)
+	}
+	if localSubsiteUsage && !subsiteSupplyTextRequest(info.Request) {
+		return unsupportedLocalRequest()
+	}
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
-	if info.Request != nil && constant.CountToken {
+	if info.Request != nil && (constant.CountToken || localSubsiteUsage) {
 		meta = info.Request.GetTokenCountMeta()
 	} else {
 		// Avoid building CombineText when only the pricing quantities are needed.
@@ -38,7 +54,16 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		}
 	}
 
-	tokens, err := service.EstimateRequestToken(c, meta, info)
+	var tokens int
+	var err error
+	if localSubsiteUsage {
+		if len(meta.Files) != 0 {
+			return unsupportedLocalRequest()
+		}
+		tokens, err = service.CountRequestToken(c, meta, info)
+	} else {
+		tokens, err = service.EstimateRequestToken(c, meta, info)
+	}
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeCountTokenFailed)
 	}

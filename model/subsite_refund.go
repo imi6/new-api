@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -227,16 +228,30 @@ func ResolveSubsiteRefund(siteID, userID, actorID int, reference, evidence strin
 			return ErrSubsiteFinanceConflict
 		}
 		if paid {
-			var duplicate int64
-			if err := tx.Model(&SubsiteRefund{}).Where("batch_id = ? AND status = ? AND evidence = ?", refund.BatchID, "refunded", evidence).Count(&duplicate).Error; err != nil {
+			if err := ensureUnusedSubsitePaymentEvidenceTx(tx, siteID, refund.BatchID, evidence); err != nil {
 				return err
-			}
-			if duplicate > 0 {
-				return ErrSubsiteFinanceConflict
 			}
 		}
 		return finishSubsiteRefundTx(tx, &refund, actorID, evidence, status)
 	})
+}
+
+// ensureUnusedSubsitePaymentEvidenceTx 在持有分站锁时核对原充值批次的外部退款或拒付流水。
+func ensureUnusedSubsitePaymentEvidenceTx(tx *gorm.DB, siteID int, batchID int64, evidence string) error {
+	var confirmedRefundEvidence, confirmedDisputeEvidence []string
+	if err := tx.Model(&SubsiteRefund{}).Where("site_id = ? AND batch_id = ? AND status = ? AND evidence = ?",
+		siteID, batchID, "refunded", evidence).Pluck("evidence", &confirmedRefundEvidence).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&SubsitePaymentDispute{}).Where("site_id = ? AND batch_id = ? AND status IN ? AND evidence = ?",
+		siteID, batchID, []string{"loss_review", "applied"}, evidence).Pluck("evidence", &confirmedDisputeEvidence).Error; err != nil {
+		return err
+	}
+	// 按原始流水比较，避免数据库排序规则合并大小写有别的流水号。
+	if slices.Contains(confirmedRefundEvidence, evidence) || slices.Contains(confirmedDisputeEvidence, evidence) {
+		return ErrSubsiteFinanceConflict
+	}
+	return nil
 }
 
 func finishSubsiteRefundTx(tx *gorm.DB, refund *SubsiteRefund, actorID int, evidence, status string) error {
