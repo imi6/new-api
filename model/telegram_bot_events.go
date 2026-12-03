@@ -78,7 +78,7 @@ func creditTopUpAndNotifyTx(tx *gorm.DB, topUp *TopUp, quota int, paidQuota int,
 		return err
 	}
 	if paidQuota > 0 && source != "admin_completion" {
-		// 仅支付处理链路核实的本金计入开站资格，补单、赠额和旧记录保持原值。
+		// 保存回调核实的充值本金，后续统计沿用订单入账时的额度。
 		if err := tx.Model(topUp).Update("verified_paid_quota", paidQuota).Error; err != nil {
 			return err
 		}
