@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { InformationCircleIcon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import {
   keepPreviousData,
   useMutation,
@@ -29,8 +31,16 @@ import { toast } from 'sonner'
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -75,6 +85,7 @@ export function SubsiteReferrals({
     <ReferralSettings
       key={`${site.id}:${settings.data.version}`}
       siteId={site.id}
+      settlementDays={site.settlement_days}
       settings={settings.data}
       readOnly={readOnly}
     />
@@ -83,10 +94,12 @@ export function SubsiteReferrals({
 
 function ReferralSettings({
   siteId,
+  settlementDays,
   settings,
   readOnly,
 }: {
   siteId: number
+  settlementDays: number
   settings: SubsiteReferralSettings
   readOnly: boolean
 }) {
@@ -154,129 +167,135 @@ function ReferralSettings({
 
   return (
     <div className='grid gap-4'>
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('Referral rebate')}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {!settings.authorized ? (
-            <p className='text-muted-foreground text-sm'>
+      <div
+        className={
+          settings.authorized
+            ? 'grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]'
+            : 'grid gap-4'
+        }
+      >
+        <Card
+          className='min-w-0'
+          role='region'
+          aria-labelledby='subsite-referral-settings-title'
+        >
+          <CardHeader>
+            <CardTitle id='subsite-referral-settings-title'>
+              <h2>{t('Subsite referral rebate settings')}</h2>
+            </CardTitle>
+            <CardDescription>
               {t(
-                'The platform must enable referral rebates and set a budget for this subsite.'
+                'Set the default referral rebate rate for this subsite and override it for individual users.'
               )}
-            </p>
-          ) : (
-            <form
-              className='grid max-w-sm gap-4'
-              onSubmit={(event) => {
-                event.preventDefault()
-                save.mutate({ rate: siteRate })
-              }}
-            >
-              <div className='flex items-center gap-3'>
-                <Switch
-                  id='subsite-referral-enabled'
-                  checked={enabled}
-                  onCheckedChange={setEnabled}
-                  disabled={locked}
-                />
-                <Label htmlFor='subsite-referral-enabled'>
-                  {t('Enable referral rebates')}
-                </Label>
-              </div>
-              <div className='grid gap-2'>
-                <Label htmlFor='subsite-referral-rate'>
-                  {t('Subsite rebate rate (%)')}
-                </Label>
-                <Input
-                  id='subsite-referral-rate'
-                  type='number'
-                  min='0'
-                  max={settings.max_rate_bps / 100}
-                  step='0.01'
-                  value={siteRate}
-                  placeholder={String(baseRate / 100)}
-                  disabled={locked}
-                  aria-describedby='subsite-referral-rate-help'
-                  onChange={(event) => setSiteRate(event.currentTarget.value)}
-                />
-                <p
-                  id='subsite-referral-rate-help'
-                  className='text-muted-foreground text-xs'
-                >
-                  {t(
-                    'Leave blank to inherit the main site rebate rate of {{rate}}%.',
-                    {
-                      rate: formatNumber(baseRate / 100, locale),
-                    }
-                  )}
-                </p>
-              </div>
-              <ReferralFunding
-                rate={previewSiteRate}
-                baseRate={baseRate}
-                maxRate={settings.max_rate_bps}
-              />
-              {(settings.available_commission_units != null ||
-                settings.owner_available_quota != null) && (
-                <dl className='grid grid-cols-2 gap-3 text-sm'>
-                  {settings.available_commission_units != null && (
-                    <div>
-                      <dt className='text-muted-foreground'>
-                        {t('Available commission')}
-                      </dt>
-                      <dd className='font-medium tabular-nums'>
-                        {formatBillingCurrencyFromUSD(
-                          settings.available_commission_units / 1_000_000,
-                          { locale, digitsLarge: 6, digitsSmall: 6 }
-                        )}
-                      </dd>
-                    </div>
-                  )}
-                  {settings.owner_available_quota != null && (
-                    <div>
-                      <dt className='text-muted-foreground'>
-                        {t('Platform balance')}
-                      </dt>
-                      <dd className='font-medium tabular-nums'>
-                        {formatQuotaWithCurrency(
-                          settings.owner_available_quota,
-                          {
-                            locale,
-                            abbreviate: false,
-                          }
-                        )}
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className='flex grow flex-col'>
+            {!settings.authorized ? (
               <p className='text-muted-foreground text-sm'>
                 {t(
-                  'Your share comes from available commission first, then from your main site balance. If these funds cannot cover your full share or you have outstanding refund debt, the rebate falls back to the platform share.'
+                  'The platform must enable referral rebates and set a budget for this subsite.'
                 )}
               </p>
-              {!readOnly && (
-                <Button
-                  type='submit'
-                  disabled={locked}
-                  className='justify-self-start'
-                >
-                  {t('Save changes')}
-                </Button>
-              )}
-            </form>
-          )}
-        </CardContent>
-      </Card>
+            ) : (
+              <form
+                className='flex grow flex-col gap-4'
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  save.mutate({ rate: siteRate })
+                }}
+              >
+                <div className='bg-muted/25 flex items-start justify-between gap-4 rounded-lg border p-3'>
+                  <div className='grid min-w-0 gap-1.5'>
+                    <Label htmlFor='subsite-referral-enabled'>
+                      {t('Enable subsite referral rebates')}
+                    </Label>
+                    <p
+                      id='subsite-referral-enabled-help'
+                      className='text-muted-foreground text-sm'
+                    >
+                      {t(
+                        'When enabled, the registration page shows an invitation code field and users can access the referral page. Turning this off hides both and stops new rebates.'
+                      )}
+                    </p>
+                  </div>
+                  <Switch
+                    id='subsite-referral-enabled'
+                    checked={enabled}
+                    onCheckedChange={setEnabled}
+                    disabled={locked}
+                    aria-describedby='subsite-referral-enabled-help'
+                  />
+                </div>
+                <div className='grid gap-2'>
+                  <Label htmlFor='subsite-referral-rate'>
+                    {t('Default subsite rebate rate (%)')}
+                  </Label>
+                  <Input
+                    id='subsite-referral-rate'
+                    type='number'
+                    min='0'
+                    max={settings.max_rate_bps / 100}
+                    step='0.01'
+                    value={siteRate}
+                    placeholder={String(baseRate / 100)}
+                    disabled={locked}
+                    aria-describedby='subsite-referral-rate-help'
+                    onChange={(event) => setSiteRate(event.currentTarget.value)}
+                  />
+                  <p
+                    id='subsite-referral-rate-help'
+                    className='text-muted-foreground text-xs'
+                  >
+                    {t(
+                      'Leave blank to inherit the main site rebate rate of {{rate}}%.',
+                      { rate: formatNumber(baseRate / 100, locale) }
+                    )}
+                  </p>
+                  <ReferralFunding
+                    rate={previewSiteRate}
+                    baseRate={baseRate}
+                    maxRate={settings.max_rate_bps}
+                  />
+                </div>
+                {!readOnly && (
+                  <Button
+                    type='submit'
+                    disabled={locked}
+                    className='mt-auto self-end'
+                  >
+                    {t('Save changes')}
+                  </Button>
+                )}
+              </form>
+            )}
+          </CardContent>
+        </Card>
+        {settings.authorized && (
+          <ReferralSubsidyFunds
+            settings={settings}
+            settlementDays={settlementDays}
+          />
+        )}
+      </div>
       {settings.authorized && (
-        <Card>
-          <CardHeader>
-            <CardTitle>{t('Individual rebate rates')}</CardTitle>
-          </CardHeader>
-          <CardContent className='grid gap-4'>
+        <Card
+          className='min-w-0'
+          role='region'
+          aria-labelledby='subsite-referral-overrides-title'
+        >
+          <CardHeader className='flex flex-wrap items-center justify-between gap-3'>
+            <div className='grid gap-1'>
+              <CardTitle id='subsite-referral-overrides-title'>
+                <h2>{t('Individual rebate rates')}</h2>
+              </CardTitle>
+              <CardDescription>
+                {t(
+                  'Review effective rates and set or clear an individual override.'
+                )}
+              </CardDescription>
+            </div>
             <form
-              className='flex max-w-sm gap-2'
+              className='flex w-full max-w-sm gap-2'
               onSubmit={(event) => {
                 event.preventDefault()
                 setUsername(search.trim())
@@ -294,6 +313,8 @@ function ReferralSettings({
                 {t('Search')}
               </Button>
             </form>
+          </CardHeader>
+          <CardContent className='grid min-w-0 gap-4'>
             {members.isPending && <LoadingState />}
             {members.isError && (
               <ErrorState onRetry={() => void members.refetch()} />
@@ -421,6 +442,100 @@ function ReferralSettings({
   )
 }
 
+function ReferralSubsidyFunds(props: {
+  settings: SubsiteReferralSettings
+  settlementDays: number
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { available_commission_units, owner_available_quota, base_rate_bps } =
+    props.settings
+
+  return (
+    <Card
+      className='min-w-0'
+      role='region'
+      aria-labelledby='subsite-referral-funds-title'
+    >
+      <CardHeader className='flex flex-wrap items-center justify-between gap-2'>
+        <CardTitle id='subsite-referral-funds-title'>
+          <h2>{t('Owner subsidy funds')}</h2>
+        </CardTitle>
+        <Badge variant='secondary' className='h-auto whitespace-normal'>
+          {t('Commission settlement period: {{days}} days', {
+            days: formatNumber(props.settlementDays, locale),
+          })}
+        </Badge>
+      </CardHeader>
+      <CardContent className='grid gap-4'>
+        {(available_commission_units != null ||
+          owner_available_quota != null) && (
+          <dl className='grid grid-cols-2 gap-3'>
+            {available_commission_units != null && (
+              <div className='bg-muted/25 min-w-0 rounded-lg border p-3'>
+                <dt className='text-muted-foreground text-sm'>
+                  {t('Available subsite commission')}
+                </dt>
+                <dd className='text-lg font-semibold break-all tabular-nums'>
+                  {formatBillingCurrencyFromUSD(
+                    available_commission_units / 1_000_000,
+                    { locale, digitsLarge: 6, digitsSmall: 6 }
+                  )}
+                </dd>
+              </div>
+            )}
+            {owner_available_quota != null && (
+              <div className='bg-muted/25 min-w-0 rounded-lg border p-3'>
+                <dt className='text-muted-foreground text-sm'>
+                  {t("Owner's available balance")}
+                </dt>
+                <dd className='text-lg font-semibold break-all tabular-nums'>
+                  {formatQuotaWithCurrency(owner_available_quota, {
+                    locale,
+                    abbreviate: false,
+                  })}
+                </dd>
+              </div>
+            )}
+          </dl>
+        )}
+        <Alert
+          role='note'
+          className='border-info/30 bg-info/10 text-info gap-y-2 p-3'
+        >
+          <HugeiconsIcon icon={InformationCircleIcon} aria-hidden='true' />
+          <AlertTitle>{t('Funding and fallback rules')}</AlertTitle>
+          <AlertDescription>
+            <ol className='marker:text-info grid list-decimal gap-1.5 ps-4'>
+              <li>
+                {t(
+                  'The platform covers eligible rebates up to {{rate}}%. A 0% rate generates no rebate and keeps invitations available.',
+                  { rate: formatNumber(base_rate_bps / 100, locale) }
+                )}
+              </li>
+              <li>
+                {t(
+                  'The owner covers the excess from available commission first, then from available main site balance.'
+                )}
+              </li>
+              <li>
+                {t(
+                  'If the owner has refund debt or cannot cover the full subsidy, the rebate falls back to the platform rate and the fallback is recorded in the audit log.'
+                )}
+              </li>
+              <li>
+                {t(
+                  'Refunds return the corresponding share of the owner subsidy. Bonus credits and owner transfers do not earn referral rebates.'
+                )}
+              </li>
+            </ol>
+          </AlertDescription>
+        </Alert>
+      </CardContent>
+    </Card>
+  )
+}
+
 function ReferralFunding(props: {
   rate: number
   baseRate: number
@@ -439,11 +554,13 @@ function ReferralFunding(props: {
   const ownerShare = props.rate - platformShare
 
   return (
-    <div className='bg-muted/50 rounded-lg px-3 py-2 text-sm' role='status'>
-      {t('Platform share {{platform}}% · Your share {{owner}}%', {
-        platform: formatNumber(platformShare / 100, locale),
-        owner: formatNumber(ownerShare / 100, locale),
-      })}
+    <div role='status'>
+      <Badge variant='secondary' className='h-auto whitespace-normal'>
+        {t('Platform share {{platform}}% · Your share {{owner}}%', {
+          platform: formatNumber(platformShare / 100, locale),
+          owner: formatNumber(ownerShare / 100, locale),
+        })}
+      </Badge>
     </div>
   )
 }
