@@ -15,6 +15,7 @@ import (
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -61,10 +62,15 @@ func invoiceIdParam(c *gin.Context) (int, bool) {
 	return id, true
 }
 
+func invoiceApplicationsEnabled(c *gin.Context) bool {
+	site := middleware.CurrentSubsite(c)
+	return operation_setting.GetInvoiceSetting().Enabled && (site == nil || (middleware.SubsiteCommerceAvailable(c) && site.InvoiceEnabled))
+}
+
 func GetInvoiceConfig(c *gin.Context) {
 	setting := operation_setting.GetInvoiceSetting()
 	common.ApiSuccess(c, gin.H{
-		"enabled":          setting.Enabled,
+		"enabled":          invoiceApplicationsEnabled(c),
 		"tax_rate":         operation_setting.InvoiceTaxRate(),
 		"special_tax_rate": operation_setting.InvoiceSpecialTaxRate(),
 		"order_days":       operation_setting.InvoiceOrderDays(),
@@ -79,7 +85,7 @@ func GetInvoiceConfig(c *gin.Context) {
 
 func GetInvoiceSummary(c *gin.Context) {
 	model.ExpireStaleInvoices()
-	summary, err := model.GetInvoiceSummary(c.GetInt("id"))
+	summary, err := model.GetInvoiceSummary(c.GetInt("id"), middleware.CurrentSubsiteID(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -89,7 +95,7 @@ func GetInvoiceSummary(c *gin.Context) {
 
 func GetInvoiceableOrders(c *gin.Context) {
 	model.ExpireStaleInvoices()
-	orders, err := model.ListInvoiceableOrders(c.GetInt("id"))
+	orders, err := model.ListInvoiceableOrders(c.GetInt("id"), middleware.CurrentSubsiteID(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -100,7 +106,7 @@ func GetInvoiceableOrders(c *gin.Context) {
 func GetUserInvoices(c *gin.Context) {
 	model.ExpireStaleInvoices()
 	pageInfo := common.GetPageQuery(c)
-	invoices, total, err := model.ListInvoices(model.InvoiceQuery{UserId: c.GetInt("id"), Status: c.Query("status")}, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	invoices, total, err := model.ListInvoices(model.InvoiceQuery{UserId: c.GetInt("id"), SiteID: middleware.CurrentSubsiteID(c), Status: c.Query("status")}, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -119,7 +125,7 @@ func GetUserInvoice(c *gin.Context) {
 		return
 	}
 	model.ExpireStaleInvoices()
-	invoice, err := model.GetUserInvoice(c.GetInt("id"), id)
+	invoice, err := model.GetUserInvoice(c.GetInt("id"), middleware.CurrentSubsiteID(c), id)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -156,7 +162,7 @@ func resolveInvoicePayMethod(paymentMethod, gateway string) (method string, site
 // startInvoiceTaxPayment builds the Epay checkout for an application that
 // waits for payment. The amount is the tax itself, in CNY, without the
 // gateway's top-up unit price.
-func startInvoiceTaxPayment(invoice *model.Invoice) (string, map[string]string, error) {
+func startInvoiceTaxPayment(c *gin.Context, invoice *model.Invoice) (string, map[string]string, error) {
 	if invoice.TaxTradeNo == nil || *invoice.TaxTradeNo == "" {
 		return "", nil, common.NewMessage("Failed to start payment")
 	}
@@ -171,6 +177,14 @@ func startInvoiceTaxPayment(invoice *model.Invoice) (string, map[string]string, 
 	returnUrl, err := url.Parse(paymentReturnPath("/invoice?pay=return"))
 	if err != nil {
 		return "", nil, common.NewMessage("Callback URL configuration error")
+	}
+	if invoice.SiteID > 0 {
+		site, ok := model.GetSubsiteRequest(c.Request.Context())
+		if !ok || site.Site == nil || site.Site.ID != invoice.SiteID || site.Host == "" ||
+			notifyUrl.Scheme != "https" || notifyUrl.Hostname() == "" || notifyUrl.User != nil || notifyUrl.RawQuery != "" || notifyUrl.Fragment != "" {
+			return "", nil, common.NewMessage("Callback URL configuration error")
+		}
+		returnUrl = &url.URL{Scheme: "https", Host: site.Host, Path: "/invoice", RawQuery: "pay=return"}
 	}
 	uri, params, err := client.Purchase(&epay.PurchaseArgs{
 		Type:           invoice.TaxPaymentMethod,
@@ -189,8 +203,8 @@ func startInvoiceTaxPayment(invoice *model.Invoice) (string, map[string]string, 
 }
 
 func CreateInvoice(c *gin.Context) {
-	if !operation_setting.GetInvoiceSetting().Enabled {
-		common.ApiErrorT(c, "The invoice center is not enabled")
+	if !invoiceApplicationsEnabled(c) {
+		common.ApiError(c, model.ErrInvoiceDisabled)
 		return
 	}
 	var input model.InvoiceInput
@@ -203,8 +217,9 @@ func CreateInvoice(c *gin.Context) {
 		return
 	}
 	userId := c.GetInt("id")
+	siteID := middleware.CurrentSubsiteID(c)
 	model.ExpireStaleInvoices()
-	quote, err := model.QuoteInvoice(userId, input.Orders, input.InvoiceType)
+	quote, err := model.QuoteInvoice(userId, siteID, input.Orders, input.InvoiceType)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -227,7 +242,7 @@ func CreateInvoice(c *gin.Context) {
 		}
 	}
 
-	invoice, items, err := model.CreateInvoice(userId, &input)
+	invoice, items, err := model.CreateInvoice(userId, siteID, &input)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -237,10 +252,10 @@ func CreateInvoice(c *gin.Context) {
 		common.ApiSuccess(c, data)
 		return
 	}
-	uri, params, err := startInvoiceTaxPayment(invoice)
+	uri, params, err := startInvoiceTaxPayment(c, invoice)
 	if err != nil {
 		// Release the orders at once instead of holding them until timeout.
-		_ = model.CancelInvoice(userId, invoice.Id)
+		_ = model.CancelInvoice(userId, siteID, invoice.Id)
 		common.ApiError(c, err)
 		return
 	}
@@ -263,6 +278,10 @@ func PayInvoice(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if middleware.CurrentSubsiteID(c) != 0 && !invoiceApplicationsEnabled(c) {
+		common.ApiError(c, model.ErrInvoiceDisabled)
+		return
+	}
 	if !requirePaymentCompliance(c) {
 		return
 	}
@@ -272,8 +291,9 @@ func PayInvoice(c *gin.Context) {
 		return
 	}
 	userId := c.GetInt("id")
+	siteID := middleware.CurrentSubsiteID(c)
 	model.ExpireStaleInvoices()
-	invoice, err := model.GetUserInvoice(userId, id)
+	invoice, err := model.GetUserInvoice(userId, siteID, id)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -287,7 +307,7 @@ func PayInvoice(c *gin.Context) {
 		paymentMethod, gateway = invoice.TaxPaymentMethod, invoice.TaxGateway
 	}
 	if paymentMethod == model.PaymentMethodBalance {
-		if invoice, err = model.PayInvoiceTaxWithBalance(userId, id); err != nil {
+		if invoice, err = model.PayInvoiceTaxWithBalance(userId, siteID, id); err != nil {
 			common.ApiError(c, err)
 			return
 		}
@@ -299,11 +319,11 @@ func PayInvoice(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if invoice, err = model.NewInvoiceTaxPaymentAttempt(userId, id, method, site); err != nil {
+	if invoice, err = model.NewInvoiceTaxPaymentAttempt(userId, siteID, id, method, site); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	uri, params, err := startInvoiceTaxPayment(invoice)
+	uri, params, err := startInvoiceTaxPayment(c, invoice)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -316,7 +336,7 @@ func CancelInvoice(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := model.CancelInvoice(c.GetInt("id"), id); err != nil {
+	if err := model.CancelInvoice(c.GetInt("id"), middleware.CurrentSubsiteID(c), id); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -336,10 +356,10 @@ func DownloadInvoiceFile(c *gin.Context) {
 		invoice *model.Invoice
 		err     error
 	)
-	if c.GetInt("role") >= common.RoleAdminUser && !c.GetBool("use_access_token") {
+	if middleware.CurrentSubsiteID(c) == 0 && c.GetInt("role") >= common.RoleAdminUser && !c.GetBool("use_access_token") {
 		invoice, err = model.GetInvoiceById(id)
 	} else {
-		invoice, err = model.GetUserInvoice(c.GetInt("id"), id)
+		invoice, err = model.GetUserInvoice(c.GetInt("id"), middleware.CurrentSubsiteID(c), id)
 		if err == nil && invoice.Status != model.InvoiceStatusIssued {
 			err = model.ErrInvoiceNotFound
 		}
@@ -565,7 +585,7 @@ func AdminIssueInvoice(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.RecordLog(invoice.UserId, model.LogTypeSystem, common.NewMessage("Invoice application {{id}} has been issued", map[string]any{"id": invoice.Id}))
+	model.RecordSiteLog(invoice.SiteID, invoice.UserId, model.LogTypeSystem, common.NewMessage("Invoice application {{id}} has been issued", map[string]any{"id": invoice.Id}))
 	go service.NotifyInvoiceIssued(model.GetUserLanguage(invoice.UserId), invoice)
 	common.ApiSuccess(c, invoice)
 }
