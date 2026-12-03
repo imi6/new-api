@@ -72,6 +72,11 @@ function renderReferrals(
     available_commission_units: 1250000,
     owner_available_quota: 0,
     version: 3,
+    requirements: {
+      downstream_minimum: 500000,
+      upstream_minimum: 1000000,
+      rebate_groups: ['paid-group'],
+    },
   }
   const member = {
     id: 19,
@@ -143,6 +148,9 @@ it('groups settings and subsidy funds in the responsive row above individual rat
     within(funds).getByText('Commission settlement period: 7 days')
   ).toBeVisible()
   expect(within(funds).getAllByRole('listitem')).toHaveLength(4)
+  expect(screen.getByText('Invitee paid-usage threshold')).toBeVisible()
+  expect(screen.getByText('Inviter paid-usage threshold')).toBeVisible()
+  expect(screen.getByText('paid-group')).toBeVisible()
 })
 
 it('sets a personal rate with the current version and restores the site rate when cleared', async () => {
