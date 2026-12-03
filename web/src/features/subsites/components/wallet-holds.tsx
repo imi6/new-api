@@ -45,7 +45,7 @@ import { useSubsiteVerification } from '../lib/use-subsite-verification'
 import { SubsiteTable } from './subsite-table'
 import { TextField } from './text-field'
 
-type Review = { row: SubsiteWalletHold; action: 'settle' | 'release' }
+type Review = { row: SubsiteWalletHold; action: 'settle' | 'release' | 'waive' }
 
 export function SubsiteWalletHolds(props: { siteId: number }) {
   const { t, i18n } = useTranslation()
@@ -91,6 +91,14 @@ export function SubsiteWalletHolds(props: { siteId: number }) {
                 cell: (row) => formatQuotaWithCurrency(row.quota, { locale }),
               },
               {
+                id: 'expected_quota',
+                header: t('Confirmed usage quota'),
+                cell: (row) =>
+                  row.expected_quota == null
+                    ? '—'
+                    : formatQuotaWithCurrency(row.expected_quota, { locale }),
+              },
+              {
                 id: 'status',
                 header: t('Status'),
                 cell: (row) => {
@@ -110,7 +118,16 @@ export function SubsiteWalletHolds(props: { siteId: number }) {
                 id: 'actions',
                 header: t('Actions'),
                 cell: (row) =>
-                  row.can_review && (
+                  row.can_waive ? (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      disabled={query.isPlaceholderData}
+                      onClick={() => setReview({ row, action: 'waive' })}
+                    >
+                      {t('Waive shortfall')}
+                    </Button>
+                  ) : row.can_review && (
                     <div className='flex flex-wrap gap-2'>
                       {row.can_settle && (
                         <Button
@@ -167,7 +184,12 @@ function WalletHoldReview(props: {
   })
   const { row, action } = props.review
   const settling = action === 'settle'
-  const title = settling ? t('Confirm usage charge') : t('Release held quota')
+  const waive = action === 'waive'
+  const title = waive
+    ? t('Waive shortfall')
+    : settling
+      ? t('Confirm usage charge')
+      : t('Release held quota')
   const save = useMutation({
     mutationFn: async (input: z.infer<typeof schema>) => {
       if (settling && input.quota === null) {
@@ -202,9 +224,11 @@ function WalletHoldReview(props: {
           if (!open && !save.isPending) props.onClose()
         }}
         title={title}
-        description={t(
-          'Verify the upstream result for this request before resolving the hold.'
-        )}
+        description={
+          waive
+            ? t('Close the settlement and waive the amount still owed for this request.')
+            : t('Verify the upstream result for this request before resolving the hold.')
+        }
       >
         <p className='text-muted-foreground mb-3 text-sm break-all'>
           {row.reference}

@@ -116,6 +116,18 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.
 	if info.EmptyFailure && info.HasChannelMeta() && info.ChannelSetting.NoChargeEmptyFailure {
 		quota, billable = 0, false
 	}
+	subsiteSettlesUsage := false
+	if session, ok := info.Billing.(*BillingSession); ok && info.SubsiteID > 0 {
+		switch funding := session.funding.(type) {
+		case *subsiteFunding:
+			subsiteSettlesUsage = true
+		case *SubscriptionFunding:
+			subsiteSettlesUsage = funding.siteID > 0
+		}
+	}
+	if subsiteSettlesUsage {
+		info.SubsiteRecordUsage = billable
+	}
 	var admin map[string]any
 	if err := SettleBilling(ctx, info, quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
@@ -136,7 +148,7 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.
 			quota = reserved
 		}
 	}
-	if billable || quota > 0 {
+	if !subsiteSettlesUsage && (billable || quota > 0) {
 		model.RecordUserUsedQuotaAndRequestCount(info.UserId, quota, info.SubsiteID == 0 && info.BillingSource != BillingSourceSubscription, model.IsGroupRebateEligible(info.UsingGroup))
 		model.UpdateChannelUsedQuota(info.ChannelId, quota)
 	}

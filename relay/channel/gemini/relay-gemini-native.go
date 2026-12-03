@@ -32,6 +32,9 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 	if apiErr != nil {
 		return nil, apiErr
 	}
+	if info.SubsiteQuote.UsesLocalTextUsage() && len(geminiResponse.Candidates) > 0 {
+		service.SetSubsiteLocalTextUsage(info, geminiResponseUsageText(&geminiResponse))
+	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	return usage, nil
@@ -74,6 +77,7 @@ func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *rel
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
+	service.SetSubsiteLocalTextUsage(info, "")
 	return usage, nil
 }
 

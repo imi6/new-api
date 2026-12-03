@@ -457,7 +457,11 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 	})
 	info.StreamStatus.RequireTerminal()
-	return stream.Finish(c, info, err)
+	usage, finishErr := stream.Finish(c, info, err)
+	if err == nil && finishErr == nil && (stream.Done || stream.ResponseText.Len() > 0) {
+		service.SetSubsiteLocalTextUsage(info, stream.ResponseText.String())
+	}
+	return usage, finishErr
 }
 
 func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, httpResp *http.Response, data []byte) *types.NewAPIError {
@@ -559,6 +563,21 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 
 	service.IOCopyBytesGracefully(c, httpResp, responseData)
+	if info.SubsiteQuote.UsesLocalTextUsage() {
+		var output strings.Builder
+		for _, block := range claudeResponse.Content {
+			output.WriteString(block.GetText())
+			if block.Thinking != nil {
+				output.WriteString(*block.Thinking)
+			}
+			if block.Type == "tool_use" {
+				output.WriteString(block.Name)
+				arguments, _ := common.Marshal(block.Input)
+				output.Write(arguments)
+			}
+		}
+		service.SetSubsiteLocalTextUsage(info, output.String())
+	}
 	return nil
 }
 

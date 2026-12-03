@@ -85,32 +85,63 @@ func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
 	return common.QuotaFromDecimalChecked(quota)
 }
 
-// PreWssConsumeQuota charges the usage of one Realtime response and returns
-// the quota it charged.
+func subsiteRealtimeQuota(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage) int {
+	ok, quota, _ := TryTieredSettle(info, billingexpr.TokenParams{
+		P: float64(usage.InputTokens), C: float64(usage.OutputTokens), Len: float64(usage.InputTokens),
+	})
+	if !ok {
+		var clamp *common.QuotaClamp
+		quota, clamp = calculateAudioQuota(QuotaInfo{
+			InputDetails:  TokenDetails{TextTokens: usage.InputTokenDetails.TextTokens, AudioTokens: usage.InputTokenDetails.AudioTokens},
+			OutputDetails: TokenDetails{TextTokens: usage.OutputTokenDetails.TextTokens, AudioTokens: usage.OutputTokenDetails.AudioTokens},
+			ModelName:     info.GetBillingModelName(), UsePrice: info.PriceData.UsePrice,
+			ModelRatio: info.PriceData.ModelRatio, ModelPrice: info.PriceData.ModelPrice,
+			GroupRatio: info.PriceData.GroupRatioInfo.GroupRatio,
+		})
+		noteQuotaClamp(info, clamp)
+	}
+	return quota
+}
+
+// ReserveSubsiteRealtimeUsage 在转发本轮增量前按已观测用量补足预扣。
+func ReserveSubsiteRealtimeUsage(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
+	if info.RealtimeCommitUnknown {
+		return model.ErrSettlementCommitUnknown
+	}
+	if info.Billing == nil {
+		return errors.New("subsite wallet cannot reserve without a billing session")
+	}
+	quota := subsiteRealtimeQuota(info, usage)
+	if info.QuotaClamp != nil {
+		return info.QuotaClamp
+	}
+	if quota < 0 || quota > common.MaxQuota-info.RealtimeSubsiteQuota {
+		return errors.New("realtime session quota limit reached")
+	}
+	return info.Billing.ReserveBeforeSubmit(info.RealtimeSubsiteQuota + quota)
+}
+
+// PreWssConsumeQuota records one Realtime response's usage and reserves or charges it.
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) (int, error) {
 	if relayInfo.RealtimeCommitUnknown {
 		return 0, model.ErrSettlementCommitUnknown
 	}
 	if relayInfo.SubsiteID != 0 {
-		ok, quota, _ := TryTieredSettle(relayInfo, billingexpr.TokenParams{
-			P: float64(usage.InputTokens), C: float64(usage.OutputTokens), Len: float64(usage.InputTokens),
-		})
-		if !ok {
-			var clamp *common.QuotaClamp
-			quota, clamp = calculateAudioQuota(QuotaInfo{
-				InputDetails:  TokenDetails{TextTokens: usage.InputTokenDetails.TextTokens, AudioTokens: usage.InputTokenDetails.AudioTokens},
-				OutputDetails: TokenDetails{TextTokens: usage.OutputTokenDetails.TextTokens, AudioTokens: usage.OutputTokenDetails.AudioTokens},
-				ModelName:     relayInfo.OriginModelName, UsePrice: relayInfo.PriceData.UsePrice,
-				ModelRatio: relayInfo.PriceData.ModelRatio, ModelPrice: relayInfo.PriceData.ModelPrice,
-				GroupRatio: relayInfo.PriceData.GroupRatioInfo.GroupRatio,
-			})
-			noteQuotaClamp(relayInfo, clamp)
+		if relayInfo.Billing == nil {
+			return 0, errors.New("subsite wallet cannot reserve without a billing session")
+		}
+		quota := subsiteRealtimeQuota(relayInfo, usage)
+		if quota < 0 {
+			return 0, errors.New("realtime quota cannot be negative")
 		}
 		if quota > common.MaxQuota-relayInfo.RealtimeSubsiteQuota {
 			relayInfo.RealtimeSubsiteQuota = common.MaxQuota
 			return 0, fmt.Errorf("realtime session quota limit reached")
 		}
 		relayInfo.RealtimeSubsiteQuota += quota
+		if relayInfo.QuotaClamp != nil {
+			return 0, relayInfo.QuotaClamp
+		}
 		if err := relayInfo.Billing.ReserveBeforeSubmit(relayInfo.RealtimeSubsiteQuota); err != nil {
 			return 0, err
 		}
@@ -283,14 +314,16 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
 	}
-	quota, settlementAdmin := settleUsageQuota(ctx, relayInfo, nil, quota, totalTokens != 0)
-
+	charged, settlementAdmin := settleUsageQuota(ctx, relayInfo, nil, quota, totalTokens != 0)
 	logModel := modelName
 	logContent = append(logContent, extraContent...)
 	other := GenerateWssOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
+	}
+	if relayInfo.SubsiteID != 0 {
+		charged = subsiteLoggedQuota(other, relayInfo, settlementAdmin != nil, quota)
 	}
 	other.MergeAdmin(settlementAdmin)
 	attachQuotaSaturation(ctx, relayInfo, other)
@@ -300,7 +333,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		CompletionTokens: usage.OutputTokens,
 		ModelName:        logModel,
 		TokenName:        tokenName,
-		Quota:            quota,
+		Quota:            charged,
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),
@@ -426,14 +459,16 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
 	}
-	quota, settlementAdmin := settleUsageQuota(ctx, relayInfo, usage, quota, totalTokens != 0 || fixedPriceBilling)
-
+	charged, settlementAdmin := settleUsageQuota(ctx, relayInfo, usage, quota, totalTokens != 0 || fixedPriceBilling)
 	logModel := billingModelName
 	logContent = append(logContent, extraContent...)
 	other := GenerateAudioOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
+	}
+	if relayInfo.SubsiteID != 0 {
+		charged = subsiteLoggedQuota(other, relayInfo, settlementAdmin != nil, quota)
 	}
 	other.MergeAdmin(settlementAdmin)
 	attachQuotaSaturation(ctx, relayInfo, other)
@@ -443,7 +478,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		CompletionTokens: usage.CompletionTokens,
 		ModelName:        logModel,
 		TokenName:        tokenName,
-		Quota:            quota,
+		Quota:            charged,
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),

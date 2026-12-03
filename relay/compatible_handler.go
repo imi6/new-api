@@ -199,7 +199,7 @@ func doTextRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.
 // 由 service.settleUsageQuota 统一决定实际扣款并处理预扣额度。
 func consumeChatQuota(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) {
 	hasAudio := usage.CompletionTokenDetails.AudioTokens > 0 || usage.PromptTokensDetails.AudioTokens > 0
-	if hasAudio && (ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName)) {
+	if !info.SubsiteQuote.UsesLocalTextUsage() && hasAudio && (ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName)) {
 		service.PostAudioConsumeQuota(c, info, usage, nil)
 		return
 	}

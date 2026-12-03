@@ -49,6 +49,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
+	if info.SubsiteQuote.UsesLocalTextUsage() {
+		service.SetSubsiteLocalTextUsage(info, service.SubsiteResponsesOutputText(responsesResponse))
+	}
 	return info.Generation.Usage, nil
 }
 
