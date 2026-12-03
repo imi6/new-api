@@ -111,6 +111,7 @@ export type SubsiteApplicationFeePolicy = SubsiteApplicationFee & {
 }
 export type SubsiteApplicationOffer = SubsiteApplicationFee & {
   verified_paid_quota: number
+  total_paid_quota?: number
   charge_quota: number
   can_apply: boolean
 }
