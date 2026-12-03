@@ -19,14 +19,15 @@ type SubsiteReferralUserRate struct {
 }
 
 type SubsiteReferralSettings struct {
-	Authorized               bool  `json:"authorized"`
-	Enabled                  bool  `json:"enabled"`
-	RateBPS                  *int  `json:"rate_bps"`
-	BaseRateBPS              int   `json:"base_rate_bps"`
-	MaxRateBPS               int   `json:"max_rate_bps"`
-	Version                  int64 `json:"version"`
-	AvailableCommissionUnits int64 `json:"available_commission_units"`
-	OwnerAvailableQuota      int   `json:"owner_available_quota"`
+	Requirements             SubsiteReferralRequirements `json:"requirements"`
+	Authorized               bool                        `json:"authorized"`
+	Enabled                  bool                        `json:"enabled"`
+	RateBPS                  *int                        `json:"rate_bps"`
+	BaseRateBPS              int                         `json:"base_rate_bps"`
+	MaxRateBPS               int                         `json:"max_rate_bps"`
+	Version                  int64                       `json:"version"`
+	AvailableCommissionUnits int64                       `json:"available_commission_units"`
+	OwnerAvailableQuota      int                         `json:"owner_available_quota"`
 }
 
 type SubsiteReferralUpdate struct {
@@ -42,14 +43,17 @@ type SubsiteReferralMember struct {
 }
 
 type SubsiteReferralSummary struct {
-	Enabled          bool   `json:"enabled"`
-	EffectiveRateBPS int    `json:"effective_rate_bps"`
-	InviteCode       string `json:"invite_code"`
-	Invitees         int64  `json:"invitees"`
-	CreditedQuota    int64  `json:"credited_quota"`
-	PendingQuota     int64  `json:"pending_quota"`
-	FrozenQuota      int64  `json:"frozen_quota"`
-	UnrecoveredQuota int64  `json:"unrecovered_quota"`
+	Requirements               SubsiteReferralRequirements `json:"requirements"`
+	OwnPaidQuota               int                         `json:"own_paid_quota"`
+	WeeklyRebateAvailableQuota int                         `json:"weekly_rebate_available_quota"`
+	Enabled                    bool                        `json:"enabled"`
+	EffectiveRateBPS           int                         `json:"effective_rate_bps"`
+	InviteCode                 string                      `json:"invite_code"`
+	Invitees                   int64                       `json:"invitees"`
+	CreditedQuota              int64                       `json:"credited_quota"`
+	PendingQuota               int64                       `json:"pending_quota"`
+	FrozenQuota                int64                       `json:"frozen_quota"`
+	UnrecoveredQuota           int64                       `json:"unrecovered_quota"`
 }
 
 type SubsiteReferralRecord struct {
@@ -188,12 +192,13 @@ func GetOwnedSubsiteReferralSettings(ctx context.Context, siteID, actorID int) (
 	}
 	authorized := site.MixedRebates && policy.referralBudgetAuthorized() && common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false)
 	settings := &SubsiteReferralSettings{
-		Authorized:  authorized,
-		Enabled:     authorized && policy.referralsEnabled(),
-		RateBPS:     policy.ReferralRateBPS,
-		BaseRateBPS: SubsitePlatformRebateBPS(),
-		MaxRateBPS:  maxSubsiteReferralRateBPS,
-		Version:     policy.Version,
+		Requirements: subsiteReferralRequirements(),
+		Authorized:   authorized,
+		Enabled:      authorized && policy.referralsEnabled(),
+		RateBPS:      policy.ReferralRateBPS,
+		BaseRateBPS:  SubsitePlatformRebateBPS(),
+		MaxRateBPS:   maxSubsiteReferralRateBPS,
+		Version:      policy.Version,
 	}
 	if !authorized {
 		return settings, nil
@@ -320,12 +325,27 @@ func GetSubsiteReferralSummary(ctx context.Context, site *Subsite, userID int, c
 	if err != nil {
 		return nil, err
 	}
-	summary := SubsiteReferralSummary{Enabled: commerceEnabled && policy.ReferralsEnabled(site)}
+	summary := SubsiteReferralSummary{
+		Enabled:      commerceEnabled && policy.ReferralsEnabled(site),
+		Requirements: subsiteReferralRequirements(),
+	}
 	if summary.Enabled {
 		summary.InviteCode = user.AffCode
 		summary.EffectiveRateBPS, err = effectiveSubsiteReferralRate(db, policy, userID, SubsitePlatformRebateBPS())
 		if err != nil {
 			return nil, err
+		}
+		now, windowStart := common.GetTimestamp(), affiliateRebateWindowStart()
+		total, recent, err := subsiteReferralPaidConsumption(db, site.ID, userID, windowStart, now)
+		if err != nil {
+			return nil, err
+		}
+		summary.OwnPaidQuota = total
+		if total >= summary.Requirements.UpstreamMinimum {
+			summary.WeeklyRebateAvailableQuota, err = subsiteReferralWeeklyAllowance(db, site.ID, userID, summary.EffectiveRateBPS, recent, windowStart, now)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := db.Model(&User{}).Where("home_site_id = ? AND inviter_id = ?", site.ID, userID).Count(&summary.Invitees).Error; err != nil {

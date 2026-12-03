@@ -154,8 +154,13 @@ func ReconcileDueSubsiteCommissions(ctx context.Context) error {
 	var failures []error
 	for lastSite := 0; ; {
 		var siteIDs []int
-		err := DB.WithContext(ctx).Model(&SubsiteCommissionEntry{}).
-			Where("site_id > ? AND confirmed_at = 0 AND frozen_at = 0 AND available_at <= ?", lastSite, now).
+		db := DB.WithContext(ctx)
+		sites := db.Model(&Subsite{}).Select("id")
+		deferred := db.Model(&SubsiteInvitationRebate{}).Select("hold_id").
+			Where("eligibility_check_at > 0 AND eligibility_check_at <= ? AND finished_at = 0", now)
+		err := db.Model(&SubsiteCommissionEntry{}).
+			Where("site_id > ? AND site_id IN (?) AND frozen_at = 0", lastSite, sites).
+			Where("((confirmed_at = 0 AND available_at <= ?) OR (confirmed_at > 0 AND hold_id IN (?)))", now, deferred).
 			Distinct("site_id").Order("site_id ASC").Limit(50).Pluck("site_id", &siteIDs).Error
 		if err != nil {
 			return errors.Join(append(failures, err)...)
@@ -171,7 +176,10 @@ func ReconcileDueSubsiteCommissions(ctx context.Context) error {
 				if err := lockForUpdate(tx).Select("id", "owner_id").First(&site, siteID).Error; err != nil {
 					return err
 				}
-				return refreshSubsiteCommissions(tx, site.ID, site.OwnerID, now, walletChanges)
+				if err := refreshSubsiteCommissions(tx, site.ID, site.OwnerID, now, walletChanges); err != nil {
+					return err
+				}
+				return refreshDeferredSubsiteRebates(tx, site.ID, now, walletChanges)
 			})
 			walletChanges.invalidate()
 			if err != nil {
@@ -179,6 +187,33 @@ func ReconcileDueSubsiteCommissions(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// refreshDeferredSubsiteRebates 在分润确认后单独复查待满足消费门槛的返利。
+func refreshDeferredSubsiteRebates(tx *gorm.DB, siteID int, now int64, walletChanges subsiteRebateWalletChanges) error {
+	var entries []SubsiteCommissionEntry
+	commissions := tx.NamingStrategy.TableName("SubsiteCommissionEntry")
+	rebates := tx.NamingStrategy.TableName("SubsiteInvitationRebate")
+	if err := tx.Table(rebates+" AS r").Select("c.*").
+		Joins("JOIN "+commissions+" AS c ON c.hold_id = r.hold_id AND c.site_id = r.site_id").
+		Where("r.site_id = ? AND r.eligibility_check_at > 0 AND r.eligibility_check_at <= ? AND r.finished_at = 0", siteID, now).
+		Where("c.confirmed_at > 0 AND c.frozen_at = 0").
+		Order("r.eligibility_check_at ASC, r.hold_id ASC").Limit(100).Scan(&entries).Error; err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		_, ready, err := grantSubsiteRebateTx(tx, &entry, 0, now, walletChanges)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			if err := tx.Model(&SubsiteInvitationRebate{}).Where("hold_id = ? AND finished_at = 0", entry.HoldID).
+				Update("eligibility_check_at", now+subsiteReferralEligibilityRetrySeconds).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func GetSubsiteCommissionSummary(siteID, ownerID int) (*SubsiteCommissionSummary, error) {
