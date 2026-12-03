@@ -34,6 +34,7 @@ import { AFFILIATE_CASH_QUERY_KEY } from '@/features/affiliate-cash/api'
 import { formatUAmount } from '@/features/affiliate-cash/lib/amount'
 import { useAffiliateCash } from '@/features/affiliate-cash/lib/use-affiliate-cash'
 import { subsites } from '@/features/subsites/api'
+import { SubsiteReferralRequirementsCard } from '@/features/subsites/components/referral-requirements'
 import {
   getAffiliateCode,
   getAffiliateRebate,
@@ -147,7 +148,7 @@ function SubsiteReferralPage(props: {
                 <p className='text-muted-foreground text-sm'>
                   {data.enabled
                     ? t(
-                        'Eligible paid consumption earns rebates credited automatically to your subsite wallet after settlement.'
+                        'Settled rebates are credited automatically to your subsite wallet when you meet the paid-usage threshold and the full rebate fits within your available limit.'
                       )
                     : t('Referral rebate is disabled')}
                 </p>
@@ -159,7 +160,7 @@ function SubsiteReferralPage(props: {
                     {t('Your current rebate rate is 0%.')}
                   </p>
                 )}
-              <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3'>
+              <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'>
                 <StatCard
                   icon={<User size={16} />}
                   label={t('Invited users')}
@@ -192,12 +193,40 @@ function SubsiteReferralPage(props: {
                   label={t('Unrecovered rebate')}
                   value={formatQuota(data.unrecovered_quota)}
                 />
+                {!props.afterSalesOnly && data.own_paid_quota != null && (
+                  <StatCard
+                    icon={<Wallet size={16} />}
+                    label={t('Your cumulative paid consumption')}
+                    value={formatQuota(data.own_paid_quota)}
+                  />
+                )}
+                {!props.afterSalesOnly &&
+                  data.weekly_rebate_available_quota != null && (
+                    <StatCard
+                      icon={<Clock size={16} />}
+                      label={t('Remaining 7-day automatic rebate limit')}
+                      value={formatQuota(data.weekly_rebate_available_quota)}
+                    />
+                  )}
               </div>
               <p className='text-muted-foreground text-xs'>
                 {t(
                   'Pending and frozen amounts are estimates. Rebates already spent before a reversal are shown as unrecovered.'
                 )}
               </p>
+              {!props.afterSalesOnly &&
+                data.weekly_rebate_available_quota != null && (
+                  <p className='text-muted-foreground text-xs'>
+                    {t(
+                      'The remaining automatic rebate limit equals your paid consumption over the last 7 calendar days multiplied by your current rate, less rebates credited in that period.'
+                    )}
+                  </p>
+                )}
+              {!props.afterSalesOnly && data.requirements && (
+                <SubsiteReferralRequirementsCard
+                  requirements={data.requirements}
+                />
+              )}
               {inviteLink && (
                 <Card>
                   <CardContent className='grid gap-3'>
