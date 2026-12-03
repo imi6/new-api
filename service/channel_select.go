@@ -117,6 +117,10 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
+	if RequestUsesSubsiteSupplyGroup(param.Ctx, param.TokenGroup) {
+		channel, err := selectSubsiteSupplyChannel(param)
+		return channel, param.TokenGroup, err
+	}
 	filters := GetChannelConstraints(param.Ctx).Filters
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
 
@@ -302,6 +306,16 @@ type ChannelSelectError struct {
 // filters. The group the channel was chosen from is returned for auto-group
 // callers. The caller still applies SetupContextForSelectedChannel.
 func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam) (*model.Channel, string, *ChannelSelectError) {
+	if RequestUsesSubsiteSupplyGroup(c, retry.TokenGroup) {
+		channel, err := selectSubsiteSupplyChannel(retry)
+		if err != nil || channel == nil {
+			return nil, retry.TokenGroup, &ChannelSelectError{
+				StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
+				NoAvailableChannel: true,
+			}
+		}
+		return channel, retry.TokenGroup, nil
+	}
 	constraints := GetChannelConstraints(c)
 	if pin, found, overridden := constraints.ResolvedPin(); found {
 		for _, lost := range overridden {

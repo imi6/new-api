@@ -122,7 +122,11 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 			ApplyResponsesUsage(a.usage, event.Response.Usage)
 			if a.outputText.Len() == 0 {
 				// Some upstreams carry the output only on the terminal event.
-				a.outputText.WriteString(relayconvert.ExtractOutputTextFromResponses(event.Response))
+				if a.info.SubsiteQuote.UsesLocalTextUsage() {
+					a.outputText.WriteString(SubsiteResponsesOutputText(event.Response))
+				} else {
+					a.outputText.WriteString(relayconvert.ExtractOutputTextFromResponses(event.Response))
+				}
 			}
 		}
 		// Vendor counts are cumulative on the terminal event and replace the
@@ -146,6 +150,10 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		// Every delta kind here is generated output that upstream bills as
 		// output tokens, so all of them feed the missing-usage estimate.
 		a.outputText.WriteString(event.Delta)
+	case "response.custom_tool_call_input.delta":
+		if a.info.SubsiteQuote.UsesLocalTextUsage() {
+			a.outputText.WriteString(event.Delta)
+		}
 	case dto.ResponsesOutputTypeItemDone:
 		if event.Item == nil {
 			return
@@ -188,7 +196,34 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 	if a.usage.BillingUsage != nil {
 		a.usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(a.usage.BillingUsage, a.usage.CompletionTokens)
 	}
+	if a.outputText.Len() > 0 || a.started && !a.info.StreamStatus.ResponseFailed() {
+		SetSubsiteLocalTextUsage(a.info, a.outputText.String())
+	}
 	return a.usage
+}
+
+func SubsiteResponsesOutputText(response *dto.OpenAIResponsesResponse) string {
+	var text strings.Builder
+	for _, item := range response.Output {
+		for _, part := range item.Content {
+			text.WriteString(part.Text)
+		}
+		for _, summary := range item.Summary {
+			text.WriteString(summary.Text)
+		}
+		if item.Type == "function_call" || item.Type == "custom_tool_call" {
+			text.WriteString(item.Name)
+			for _, value := range [][]byte{item.Arguments, item.Input} {
+				var input string
+				if common.Unmarshal(value, &input) == nil {
+					text.WriteString(input)
+				} else {
+					text.Write(value)
+				}
+			}
+		}
+	}
+	return text.String()
 }
 
 // ObserveResponsesOutcome records the protocol outcome of one Responses event

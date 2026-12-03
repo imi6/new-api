@@ -98,11 +98,23 @@ func ListSubsiteWithdrawals(c *gin.Context) {
 	if siteID == 0 {
 		return
 	}
-	query := model.DB.Where("site_id = ?", siteID)
+	ownerID := 0
 	if c.FullPath() == "/api/subsites/:id/owner/withdrawals" {
-		query = query.Where("site_id IN (?)", model.DB.Model(&model.Subsite{}).Select("id").Where("owner_id = ?", c.GetInt("id")))
+		ownerID = c.GetInt("id")
+		if ownerID <= 0 {
+			subsiteError(c, model.ErrSubsiteInvalid)
+			return
+		}
 	}
-	listSubsiteRows[model.SubsiteWithdrawal](c, query)
+	page := affiliateCashPage(c)
+	rows, total, err := model.ListSubsiteWithdrawals(siteID, ownerID, page)
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	page.SetTotal(int(total))
+	page.SetItems(rows)
+	common.ApiSuccess(c, page)
 }
 
 func PreviewSubsiteWithdrawal(c *gin.Context) {
@@ -129,7 +141,7 @@ func GetSubsiteWithdrawalConfig(c *gin.Context) {
 		return
 	}
 	var site model.Subsite
-	if err := model.DB.Select("id", "withdrawals_enabled").Where("id = ? AND owner_id = ?", siteID, c.GetInt("id")).First(&site).Error; err != nil {
+	if err := model.DB.Select("id", "status", "withdrawals_enabled").Where("id = ? AND owner_id = ?", siteID, c.GetInt("id")).First(&site).Error; err != nil {
 		subsiteError(c, err)
 		return
 	}
@@ -138,7 +150,7 @@ func GetSubsiteWithdrawalConfig(c *gin.Context) {
 		subsiteError(c, err)
 		return
 	}
-	config.WithdrawalEnabled = config.WithdrawalEnabled && site.WithdrawalsEnabled
+	config.WithdrawalEnabled = config.WithdrawalEnabled && site.AllowsCommissionWithdrawals()
 	common.ApiSuccess(c, config)
 }
 

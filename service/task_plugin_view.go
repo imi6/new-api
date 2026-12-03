@@ -1,6 +1,9 @@
 package service
 
 import (
+	"context"
+	"time"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
@@ -16,12 +19,24 @@ func BuildTaskPluginView(task *model.Task) (dto.TaskView, error) {
 	view := dto.TaskView{
 		TaskID:     task.TaskID,
 		Platform:   string(task.Platform),
-		Status:     string(task.Status),
-		Progress:   task.Progress,
+		Status:     string(task.ClientStatus()),
+		Progress:   task.ClientProgress(),
 		FailReason: task.FailReason,
 		CreatedAt:  createdAt,
 		UpdatedAt:  task.UpdatedAt,
 		FinishedAt: task.FinishTime,
+	}
+	if task.SubsiteResultAwaitingSettlement() {
+		view.FailReason = ""
+		view.FinishedAt = 0
+	}
+	if task.SubsiteResultWithheld() || task.IsResultDiscarded() && task.SubsiteResultExpiresAt > 0 {
+		return view, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := task.LoadSubsiteTaskResult(ctx); err != nil {
+		return dto.TaskView{}, err
 	}
 	if len(task.Data) > 0 {
 		if err := common.Unmarshal(task.Data, &view.Data); err != nil {

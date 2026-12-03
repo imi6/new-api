@@ -115,6 +115,10 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 			return
 		}
 	}
+	if task.SubsiteSettlementPending && task.Status == model.TaskStatusSuccess {
+		respondPendingSubsiteTask(c, task)
+		return
+	}
 	if task.Status == model.TaskStatusFailure {
 		reason := strings.TrimSpace(task.FailReason)
 		if reason == "" {
@@ -208,6 +212,18 @@ func waitTaskPluginImageTask(c *gin.Context, task *model.Task, deps pluginProtoc
 			return nil
 		}
 	}
+}
+
+func respondPendingSubsiteTask(c *gin.Context, task *model.Task) {
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusConflict, gin.H{
+		"task_id": task.TaskID,
+		"status":  task.ClientStatus(),
+		"error": gin.H{
+			"code":    "task_settlement_pending",
+			"message": "The task result is waiting for billing settlement.",
+		},
+	})
 }
 
 // pollTaskPluginImageTask runs one poll round for a single task through the

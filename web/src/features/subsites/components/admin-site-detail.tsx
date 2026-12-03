@@ -186,7 +186,8 @@ function SitePolicy(props: {
       toast.success(t('Saved successfully'))
     },
   })
-  const readOnly = props.site.status === 'closed' || update.isPending
+  const closed = props.site.status === 'closed'
+  const readOnly = closed || update.isPending
   const actionLabels = {
     active: t('Activate subsite'),
     suspended: t('Suspend subsite'),
@@ -239,8 +240,16 @@ function SitePolicy(props: {
           <RemoveSubsiteActions {...props} />
         </div>
         <Form {...form}>
-          <form onSubmit={form.handleSubmit((input) => update.mutate(input))}>
-            <fieldset disabled={readOnly} className='grid gap-4'>
+          <form
+            onSubmit={form.handleSubmit((input) =>
+              update.mutate(
+                closed
+                  ? { withdrawals_enabled: input.withdrawals_enabled }
+                  : input
+              )
+            )}
+          >
+            <fieldset disabled={update.isPending} className='grid gap-4'>
               <div className='grid gap-4 sm:grid-cols-2'>
                 <TextField
                   control={form.control}
@@ -248,6 +257,7 @@ function SitePolicy(props: {
                   label={t('Settlement period (days)')}
                   type='number'
                   required
+                  disabled={closed}
                 />
                 <TextField
                   control={form.control}
@@ -255,6 +265,7 @@ function SitePolicy(props: {
                   label={t('Commission (basis points)')}
                   type='number'
                   required
+                  disabled={closed}
                 />
               </div>
               <div className='grid gap-4 sm:grid-cols-2'>
@@ -264,6 +275,7 @@ function SitePolicy(props: {
                   label={t('Daily operating limit (millionths of USD)')}
                   type='number'
                   required
+                  disabled={closed}
                 />
                 <TextField
                   control={form.control}
@@ -271,6 +283,7 @@ function SitePolicy(props: {
                   label={t('Maximum quota per redemption code')}
                   type='number'
                   required
+                  disabled={closed}
                 />
               </div>
               <FormField
@@ -282,7 +295,7 @@ function SitePolicy(props: {
                       <Switch
                         checked={field.value}
                         onCheckedChange={field.onChange}
-                        disabled={readOnly}
+                        disabled={update.isPending}
                       />
                     </FormControl>
                     <FormLabel>{t('Allow commission withdrawals')}</FormLabel>
@@ -306,7 +319,14 @@ function SitePolicy(props: {
                 )}
               />
               <div>
-                <Button type='submit' disabled={!form.formState.isDirty}>
+                <Button
+                  type='submit'
+                  disabled={
+                    closed
+                      ? !form.formState.dirtyFields.withdrawals_enabled
+                      : !form.formState.isDirty
+                  }
+                >
                   {t('Save changes')}
                 </Button>
               </div>

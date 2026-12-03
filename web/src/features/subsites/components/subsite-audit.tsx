@@ -54,6 +54,7 @@ export function SubsiteAuditPanel({
     opening_revoke: t('Revoke opening and allow reapplication'),
     brand_update: t('Branding'),
     policy_update: t('Subsite policy'),
+    withdrawal_policy: t('Allow commission withdrawals'),
     groups_update: t('Group pricing'),
     supply_group_create: t('Create self-operated group'),
     supply_group_update: t('Edit self-operated group'),
@@ -91,6 +92,8 @@ export function SubsiteAuditPanel({
     owner_transfer: t('Change subsite owner'),
     subscription_settlement_retry: t('Retry settlement'),
     subscription_settlement_waive: t('Waive shortfall'),
+    subscription_refund_failed: t('Confirm failure and retry'),
+    wallet_hold_waive: t('Waive shortfall'),
     usage_correction: t('Correct usage charge'),
   }
 
@@ -112,7 +115,16 @@ export function SubsiteAuditPanel({
               {
                 id: 'action',
                 header: t('Operation'),
-                cell: (row) => actions[row.action] ?? row.action,
+                cell: (row) => (
+                  <div className='space-y-1'>
+                    <div>{actions[row.action] ?? row.action}</div>
+                    {admin && row.payment_evidence && (
+                      <div className='text-muted-foreground text-xs break-all'>
+                        {t('Payment evidence')} · {row.payment_evidence}
+                      </div>
+                    )}
+                  </div>
+                ),
               },
               {
                 id: 'actor',

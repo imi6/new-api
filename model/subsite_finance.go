@@ -28,6 +28,7 @@ type SubsiteWallet struct {
 	Available int `json:"available" gorm:"type:bigint;not null"`
 	// 赠金独立于普通钱包，分销消费、团队转账和退款只能使用普通余额。
 	BonusAvailable int `json:"bonus_available" gorm:"type:bigint;not null;default:0"`
+	BonusHeld      int `json:"-" gorm:"type:bigint;not null;default:0"`
 	Held           int `json:"held" gorm:"type:bigint;not null"`
 	Disputed       int `json:"disputed" gorm:"-"`
 }
@@ -74,6 +75,7 @@ type SubsiteWalletHold struct {
 	Reference            string `gorm:"size:100;not null;uniqueIndex"`
 	Status               string `gorm:"size:16;not null"`
 	InitialQuota         int    `gorm:"type:bigint;not null"`
+	BonusOnly            bool   `gorm:"not null;default:false"`
 	Quota                int    `gorm:"type:bigint;not null"`
 	OwnerID              int    `gorm:"not null"`
 	SettlementDays       int    `gorm:"not null"`
@@ -123,6 +125,8 @@ type SubsiteUsageSettlement struct {
 	RetailRatio, FloorRatio      float64
 	TokenID                      int
 	TaskID                       int64 `json:"task_id,omitempty"`
+	TrackUsage                   bool  `json:"track_usage,omitempty"`
+	ChannelID                    int   `json:"channel_id,omitempty"`
 }
 
 func validSubsiteFinancialReference(ref string) bool {
@@ -311,7 +315,12 @@ func ReserveSubsiteQuota(siteID, userID int, reference string, quota, teamID, to
 		return ErrSubsiteInvalidFinance
 	}
 	var pricingSnapshot string
+	var selfOperated, bonusOnly bool
 	if len(quote) > 0 {
+		selfOperated, bonusOnly = quote[0].SelfOperated, quote[0].BonusOnly
+		if bonusOnly && (!selfOperated || teamID != 0) {
+			return ErrSubsiteInvalidFinance
+		}
 		body, err := common.Marshal(quote[0])
 		if err != nil {
 			return err
@@ -342,7 +351,7 @@ func ReserveSubsiteQuota(siteID, userID int, reference string, quota, teamID, to
 		var hold SubsiteWalletHold
 		err = tx.Where("reference = ?", reference).First(&hold).Error
 		if err == nil {
-			if hold.SiteID != siteID || hold.UserID != userID || hold.TeamID != teamID || hold.TokenID != tokenID || hold.InitialQuota != quota || hold.Status != "held" {
+			if hold.SiteID != siteID || hold.UserID != userID || hold.TeamID != teamID || hold.TokenID != tokenID || hold.InitialQuota != quota || hold.Status != "held" || hold.BonusOnly != bonusOnly {
 				return ErrSubsiteFinanceConflict
 			}
 			return nil
@@ -356,7 +365,8 @@ func ReserveSubsiteQuota(siteID, userID int, reference string, quota, teamID, to
 		if err := checkSubsiteWalletMember(tx, siteID, userID, true); err != nil {
 			return err
 		}
-		open := tx.Model(&SubsiteWalletHold{}).Where("site_id = ? AND team_id = ? AND status = ? AND pending_settlement <> ''", siteID, teamID, "held")
+		open := tx.Model(&SubsiteWalletHold{}).Where("site_id = ? AND team_id = ? AND status = ? AND bonus_only = ? AND pending_settlement <> ''",
+			siteID, teamID, "held", bonusOnly)
 		if teamID == 0 {
 			open = open.Where("user_id = ?", userID)
 		}
@@ -369,8 +379,8 @@ func ReserveSubsiteQuota(siteID, userID int, reference string, quota, teamID, to
 		}
 		hold = SubsiteWalletHold{SiteID: siteID, UserID: userID, TeamID: teamID, TokenID: tokenID, Reference: reference, Status: "held", InitialQuota: quota,
 			Quota: quota, OwnerID: site.OwnerID, CommissionBPS: site.CommissionBPS, SettlementDays: site.SettlementDays, CreatedAt: common.GetTimestamp(),
-			LeaseUntil: common.GetTimestamp() + subsiteHoldLeaseSeconds, PricingSnapshot: pricingSnapshot, PendingSettlement: ""}
-		if site.MixedRebates && teamID == 0 {
+			LeaseUntil: common.GetTimestamp() + subsiteHoldLeaseSeconds, PricingSnapshot: pricingSnapshot, PendingSettlement: "", BonusOnly: bonusOnly}
+		if site.MixedRebates && teamID == 0 && !selfOperated {
 			if err := snapshotSubsiteRebateTx(tx, &hold); err != nil {
 				return err
 			}
@@ -383,7 +393,11 @@ func ReserveSubsiteQuota(siteID, userID int, reference string, quota, teamID, to
 		if err := tx.Create(&hold).Error; err != nil {
 			return err
 		}
-		if err := reserveSubsiteBatches(tx, wallet, &hold, quota); err != nil {
+		if bonusOnly {
+			if err := changeSubsiteBonusHold(tx, wallet, quota, 0); err != nil {
+				return err
+			}
+		} else if err := reserveSubsiteBatches(tx, wallet, &hold, quota); err != nil {
 			return err
 		}
 		tokenKey, err = adjustSubsiteTokenQuotaTx(tx, &hold, quota, true)
@@ -393,6 +407,24 @@ func ReserveSubsiteQuota(siteID, userID int, reference string, quota, teamID, to
 		syncSubsiteTokenQuota(tokenKey)
 	}
 	return err
+}
+
+// changeSubsiteBonusHold 调整赠金冻结，完成结算时将已用赠金直接从冻结中扣除。
+func changeSubsiteBonusHold(tx *gorm.DB, wallet *SubsiteWallet, heldDelta, consumed int) error {
+	if heldDelta == 0 && consumed == 0 {
+		return nil
+	}
+	availableDelta := -heldDelta - consumed
+	if wallet.BonusAvailable+availableDelta < 0 {
+		return ErrSubsiteInsufficientQuota
+	}
+	if wallet.BonusHeld+heldDelta < 0 {
+		return ErrSubsiteFinanceConflict
+	}
+	return tx.Model(wallet).Updates(map[string]any{
+		"bonus_available": wallet.BonusAvailable + availableDelta,
+		"bonus_held":      wallet.BonusHeld + heldDelta,
+	}).Error
 }
 
 // adjustSubsiteTokenQuotaTx 将令牌和资金预扣放到同一个主库事务。
@@ -479,6 +511,9 @@ func ResizeSubsiteQuota(siteID, userID int, reference string, quota int, quote .
 			}
 		}
 		if len(quote) > 0 {
+			if hold.BonusOnly != quote[0].BonusOnly {
+				return ErrSubsiteFinanceConflict
+			}
 			body, err := common.Marshal(quote[0])
 			if err != nil {
 				return err
@@ -493,7 +528,11 @@ func ResizeSubsiteQuota(siteID, userID int, reference string, quota int, quote .
 		if delta == 0 {
 			return nil
 		}
-		if delta >= 0 {
+		if hold.BonusOnly {
+			if err := changeSubsiteBonusHold(tx, wallet, delta, 0); err != nil {
+				return err
+			}
+		} else if delta >= 0 {
 			if err := reserveSubsiteBatches(tx, wallet, hold, delta); err != nil {
 				return err
 			}
@@ -544,29 +583,38 @@ func SettleSubsiteQuota(input SubsiteUsageSettlement) error {
 	return finishSubsiteHold(input, false)
 }
 
+// SettleOrStageSubsiteQuota 在同一站点锁内结算，余额不足时提交已确认用量。
+func SettleOrStageSubsiteQuota(input SubsiteUsageSettlement) error {
+	return applySubsiteHold(input, false, true)
+}
+
 // StageSubsiteSettlement 保留已确认的上游用量，待补扣时仍保留原占用与报价。
 func StageSubsiteSettlement(input SubsiteUsageSettlement) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
-		_, hold, err := lockSubsiteUsage(tx, input.SiteID, input.UserID, input.Reference)
-		if err != nil {
-			return err
-		}
-		if hold.TaskID != 0 && hold.TaskID != input.TaskID {
-			return ErrSubsiteFinanceConflict
-		}
-		input.TaskID = hold.TaskID
-		body, err := common.Marshal(input)
-		if err != nil {
-			return err
-		}
-		if hold.PendingSettlement == string(body) {
-			return nil
-		}
-		if hold.Status != "held" || hold.PendingSettlement != "" {
-			return ErrSubsiteFinanceConflict
-		}
-		return tx.Model(hold).Update("pending_settlement", string(body)).Error
+		return stageSubsiteSettlementTx(tx, input)
 	})
+}
+
+func stageSubsiteSettlementTx(tx *gorm.DB, input SubsiteUsageSettlement) error {
+	_, hold, err := lockSubsiteUsage(tx, input.SiteID, input.UserID, input.Reference)
+	if err != nil {
+		return err
+	}
+	if hold.TaskID != 0 && hold.TaskID != input.TaskID {
+		return ErrSubsiteFinanceConflict
+	}
+	input.TaskID = hold.TaskID
+	body, err := common.Marshal(input)
+	if err != nil {
+		return err
+	}
+	if hold.PendingSettlement == string(body) {
+		return nil
+	}
+	if hold.Status != "held" || hold.PendingSettlement != "" {
+		return ErrSubsiteFinanceConflict
+	}
+	return tx.Model(hold).Updates(map[string]any{"pending_settlement": string(body), "lease_until": 0}).Error
 }
 
 func RetrySubsiteSettlements(ctx context.Context) error {
@@ -590,7 +638,7 @@ func RetrySubsiteSettlements(ctx context.Context) error {
 				failures = append(failures, err)
 				continue
 			}
-			if err := SettleSubsiteQuota(entry); err != nil && !errors.Is(err, ErrSubsiteInsufficientQuota) {
+			if err := SettleSubsiteQuota(entry); err != nil && !errors.Is(err, ErrSubsiteInsufficientQuota) && !errors.Is(err, ErrSubsiteTokenQuota) {
 				failures = append(failures, err)
 			}
 		}
@@ -598,45 +646,61 @@ func RetrySubsiteSettlements(ctx context.Context) error {
 }
 
 func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...subsiteHoldReview) error {
+	return applySubsiteHold(input, release, false, review...)
+}
+
+func applySubsiteHold(input SubsiteUsageSettlement, release, stageOnFailure bool, review ...subsiteHoldReview) error {
 	if input.SiteID <= 0 || input.UserID <= 0 || input.Quota < 0 || input.Quota > common.MaxWalletQuota ||
 		!validSubsiteFinancialReference(input.Reference) || !validSubsiteMoney(input.FloorUnits) || !validSubsiteMoney(input.ProcurementUnits) {
 		return ErrSubsiteInvalidFinance
 	}
 	var tokenKey string
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		var site Subsite
-		if err := lockForUpdate(tx).Select("id").First(&site, input.SiteID).Error; err != nil {
-			return err
-		}
+	settle := func(tx *gorm.DB) error {
+		input := input
 		wallet, hold, err := lockSubsiteUsage(tx, input.SiteID, input.UserID, input.Reference)
 		if err != nil {
 			return err
 		}
-		if hold.TaskID != 0 && hold.TaskID != input.TaskID {
+		if len(review) == 0 && hold.TaskID != 0 && hold.TaskID != input.TaskID {
 			return ErrSubsiteFinanceConflict
 		}
 		input.TaskID = hold.TaskID
+		waive := false
 		if len(review) > 0 {
 			request := review[0]
+			waive = request.waive
 			if hold.ID != request.id {
 				return ErrSubsiteFinanceConflict
 			}
 			if hold.ReviewedBy != 0 {
 				if hold.ReviewedBy == request.actor && hold.ReviewEvidence == request.evidence &&
-					((release && hold.Status == "released") || (!release && hold.Status == "settled" && hold.Quota == input.Quota)) {
+					((release && hold.Status == "released") || (!release && hold.Status == "settled" &&
+						(waive && hold.PendingSettlement != "" || !waive && hold.PendingSettlement == "" && hold.Quota == input.Quota))) {
 					return nil
 				}
 				return ErrSubsiteFinanceConflict
 			}
-			if hold.Status != "held" || !subsiteUnknownHoldReviewable(hold, common.GetTimestamp()) {
-				return ErrSubsiteFinanceConflict
-			}
-			linked, err := hasSubsiteLegacyHoldTask(tx, hold)
-			if err != nil {
-				return err
-			}
-			if linked {
-				return ErrSubsiteFinanceConflict
+			var pending SubsiteUsageSettlement
+			if waive {
+				if hold.Status != "held" || common.UnmarshalJsonStr(hold.PendingSettlement, &pending) != nil ||
+					pending.Quota <= hold.Quota || pending.TaskID != hold.TaskID ||
+					(hold.TaskID == 0 && hold.LeaseUntil > common.GetTimestamp()) {
+					return ErrSubsiteFinanceConflict
+				}
+				input.Quota = hold.Quota
+				input.TrackUsage = pending.TrackUsage
+				input.ChannelID = pending.ChannelID
+			} else {
+				if !subsiteUnknownHoldReviewable(hold, common.GetTimestamp()) {
+					return ErrSubsiteFinanceConflict
+				}
+				linked, err := hasSubsiteHoldTask(tx, hold)
+				if err != nil {
+					return err
+				}
+				if linked {
+					return ErrSubsiteFinanceConflict
+				}
 			}
 			if !release {
 				if hold.PricingSnapshot == "" {
@@ -646,10 +710,16 @@ func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...sub
 				if err := common.UnmarshalJsonStr(hold.PricingSnapshot, &quote); err != nil {
 					return err
 				}
-				input, err = SubsiteUsageForQuote(hold.SiteID, hold.UserID, hold.TokenID, hold.Reference, input.Quota, quote)
+				usage, err := SubsiteUsageForQuote(hold.SiteID, hold.UserID, hold.TokenID, hold.Reference, input.Quota, quote)
 				if err != nil {
 					return err
 				}
+				usage.TaskID, usage.TrackUsage, usage.ChannelID = input.TaskID, input.TrackUsage, input.ChannelID
+				if waive {
+					// 少收用户差额不会减少平台已发生的采购成本。
+					usage.FloorUnits, usage.ProcurementUnits = pending.FloorUnits, pending.ProcurementUnits
+				}
+				input = usage
 			}
 			if err := tx.Model(hold).Updates(map[string]any{"reviewed_by": request.actor, "review_evidence": request.evidence}).Error; err != nil {
 				return err
@@ -657,6 +727,8 @@ func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...sub
 			action := "wallet_hold_settle"
 			if release {
 				action = "wallet_hold_release"
+			} else if waive {
+				action = "wallet_hold_waive"
 			}
 			if err := tx.Create(&SubsiteAudit{SiteID: hold.SiteID, ActorID: request.actor, Action: action, SubjectID: int(hold.ID)}).Error; err != nil {
 				return err
@@ -664,6 +736,30 @@ func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...sub
 		}
 		if !release && hold.TokenID != input.TokenID {
 			return ErrSubsiteFinanceConflict
+		}
+		if hold.Status == "held" && hold.PendingSettlement != "" && !waive {
+			data, err := common.Marshal(input)
+			if err != nil {
+				return err
+			}
+			if release || string(data) != hold.PendingSettlement {
+				return ErrSubsiteFinanceConflict
+			}
+		}
+		if !release && !hold.BonusOnly && hold.TaskID == 0 && input.Quota > hold.Quota && hold.PricingSnapshot != "" {
+			var quote commonRelay.SubsiteRequestQuote
+			if err := common.UnmarshalJsonStr(hold.PricingSnapshot, &quote); err != nil {
+				return err
+			}
+			if quote.UsesLocalTextUsage() {
+				// 自营普通余额仅消耗本次已冻结的额度，按封顶金额派生入账字段。
+				usage, err := SubsiteUsageForQuote(hold.SiteID, hold.UserID, hold.TokenID, hold.Reference, hold.Quota, quote)
+				if err != nil {
+					return err
+				}
+				usage.TaskID, usage.TrackUsage, usage.ChannelID = input.TaskID, input.TrackUsage, input.ChannelID
+				input = usage
+			}
 		}
 		if hold.Status != "held" {
 			if release && hold.Status == "released" || !release && hold.Status == "settled" && hold.Quota == input.Quota &&
@@ -674,58 +770,25 @@ func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...sub
 			}
 			return ErrSubsiteFinanceConflict
 		}
-		if hold.PendingSettlement != "" {
-			data, err := common.Marshal(input)
+		if input.Quota > hold.Quota && hold.TeamID > 0 {
+			if err := checkSubsiteTeamQuota(tx, hold, input.Quota); err != nil {
+				return err
+			}
+		}
+		paidQuota := 0
+		var disputedAt int64
+		if hold.BonusOnly {
+			if input.CommissionEligible || input.FloorUnits != 0 || input.ProcurementUnits != 0 {
+				return ErrSubsiteFinanceConflict
+			}
+			if err := changeSubsiteBonusHold(tx, wallet, -hold.Quota, input.Quota); err != nil {
+				return err
+			}
+		} else {
+			paidQuota, disputedAt, err = finishSubsiteBatches(tx, wallet, hold, input.Quota)
 			if err != nil {
 				return err
 			}
-			if release || string(data) != hold.PendingSettlement {
-				return ErrSubsiteFinanceConflict
-			}
-		}
-		heldQuota := max(hold.Quota, input.Quota)
-		if err := reserveSubsiteBatches(tx, wallet, hold, heldQuota-hold.Quota); err != nil {
-			return err
-		}
-		var allocations []SubsiteWalletAllocation
-		if err := tx.Where("hold_id = ?", hold.ID).Order("batch_id ASC").Find(&allocations).Error; err != nil {
-			return err
-		}
-		remaining := input.Quota
-		paidQuota := 0
-		var disputedAt int64
-		for i := range allocations {
-			allocation := &allocations[i]
-			var batch SubsiteRechargeBatch
-			if err := lockForUpdate(tx).First(&batch, allocation.BatchID).Error; err != nil {
-				return err
-			}
-			if batch.Held < allocation.Quota || batch.SiteID != input.SiteID || batch.UserID != wallet.UserID {
-				return ErrSubsiteFinanceConflict
-			}
-			allocation.Consumed = min(remaining, allocation.Quota)
-			part := allocation.Consumed
-			if batch.Source == "payment" {
-				paidQuota += part
-				if part > 0 && batch.DisputedAt > 0 {
-					disputedAt = batch.DisputedAt
-				}
-			}
-			// 尚未清算时保留份额，佣金释放时使用实际净额。
-			if err := tx.Model(allocation).Updates(map[string]any{"consumed": part, "consumed_before": batch.Consumed}).Error; err != nil {
-				return err
-			}
-			if err := tx.Model(&batch).Updates(map[string]any{"held": batch.Held - allocation.Quota,
-				"available": batch.Available + allocation.Quota - part, "consumed": batch.Consumed + part}).Error; err != nil {
-				return err
-			}
-			remaining -= part
-		}
-		if remaining != 0 || wallet.Held < heldQuota {
-			return ErrSubsiteFinanceConflict
-		}
-		if err := tx.Model(wallet).Updates(map[string]any{"available": wallet.Available + heldQuota - input.Quota, "held": wallet.Held - heldQuota}).Error; err != nil {
-			return err
 		}
 		status := "settled"
 		if release {
@@ -738,9 +801,14 @@ func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...sub
 			"retail_ratio": input.RetailRatio, "floor_ratio": input.FloorRatio}).Error; err != nil {
 			return err
 		}
-		tokenKey, err = adjustSubsiteTokenQuotaTx(tx, hold, delta, false)
+		tokenKey, err = adjustSubsiteTokenQuotaTx(tx, hold, delta, delta > 0)
 		if err != nil {
 			return err
+		}
+		if !release && input.TrackUsage {
+			if err := recordSubsiteUsageTx(tx, input.UserID, input.ChannelID, input.Quota); err != nil {
+				return err
+			}
 		}
 		if release || !input.CommissionEligible || paidQuota == 0 || hold.OwnerID == input.UserID ||
 			(hold.CommissionBPS == 0 && !hold.RebatePlatformFunded) {
@@ -771,11 +839,82 @@ func finishSubsiteHold(input SubsiteUsageSettlement, release bool, review ...sub
 			return err
 		}
 		return recordSubsiteRebateTx(tx, hold, &commission, rebateQuota, downstreamMinimum)
-	})
-	if err == nil {
-		syncSubsiteTokenQuota(tokenKey)
 	}
-	return err
+	var settleErr error
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var site Subsite
+		if err := lockForUpdate(tx).Select("id").First(&site, input.SiteID).Error; err != nil {
+			return err
+		}
+		if !stageOnFailure {
+			return settle(tx)
+		}
+		// 保存点回滚未完成的扣费，外层事务仍持有分站锁。
+		settleErr = tx.Transaction(settle)
+		if settleErr == nil {
+			return nil
+		}
+		return stageSubsiteSettlementTx(tx, input)
+	})
+	if err != nil || settleErr != nil {
+		return errors.Join(err, settleErr)
+	}
+	syncSubsiteTokenQuota(tokenKey)
+	return nil
+}
+
+func recordSubsiteUsageTx(tx *gorm.DB, userID, channelID, quota int) error {
+	if err := applyUserQuotaUsage(tx, userID, quota, 0, 0, 1); err != nil {
+		return err
+	}
+	if channelID <= 0 || quota == 0 {
+		return nil
+	}
+	return tx.Model(&Channel{}).Where("id = ?", channelID).
+		UpdateColumn("used_quota", gorm.Expr("used_quota + ?", quota)).Error
+}
+
+func finishSubsiteBatches(tx *gorm.DB, wallet *SubsiteWallet, hold *SubsiteWalletHold, quota int) (paidQuota int, disputedAt int64, err error) {
+	heldQuota := max(hold.Quota, quota)
+	if err := reserveSubsiteBatches(tx, wallet, hold, heldQuota-hold.Quota); err != nil {
+		return 0, 0, err
+	}
+	var allocations []SubsiteWalletAllocation
+	if err := tx.Where("hold_id = ?", hold.ID).Order("batch_id ASC").Find(&allocations).Error; err != nil {
+		return 0, 0, err
+	}
+	remaining := quota
+	for i := range allocations {
+		allocation := &allocations[i]
+		var batch SubsiteRechargeBatch
+		if err := lockForUpdate(tx).First(&batch, allocation.BatchID).Error; err != nil {
+			return 0, 0, err
+		}
+		if batch.Held < allocation.Quota || batch.SiteID != hold.SiteID || batch.UserID != wallet.UserID {
+			return 0, 0, ErrSubsiteFinanceConflict
+		}
+		part := min(remaining, allocation.Quota)
+		if batch.Source == "payment" {
+			paidQuota += part
+			if part > 0 && batch.DisputedAt > 0 {
+				disputedAt = batch.DisputedAt
+			}
+		}
+		// 尚未清算时保留份额，佣金释放时使用实际净额。
+		if err := tx.Model(allocation).Updates(map[string]any{"consumed": part, "consumed_before": batch.Consumed}).Error; err != nil {
+			return 0, 0, err
+		}
+		if err := tx.Model(&batch).Updates(map[string]any{"held": batch.Held - allocation.Quota,
+			"available": batch.Available + allocation.Quota - part, "consumed": batch.Consumed + part}).Error; err != nil {
+			return 0, 0, err
+		}
+		remaining -= part
+	}
+	if remaining != 0 || wallet.Held < heldQuota {
+		return 0, 0, ErrSubsiteFinanceConflict
+	}
+	err = tx.Model(wallet).Updates(map[string]any{"available": wallet.Available + heldQuota - quota, "held": wallet.Held - heldQuota}).Error
+	return paidQuota, disputedAt, err
 }
 
 func SubsiteQuotaToMoneyUnits(quota int) (int64, error) {

@@ -79,9 +79,9 @@ func VideoProxy(c *gin.Context) {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
 	}
-	if task.Status != model.TaskStatusSuccess {
+	if task.Status != model.TaskStatusSuccess || !task.ResultRetrievable() {
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error",
-			fmt.Sprintf("Task is not completed yet, current status: %s", task.Status))
+			fmt.Sprintf("Task is not completed yet, current status: %s", task.ClientStatus()))
 		return
 	}
 

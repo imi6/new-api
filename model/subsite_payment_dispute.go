@@ -59,7 +59,11 @@ func OpenSubsitePaymentDispute(ctx context.Context, siteID, actorID int, orderNo
 		if err := lockForUpdate(tx).Where("site_id = ? AND order_no = ? AND origin_batch_id = 0 AND source = ?", siteID, orderNo, "payment").Take(&batch).Error; err != nil {
 			return err
 		}
-		if batch.DisputedAt > 0 {
+		var pending int64
+		if err := tx.Model(&SubsitePaymentDispute{}).Where("site_id = ? AND batch_id = ? AND status IN ?", siteID, batch.ID, []string{"open", "loss_review"}).Count(&pending).Error; err != nil {
+			return err
+		}
+		if pending > 0 {
 			return ErrSubsiteFinanceConflict
 		}
 		now := common.GetTimestamp()
@@ -67,14 +71,18 @@ func OpenSubsitePaymentDispute(ctx context.Context, siteID, actorID int, orderNo
 		if err := tx.Create(&dispute).Error; err != nil {
 			return err
 		}
-		if err := updateSubsiteDisputeFreezeTx(tx, siteID, batch.ID, now); err != nil {
+		frozenAt := batch.DisputedAt
+		if frozenAt == 0 {
+			frozenAt = now
+		}
+		if err := updateSubsiteDisputeFreezeTx(tx, siteID, batch.ID, frozenAt); err != nil {
 			return err
 		}
 		return tx.Create(&SubsiteAudit{SiteID: siteID, ActorID: actorID, Action: "payment_dispute_open", SubjectID: dispute.ID}).Error
 	})
 }
 
-// ResolveSubsitePaymentDispute 只在支付凭据证实无损时释放，已确认短款留待按原分配核销。
+// ResolveSubsitePaymentDispute 登记本次原币损失。无损结案保留此前核销造成的冻结。
 func ResolveSubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeID int, evidence string, lossMinor int64) error {
 	if siteID <= 0 || actorID <= 0 || disputeID <= 0 || !validSubsiteFinancialReference(evidence) || lossMinor < 0 {
 		return ErrSubsiteInvalidFinance
@@ -98,13 +106,25 @@ func ResolveSubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeI
 		if err := lockForUpdate(tx).Where("site_id = ?", siteID).First(&batch, dispute.BatchID).Error; err != nil {
 			return err
 		}
-		if lossMinor > batch.PaidMinor {
-			return ErrSubsiteInvalidFinance
-		}
 		status := "loss_review"
 		if lossMinor == 0 {
 			status = "cleared"
-			if err := updateSubsiteDisputeFreezeTx(tx, siteID, batch.ID, 0); err != nil {
+			var applied int64
+			if err := tx.Model(&SubsitePaymentDispute{}).Where("site_id = ? AND batch_id = ? AND status = ?", siteID, batch.ID, "applied").Count(&applied).Error; err != nil {
+				return err
+			}
+			if applied == 0 {
+				if err := updateSubsiteDisputeFreezeTx(tx, siteID, batch.ID, 0); err != nil {
+					return err
+				}
+			} else if err := releaseSubsiteDisputeCommissions(tx, siteID, batch.ID); err != nil {
+				return err
+			}
+		} else {
+			if err := ensureUnusedSubsitePaymentEvidenceTx(tx, siteID, batch.ID, evidence); err != nil {
+				return err
+			}
+			if err := validateSubsiteDisputeLossMinor(tx, &batch, lossMinor); err != nil {
 				return err
 			}
 		}
@@ -115,7 +135,24 @@ func ResolveSubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeI
 	})
 }
 
-// ApplySubsitePaymentDispute 核销已确认的短款。净额损失由实际清算凭证确认，单位与佣金账本一致。
+// validateSubsiteDisputeLossMinor 预留已支付及在途原路退款金额，防止同一笔实付被重复核销。
+func validateSubsiteDisputeLossMinor(tx *gorm.DB, batch *SubsiteRechargeBatch, lossMinor int64) error {
+	var applied, refunded int64
+	if err := tx.Model(&SubsitePaymentDispute{}).Where("site_id = ? AND batch_id = ? AND status = ?", batch.SiteID, batch.ID, "applied").
+		Select("COALESCE(SUM(loss_minor), 0)").Scan(&applied).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&SubsiteRefund{}).Where("site_id = ? AND batch_id = ? AND status IN ?", batch.SiteID, batch.ID, []string{"pending", "processing", "refunded"}).
+		Select("COALESCE(SUM(paid_minor), 0)").Scan(&refunded).Error; err != nil {
+		return err
+	}
+	if !validSubsiteMoney(batch.PaidMinor) || applied < 0 || refunded < 0 || applied > batch.PaidMinor || refunded > batch.PaidMinor-applied || lossMinor > batch.PaidMinor-applied-refunded {
+		return ErrSubsiteInvalidFinance
+	}
+	return nil
+}
+
+// ApplySubsitePaymentDispute 核销本次实际清算净损失，并按累计净损失重算原分配。
 func ApplySubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeID int, evidence string, netLossUnits int64) error {
 	if siteID <= 0 || actorID <= 0 || disputeID <= 0 || !validSubsiteFinancialReference(evidence) || !validSubsiteMoney(netLossUnits) {
 		return ErrSubsiteInvalidFinance
@@ -141,9 +178,14 @@ func ApplySubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeID 
 		if err := lockForUpdate(tx).Where("site_id = ?", siteID).First(&batch, dispute.BatchID).Error; err != nil {
 			return err
 		}
-		if batch.ClearedAt == 0 || batch.OriginalQuota <= 0 || batch.DisputedAt == 0 || batch.NetLossUnits != 0 || netLossUnits > batch.NetUnits {
+		if batch.ClearedAt == 0 || batch.OriginalQuota <= 0 || batch.DisputedAt == 0 || !validSubsiteMoney(batch.NetUnits) ||
+			batch.NetLossUnits < 0 || batch.NetLossUnits > batch.NetUnits || netLossUnits > batch.NetUnits-batch.NetLossUnits {
 			return ErrSubsiteFinanceConflict
 		}
+		if err := validateSubsiteDisputeLossMinor(tx, &batch, dispute.LossMinor); err != nil {
+			return err
+		}
+		totalNetLoss := batch.NetLossUnits + netLossUnits
 		var refunds []SubsiteRefund
 		if err := lockForUpdate(tx).Where("site_id = ? AND batch_id = ? AND status IN ?", siteID, batch.ID, subsiteUnresolvedRefundStatuses).
 			Order("id ASC").Find(&refunds).Error; err != nil {
@@ -163,15 +205,18 @@ func ApplySubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeID 
 			return err
 		}
 		for _, affected := range batches {
-			if affected.Held != 0 || affected.DisputedAt == 0 || affected.NetLossUnits != 0 {
+			if affected.Held != 0 || affected.DisputedAt == 0 {
 				return ErrSubsiteFinanceConflict
 			}
-			loss := netLossUnits
+			loss := totalNetLoss
 			if affected.ID != batch.ID && affected.Source == "payment" {
-				remainingNet := subsiteProportion(batch.NetUnits-netLossUnits, int64(affected.OriginalQuota), int64(batch.OriginalQuota))
+				remainingNet := subsiteProportion(batch.NetUnits-totalNetLoss, int64(affected.OriginalQuota), int64(batch.OriginalQuota))
 				loss = max(0, affected.NetUnits-remainingNet)
 			} else if affected.ID != batch.ID {
 				continue
+			}
+			if affected.NetLossUnits < 0 || loss < affected.NetLossUnits || loss > affected.NetUnits {
+				return ErrSubsiteFinanceConflict
 			}
 			if err := tx.Model(&affected).Update("net_loss_units", loss).Error; err != nil {
 				return err

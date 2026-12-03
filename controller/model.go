@@ -200,6 +200,29 @@ type modelListGroups struct {
 	ownerGroups []string
 }
 
+// requestGroupModels 使用现有适配器目录显示自营分组的候选模型，租户密钥不参与拉取。
+func requestGroupModels(c *gin.Context, groups []string) []string {
+	platformGroups := slices.DeleteFunc(slices.Clone(groups), func(group string) bool {
+		return service.RequestUsesSubsiteSupplyGroup(c, group)
+	})
+	result := service.GetGroupsEnabledModels(platformGroups)
+	for _, group := range groups {
+		if !service.RequestUsesSubsiteSupplyGroup(c, group) {
+			continue
+		}
+		quote, err := service.RequestSubsiteQuote(c, group)
+		if err != nil {
+			continue
+		}
+		for _, name := range channelId2Models[model.SubsiteSupplyRelayChannelType(quote.SupplyPlatform)] {
+			if helper.HasPriceOrRatioEntry(name) && !slices.Contains(result, name) {
+				result = append(result, name)
+			}
+		}
+	}
+	return result
+}
+
 func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	tokenGroup := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
@@ -263,7 +286,7 @@ func ListModels(c *gin.Context, modelType int) {
 			tokenModelLimit = map[string]bool{}
 		}
 	}
-	models := service.GetGroupsEnabledModels(ownerGroups)
+	models := requestGroupModels(c, ownerGroups)
 	for _, modelName := range models {
 		if modelLimitEnable {
 			matchingName := ratio_setting.RoutingMatchModelName(modelName)
@@ -365,7 +388,7 @@ func RetrieveModel(c *gin.Context, modelType int) {
 	request, _ := model.GetSubsiteRequest(c.Request.Context())
 	if request.Site != nil {
 		groups, err := getModelListGroups(c)
-		allowed := err == nil && slices.Contains(service.GetGroupsEnabledModels(groups.ownerGroups), modelId)
+		allowed := err == nil && slices.Contains(requestGroupModels(c, groups.ownerGroups), modelId)
 		if allowed && common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
 			value, _ := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
 			limits, _ := value.(map[string]bool)

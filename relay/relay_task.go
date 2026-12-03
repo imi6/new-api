@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -39,6 +40,7 @@ type TaskSubmitResult struct {
 	Quota          int
 	Immediate      *relaycommon.TaskInfo
 	PluginState    []byte
+	DeferredSSE    string
 	//PerCallPrice   types.PriceData
 }
 
@@ -78,6 +80,9 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 	if !exist {
 		return service.TaskErrorWrapperLocal(errors.New("task_origin_not_exist"), "task_not_exist", http.StatusBadRequest)
+	}
+	if originTask.SubsiteResultWithheld() {
+		return service.TaskErrorWrapperLocal(errors.New("origin task is still pending"), "task_not_ready", http.StatusConflict)
 	}
 
 	// 从原始任务推导模型名称
@@ -168,6 +173,9 @@ func ApplyChannelPin(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError
 		for _, task := range tasks {
 			if task == nil {
 				continue
+			}
+			if task.SubsiteResultWithheld() {
+				return service.TaskErrorWrapperLocal(errors.New("origin task is still pending"), "task_not_ready", http.StatusConflict)
 			}
 			refs = append(refs, relaycommon.OriginTaskRef{
 				TaskID:         task.TaskID,
@@ -388,15 +396,38 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 9. 发送请求
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		if info.SubsiteTaskSubmissionID != 0 {
+			return nil, subsiteTaskAcceptanceUnknown(c, info)
+		}
+		if errors.Is(err, channel.ErrSubsiteTaskSubmissionIntent) {
+			logger.LogWarn(c, common.LogText("could not record task submission %s: %v", info.PublicTaskID, err))
+			return nil, service.TaskErrorWrapperLocal(channel.ErrSubsiteTaskSubmissionIntent, "task_submission_intent_failed", http.StatusInternalServerError)
+		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
 	if resp == nil {
+		if info.SubsiteTaskSubmissionID != 0 {
+			return nil, subsiteTaskAcceptanceUnknown(c, info)
+		}
 		return nil, service.TaskErrorWrapperLocal(errors.New("upstream returned an empty response"), "fail_to_fetch_task", http.StatusBadGateway)
 	}
 	defer resp.Body.Close()
 	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
 	if resp.StatusCode/100 != 2 {
+		if info.SubsiteTaskSubmissionID != 0 {
+			// 超时、冲突和服务器错误不能证明上游拒绝接单。
+			if resp.StatusCode/100 != 4 || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusConflict {
+				return nil, subsiteTaskAcceptanceUnknown(c, info)
+			}
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+			defer cancel()
+			if err := model.DiscardRejectedSubsiteTaskSubmission(ctx, info.SubsiteTaskSubmissionID); err != nil {
+				logger.LogWarn(c, common.LogText("could not clear rejected task submission %s: %v", info.PublicTaskID, err))
+				return nil, subsiteTaskAcceptanceUnknown(c, info)
+			}
+			info.SubsiteTaskSubmissionID = 0
+		}
 		responseBody, _ := io.ReadAll(resp.Body)
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
 	}
@@ -405,9 +436,18 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// task barrier and billing settlement.
 	parsed, taskErr := adaptor.ParseResponse(c, resp, info)
 	if taskErr != nil {
-		return nil, taskErr
+		if info.SubsiteTaskSubmissionID != 0 && parsed != nil && parsed.UpstreamTaskID != "" && parsed.Immediate == nil {
+			logger.LogWarn(c, common.LogText("task %s has a known upstream ID with an incomplete submit snapshot", info.PublicTaskID))
+		} else if info.SubsiteTaskSubmissionID != 0 {
+			return nil, subsiteTaskAcceptanceUnknown(c, info)
+		} else {
+			return nil, taskErr
+		}
 	}
 	if parsed == nil {
+		if info.SubsiteTaskSubmissionID != 0 {
+			return nil, subsiteTaskAcceptanceUnknown(c, info)
+		}
 		return nil, service.TaskErrorWrapperLocal(errors.New("task adaptor returned an empty response"), "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
 
@@ -448,7 +488,17 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		Quota:          finalQuota,
 		Immediate:      parsed.Immediate,
 		PluginState:    parsed.PluginState,
+		DeferredSSE:    parsed.DeferredSSE,
 	}, nil
+}
+
+func subsiteTaskAcceptanceUnknown(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
+	c.Header("X-New-Api-Task-Id", info.PublicTaskID)
+	logger.LogWarn(c, common.LogText("upstream acceptance could not be verified for task %s", info.PublicTaskID))
+	err := service.TaskErrorWrapperLocal(errors.New("Upstream task acceptance could not be verified. Check the task before resubmitting."), "task_acceptance_unknown", http.StatusBadGateway)
+	err.NoRetry = true
+	err.Data = map[string]string{"task_id": info.PublicTaskID}
+	return err
 }
 
 // recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。
@@ -522,17 +572,30 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		taskResp = service.TaskErrorWrapper(err, "get_task_failed", http.StatusInternalServerError)
 		return
 	}
-	if !exist || !originTask.ResultRetrievable() {
+	if !exist || originTask.IsResultDiscarded() {
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 		return
 	}
 
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
+	if originTask.SubsiteResultWithheld() {
+		var data any = dto.TaskResponse[any]{Code: "success", Data: TaskModel2Dto(originTask)}
+		if isOpenAIVideoAPI {
+			data = originTask.ToOpenAIVideo()
+		}
+		respBody, err = common.Marshal(data)
+		if err != nil {
+			taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
+		}
+		return
+	}
 
 	// Gemini/Vertex 支持实时查询：用户 fetch 时直接从上游拉取最新状态
-	if realtimeResp := tryRealtimeFetch(originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
-		respBody = realtimeResp
-		return
+	if originTask.SiteID == 0 {
+		if realtimeResp := tryRealtimeFetch(originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
+			respBody = realtimeResp
+			return
+		}
 	}
 
 	// OpenAI Video API 格式: 走各 adaptor 的 ConvertToOpenAIVideo
@@ -707,7 +770,7 @@ func mapTaskStatusToSimple(status model.TaskStatus) string {
 }
 
 func TaskModel2Dto(task *model.Task) *dto.TaskDto {
-	return &dto.TaskDto{
+	item := &dto.TaskDto{
 		ID:         task.ID,
 		CreatedAt:  task.CreatedAt,
 		UpdatedAt:  task.UpdatedAt,
@@ -718,15 +781,24 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		ChannelId:  task.ChannelId,
 		Quota:      task.Quota,
 		Action:     constant.NormalizeTaskAction(task.Action),
-		Status:     string(task.Status),
+		Status:     string(task.ClientStatus()),
 		FailReason: task.FailReason,
 		ResultURL:  task.GetResultURL(),
 		SubmitTime: task.SubmitTime,
 		StartTime:  task.StartTime,
 		FinishTime: task.FinishTime,
-		Progress:   task.Progress,
+		Progress:   task.ClientProgress(),
 		Properties: task.Properties,
 		Username:   task.Username,
 		Data:       task.Data,
 	}
+	if task.SubsiteResultAwaitingSettlement() {
+		item.FailReason = ""
+		item.FinishTime = 0
+	}
+	if task.SubsiteResultWithheld() || task.IsResultDiscarded() && task.SiteID > 0 {
+		item.Data = nil
+		item.ResultURL = ""
+	}
+	return item
 }

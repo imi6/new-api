@@ -14,6 +14,7 @@ import (
 	"github.com/samber/hot"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Subscription duration units
@@ -231,12 +232,14 @@ type SubscriptionOrder struct {
 	Money  float64 `json:"money"`
 	SiteID int     `json:"site_id" gorm:"not null;default:0;index"`
 
-	PaidMinor          int64  `json:"paid_minor" gorm:"not null;default:0"`
-	EpayMerchantID     string `json:"-" gorm:"size:128"`
-	PlanSnapshot       string `json:"-" gorm:"type:text"`
-	SubscriptionID     int    `json:"subscription_id" gorm:"not null;default:0"`
-	ClosureRefund      string `json:"closure_refund" gorm:"size:16"`
-	ClosureRefundMinor int64  `json:"closure_refund_minor" gorm:"not null;default:0"`
+	PaidMinor                    int64  `json:"paid_minor" gorm:"not null;default:0"`
+	EpayMerchantID               string `json:"-" gorm:"size:128"`
+	PlanSnapshot                 string `json:"-" gorm:"type:text"`
+	SubscriptionID               int    `json:"subscription_id" gorm:"not null;default:0"`
+	ClosureRefund                string `json:"closure_refund" gorm:"size:16"`
+	ClosureRefundMinor           int64  `json:"closure_refund_minor" gorm:"not null;default:0"`
+	ClosureRefundVersion         int    `json:"closure_refund_version" gorm:"not null;default:0"`
+	ClosureRefundFailureEvidence string `json:"-" gorm:"size:100"`
 
 	TradeNo         string `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	PaymentMethod   string `json:"payment_method" gorm:"type:varchar(50)"`
@@ -1346,6 +1349,9 @@ type SubscriptionPreConsumeRecord struct {
 	PreConsumed        int64  `json:"pre_consumed" gorm:"type:bigint;not null;default:0"`
 	CycleStartedAt     int64  `json:"-" gorm:"type:bigint;not null;default:0"`
 	FinalQuota         int64  `json:"-" gorm:"type:bigint;not null;default:0"`
+	SettlementTokenID  int    `json:"-" gorm:"not null;default:0"`
+	TrackUsage         bool   `json:"-" gorm:"not null;default:false"`
+	UsageChannelID     int    `json:"-" gorm:"not null;default:0"`
 	Status             string `json:"status" gorm:"type:varchar(32);index"` // consumed/refunded
 	CreatedAt          int64  `json:"created_at" gorm:"bigint"`
 	UpdatedAt          int64  `json:"updated_at" gorm:"bigint;index"`
@@ -1405,6 +1411,10 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 }
 
 func PreConsumeUserSubscriptionForSite(requestId string, userId, siteID int, amount int64) (*SubscriptionPreConsumeResult, error) {
+	return PreConsumeUserSubscriptionWithToken(requestId, userId, siteID, 0, amount)
+}
+
+func PreConsumeUserSubscriptionWithToken(requestId string, userId, siteID, tokenID int, amount int64) (*SubscriptionPreConsumeResult, error) {
 	if userId <= 0 {
 		return nil, errors.New("invalid userId")
 	}
@@ -1414,9 +1424,13 @@ func PreConsumeUserSubscriptionForSite(requestId string, userId, siteID int, amo
 	if amount <= 0 {
 		return nil, errors.New("amount must be > 0")
 	}
+	if siteID > 0 && amount > common.MaxQuota || tokenID < 0 || tokenID > 0 && siteID <= 0 {
+		return nil, ErrSubsiteInvalidFinance
+	}
 	now := GetDBTimestamp()
 
 	returnValue := &SubscriptionPreConsumeResult{}
+	var tokenKey string
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if siteID > 0 {
@@ -1436,6 +1450,9 @@ func PreConsumeUserSubscriptionForSite(requestId string, userId, siteID int, amo
 		if query.RowsAffected > 0 {
 			if existing.Status != "consumed" {
 				return errors.New("subscription pre-consume already refunded")
+			}
+			if siteID > 0 && existing.SettlementTokenID != tokenID {
+				return ErrSubsiteFinanceConflict
 			}
 			var sub UserSubscription
 			if err := tx.Where("id = ? AND user_id = ? AND site_id = ?", existing.UserSubscriptionId, userId, siteID).First(&sub).Error; err != nil {
@@ -1469,6 +1486,9 @@ func PreConsumeUserSubscriptionForSite(requestId string, userId, siteID int, amo
 				return err
 			}
 			usedBefore := sub.AmountUsed
+			if siteID > 0 && amount > common.MaxWalletQuota-usedBefore {
+				continue
+			}
 			if sub.AmountTotal > 0 {
 				remain := sub.AmountTotal - usedBefore
 				if remain < amount {
@@ -1481,6 +1501,7 @@ func PreConsumeUserSubscriptionForSite(requestId string, userId, siteID int, amo
 				UserSubscriptionId: sub.Id,
 				PreConsumed:        amount,
 				CycleStartedAt:     sub.LastResetTime,
+				SettlementTokenID:  tokenID,
 				Status:             "consumed",
 			}
 			if err := tx.Create(record).Error; err != nil {
@@ -1501,6 +1522,10 @@ func PreConsumeUserSubscriptionForSite(requestId string, userId, siteID int, amo
 				}
 				return err
 			}
+			tokenKey, err = adjustSubsiteTokenQuotaTx(tx, &SubsiteWalletHold{SiteID: siteID, UserID: userId, TokenID: tokenID}, int(amount), true)
+			if err != nil {
+				return err
+			}
 			sub.AmountUsed += amount
 			if err := tx.Save(&sub).Error; err != nil {
 				return err
@@ -1517,6 +1542,7 @@ func PreConsumeUserSubscriptionForSite(requestId string, userId, siteID int, amo
 	if err != nil {
 		return nil, err
 	}
+	syncSubsiteTokenQuota(tokenKey)
 	return returnValue, nil
 }
 
@@ -1525,7 +1551,8 @@ func RefundSubscriptionPreConsume(requestId string) error {
 	if strings.TrimSpace(requestId) == "" {
 		return errors.New("requestId is empty")
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	var tokenKey string
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		var record SubscriptionPreConsumeRecord
 		if err := lockForUpdate(tx).
 			Where("request_id = ?", requestId).First(&record).Error; err != nil {
@@ -1550,9 +1577,21 @@ func RefundSubscriptionPreConsume(requestId string) error {
 				return err
 			}
 		}
+		if record.SettlementTokenID > 0 {
+			var err error
+			tokenKey, err = adjustSubsiteTokenQuotaTx(tx, &SubsiteWalletHold{SiteID: sub.SiteID, UserID: record.UserId, TokenID: record.SettlementTokenID},
+				-int(record.PreConsumed), false)
+			if err != nil {
+				return err
+			}
+		}
 		record.Status = "refunded"
 		return tx.Save(&record).Error
 	})
+	if err == nil {
+		syncSubsiteTokenQuota(tokenKey)
+	}
+	return err
 }
 
 // ResetDueSubscriptions resets subscriptions whose next_reset_time has passed.
@@ -1604,7 +1643,28 @@ func CleanupSubscriptionPreConsumeRecords(olderThanSeconds int64) (int64, error)
 		olderThanSeconds = 7 * 24 * 3600
 	}
 	cutoff := GetDBTimestamp() - olderThanSeconds
-	res := DB.Where("updated_at < ? AND status <> ?", cutoff, "settlement_pending").Delete(&SubscriptionPreConsumeRecord{})
+	records := DB.NamingStrategy.TableName("SubscriptionPreConsumeRecord")
+	// 保留尚未结清或尚未更新交付状态的任务。请求号在旧版任务快照中也存在。
+	taskReference := "CASE WHEN json_valid(private_data) THEN json_extract(private_data, '$.billing_context.subsite_reference') END"
+	switch {
+	case common.UsingMainDatabase(common.DatabaseTypeMySQL):
+		taskReference = "JSON_UNQUOTE(JSON_EXTRACT(private_data, '$.billing_context.subsite_reference'))"
+	case common.UsingMainDatabase(common.DatabaseTypePostgreSQL):
+		taskReference = "(private_data #>> '{billing_context,subsite_reference}')"
+	}
+	openTasks := DB.Model(&Task{}).Select("1").
+		Where("site_id > 0 AND (subsite_settlement_pending = ? OR status NOT IN ?)", true, []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).
+		Where("user_id = ?", clause.Column{Table: records, Name: "user_id"}).
+		Where(taskReference+" = ?", clause.Column{Table: records, Name: "request_id"})
+	openTaskSubmissions := DB.Model(&SubsiteTaskSubmission{}).Select("1").
+		Where("user_id = ?", clause.Column{Table: records, Name: "user_id"}).
+		Where("reference = ?", clause.Column{Table: records, Name: "request_id"})
+	// 历史复核只保存了差额，日志仍需从旧的预扣记录获取应收。
+	historicalReviews := DB.Model(&SubsiteSubscriptionSettlementResolution{}).Select("1").
+		Where("user_id = 0 AND id = ?", clause.Column{Table: records, Name: "id"})
+	res := DB.Where("updated_at < ? AND status <> ?", cutoff, "settlement_pending").
+		Where("NOT EXISTS (?)", openTasks).Where("NOT EXISTS (?)", openTaskSubmissions).
+		Where("NOT EXISTS (?)", historicalReviews).Delete(&SubscriptionPreConsumeRecord{})
 	return res.RowsAffected, res.Error
 }
 

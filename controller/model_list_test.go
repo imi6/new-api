@@ -249,7 +249,7 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 			require.Len(t, allowed.Groups, 1)
 			assert.Equal(t, "internal", allowed.Groups[0].Group)
 
-			require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteGroup{}))
+			require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteGroup{}, &model.SubsiteSupplyGroup{}, &model.SubsiteSupplyAccount{}, &model.SubsiteSupplyMembership{}))
 			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public","internal":"Internal","blocked":"Blocked"}`))
 			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2,"blocked":1}`))
 			site := model.Subsite{OwnerID: 19, Name: "Store", Slug: "store", Status: model.SubsiteActive, MaxMarkup: 3,
