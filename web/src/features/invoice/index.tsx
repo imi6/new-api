@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Navigate, useNavigate } from '@tanstack/react-router'
+import { useNavigate } from '@tanstack/react-router'
 import { Receipt, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -55,11 +55,6 @@ export function InvoiceCenter(props: InvoiceCenterProps) {
     (state) => state.auth.user?.subsite_after_sales_only === true
   )
   const siteStatus = isPlaceholderData || error ? null : status
-  if (siteStatus?.subsite_id) {
-    return (
-      <Navigate to='/support-tickets' search={{ category: 'invoice' }} replace />
-    )
-  }
   if (!siteStatus && !afterSalesOnly) {
     return loading || isPlaceholderData ? (
       <LoadingState />
@@ -67,19 +62,33 @@ export function InvoiceCenter(props: InvoiceCenterProps) {
       <ErrorState onRetry={() => void refetch()} />
     )
   }
-  return <PlatformInvoiceCenter {...props} afterSalesOnly={afterSalesOnly} />
+  return (
+    <InvoiceWorkspace
+      {...props}
+      afterSalesOnly={afterSalesOnly}
+      siteId={siteStatus?.subsite_id ?? 0}
+      subsiteInvoiceEnabled={
+        siteStatus?.subsite_id ? siteStatus.invoice_enabled === true : undefined
+      }
+    />
+  )
 }
 
-function PlatformInvoiceCenter(
-  props: InvoiceCenterProps & { afterSalesOnly: boolean }
+function InvoiceWorkspace(
+  props: InvoiceCenterProps & {
+    afterSalesOnly: boolean
+    siteId: number
+    subsiteInvoiceEnabled?: boolean
+  }
 ) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const email = useAuthStore((s) => s.auth.user?.email ?? '')
-  const { afterSalesOnly } = props
-  const config = useInvoiceConfig(!afterSalesOnly)
-  const summary = useInvoiceSummary(!afterSalesOnly)
-  const orders = useInvoiceableOrders(!afterSalesOnly)
+  const historyOnly =
+    props.afterSalesOnly || props.subsiteInvoiceEnabled === false
+  const config = useInvoiceConfig(!historyOnly)
+  const summary = useInvoiceSummary(!historyOnly)
+  const orders = useInvoiceableOrders(!historyOnly)
   const refresh = useRefreshInvoices()
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [refreshing, setRefreshing] = useState(false)
@@ -92,13 +101,13 @@ function PlatformInvoiceCenter(
 
   // The tax callback may land a moment after the browser returns.
   useEffect(() => {
-    if (afterSalesOnly || props.pay !== 'return') return
+    if (historyOnly || props.pay !== 'return') return
     toast.info(
       t('Payment received. The application status updates once confirmed.')
     )
     void refresh()
     void navigate({ to: '/invoice', search: {}, replace: true })
-  }, [afterSalesOnly, props.pay, refresh, navigate, t])
+  }, [historyOnly, props.pay, refresh, navigate, t])
 
   // Drop selections that are no longer invoiceable after a refetch.
   useEffect(() => {
@@ -140,7 +149,20 @@ function PlatformInvoiceCenter(
   }
 
   const renderContent = () => {
-    if (afterSalesOnly) return <MyInvoiceList />
+    if (props.afterSalesOnly) return <MyInvoiceList onChanged={refresh} />
+    if (
+      props.subsiteInvoiceEnabled === false ||
+      (props.subsiteInvoiceEnabled && config.data?.enabled === false)
+    ) {
+      return (
+        <div className='flex flex-col gap-4'>
+          <p className='text-muted-foreground text-sm'>
+            {t('The administrator has not enabled invoicing.')}
+          </p>
+          <MyInvoiceList onChanged={refresh} />
+        </div>
+      )
+    }
     if (config.isLoading) {
       return (
         <div className='flex flex-col gap-4'>
@@ -177,7 +199,7 @@ function PlatformInvoiceCenter(
               onToggle={handleToggle}
               onToggleAll={handleToggleAll}
             />
-            <MyInvoiceList onChanged={() => void refresh()} />
+            <MyInvoiceList onChanged={refresh} paymentSiteId={props.siteId} />
           </div>
           <div className='lg:sticky lg:top-4'>
             <InvoiceForm
