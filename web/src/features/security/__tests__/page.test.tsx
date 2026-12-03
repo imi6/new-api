@@ -25,6 +25,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -37,6 +38,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Profile } from '@/features/profile'
 import type { UserProfile } from '@/features/profile/types'
 import { api } from '@/lib/api'
+import { STATUS_QUERY_KEY, STATUS_STORAGE_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { Security } from '../index'
@@ -126,26 +128,31 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderPage(path = '/security', checkinEnabled = false) {
+async function renderPage(
+  path = '/security',
+  { checkinEnabled = false, seedStatus = true } = {}
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  client.setQueryData(['status'], {
-    checkin_enabled: checkinEnabled,
-    wechat_login: true,
-    github_oauth: true,
-    oidc_enabled: true,
-    custom_oauth_providers: [
-      {
-        id: 1,
-        name: 'Gitea',
-        slug: 'gitea',
-        client_id: 'test-client',
-        authorization_endpoint: 'https://example.com/oauth/authorize',
-        scopes: 'openid',
-      },
-    ],
-  })
+  if (seedStatus) {
+    client.setQueryData(STATUS_QUERY_KEY, {
+      checkin_enabled: checkinEnabled,
+      wechat_login: true,
+      github_oauth: true,
+      oidc_enabled: true,
+      custom_oauth_providers: [
+        {
+          id: 1,
+          name: 'Gitea',
+          slug: 'gitea',
+          client_id: 'test-client',
+          authorization_endpoint: 'https://example.com/oauth/authorize',
+          scopes: 'openid',
+        },
+      ],
+    })
+  }
   const root = createRootRoute()
   const security = createRoute({
     getParentRoute: () => root,
@@ -171,6 +178,72 @@ async function renderPage(path = '/security', checkinEnabled = false) {
 }
 
 describe('security page migration', () => {
+  it('waits for the site status and offers the allowed controls on a subsite', async () => {
+    useAuthStore.getState().auth.setUser({
+      ...profile,
+      home_site_id: 7,
+      subsite_after_sales_only: false,
+    })
+    vi.spyOn(localStorage, 'getItem').mockImplementation((key) =>
+      key === STATUS_STORAGE_KEY ? JSON.stringify({ github_oauth: true }) : null
+    )
+    const subsiteStatus = {
+      data: {
+        success: true,
+        data: {
+          subsite_id: 7,
+          github_oauth: true,
+          subsite_telegram_security_url: 'https://platform.example.com/security',
+        },
+      },
+    }
+    let resolveStatus!: (value: typeof subsiteStatus) => void
+    const pendingStatus = new Promise<typeof subsiteStatus>((resolve) => {
+      resolveStatus = resolve
+    })
+    const get = vi.mocked(api.get)
+    const defaultGet = get.getMockImplementation()!
+    get.mockImplementation((url, config) =>
+      url === '/api/status' ? pendingStatus : defaultGet(url, config)
+    )
+
+    await renderPage('/security', { seedStatus: false })
+
+    expect(
+      await screen.findByRole('button', { name: 'Change Password' })
+    ).toBeVisible()
+    expect(await screen.findByText('No active login sessions')).toBeVisible()
+    expect(await screen.findByText('Two-Factor Authentication')).toBeVisible()
+    expect(screen.queryByText('Access tokens')).not.toBeInTheDocument()
+    expect(screen.queryByText('Passkey Login')).not.toBeInTheDocument()
+    expect(get).toHaveBeenCalledWith('/api/status')
+
+    await act(async () => {
+      resolveStatus(subsiteStatus)
+    })
+    const bindings = await screen.findByRole('list', {
+      name: 'Account Bindings',
+    })
+    expect(within(bindings).getByText('Email')).toBeVisible()
+    expect(within(bindings).queryByText('GitHub')).not.toBeInTheDocument()
+    expect(
+      within(bindings).getByRole('link', { name: 'Bot settings' })
+    ).toHaveAttribute('href', 'https://platform.example.com/security')
+    expect(screen.queryByText('Access tokens')).not.toBeInTheDocument()
+    expect(screen.queryByText('Passkey Login')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Delete Account' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('switch', { name: 'Record IP Address' })
+    ).not.toBeInTheDocument()
+    const requests = get.mock.calls.map(([url]) => url)
+    expect(requests).not.toContain('/api/user/access_tokens')
+    expect(requests).not.toContain('/api/user/passkey')
+    expect(requests).not.toContain('/api/user/oauth/bindings')
+    expect(requests).not.toContain('/api/user/self/telegram-bot')
+  })
+
   it('shows the allowed security controls for a subsite user awaiting platform takeover', async () => {
     useAuthStore.getState().auth.setUser({
       ...profile,
@@ -201,7 +274,7 @@ describe('security page migration', () => {
       home_site_id: 7,
       subsite_after_sales_only: true,
     })
-    await renderPage('/profile', true)
+    await renderPage('/profile', { checkinEnabled: true })
 
     expect(await screen.findByText('Alice')).toBeVisible()
     expect(screen.getByText('Interface Language')).toBeVisible()

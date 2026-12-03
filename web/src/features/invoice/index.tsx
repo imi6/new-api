@@ -16,16 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useNavigate } from '@tanstack/react-router'
+import { Navigate, useNavigate } from '@tanstack/react-router'
 import { Receipt, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { InvoiceForm } from './components/invoice-form'
@@ -47,12 +50,33 @@ interface InvoiceCenterProps {
 }
 
 export function InvoiceCenter(props: InvoiceCenterProps) {
-  const { t } = useTranslation()
-  const navigate = useNavigate()
-  const email = useAuthStore((s) => s.auth.user?.email ?? '')
+  const { status, loading, isPlaceholderData, error, refetch } = useStatus()
   const afterSalesOnly = useAuthStore(
     (state) => state.auth.user?.subsite_after_sales_only === true
   )
+  const siteStatus = isPlaceholderData || error ? null : status
+  if (siteStatus?.subsite_id) {
+    return (
+      <Navigate to='/support-tickets' search={{ category: 'invoice' }} replace />
+    )
+  }
+  if (!siteStatus && !afterSalesOnly) {
+    return loading || isPlaceholderData ? (
+      <LoadingState />
+    ) : (
+      <ErrorState onRetry={() => void refetch()} />
+    )
+  }
+  return <PlatformInvoiceCenter {...props} afterSalesOnly={afterSalesOnly} />
+}
+
+function PlatformInvoiceCenter(
+  props: InvoiceCenterProps & { afterSalesOnly: boolean }
+) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const email = useAuthStore((s) => s.auth.user?.email ?? '')
+  const { afterSalesOnly } = props
   const config = useInvoiceConfig(!afterSalesOnly)
   const summary = useInvoiceSummary(!afterSalesOnly)
   const orders = useInvoiceableOrders(!afterSalesOnly)

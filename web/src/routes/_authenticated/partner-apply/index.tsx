@@ -20,6 +20,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { PartnerApply } from '@/features/partner'
 import { getModuleAccessForGuard } from '@/lib/nav-modules'
+import { STATUS_QUERY_KEY, type StatusData } from '@/lib/status-query'
 
 // The console page follows the same "supplier application" switch as the
 // public one; a signed-in user always passes its login requirement.
@@ -29,6 +30,10 @@ export const Route = createFileRoute('/_authenticated/partner-apply/')({
       context.queryClient,
       'partner'
     )
+    const status = context.queryClient.getQueryData<StatusData>(STATUS_QUERY_KEY)
+    if (status?.subsite_id && status.subsite_commerce_enabled !== true) {
+      throw redirect({ to: '/profile' })
+    }
     if (!access.enabled) {
       throw redirect({ to: '/dashboard' })
     }

@@ -97,22 +97,29 @@ function StatCard(props: StatCardProps) {
 const INVITEE_PAGE_SIZE = 10
 
 export function ReferralPage() {
-  const { status } = useStatus()
+  const { status, loading, isPlaceholderData, error, refetch } = useStatus()
   const user = useAuthStore((state) => state.auth.user)
-  if (!status || !user) {
-    return <LoadingState />
-  }
-  const siteId = user.subsite_after_sales_only
-    ? user.home_site_id
-    : status.subsite_id
-  if (siteId) {
+  if (!user) return <LoadingState />
+  const siteStatus = isPlaceholderData || error ? null : status
+  const afterSalesOnly = user.subsite_after_sales_only === true
+  const siteId = afterSalesOnly ? user.home_site_id : siteStatus?.subsite_id
+  if (typeof siteId === 'number' && siteId > 0) {
     return (
       <SubsiteReferralPage
         key={`${siteId}:${user.id}`}
         siteId={siteId}
         userId={user.id}
-        afterSalesOnly={user.subsite_after_sales_only === true}
+        afterSalesOnly={
+          afterSalesOnly || siteStatus?.subsite_commerce_enabled !== true
+        }
       />
+    )
+  }
+  if (afterSalesOnly || !siteStatus) {
+    return loading || isPlaceholderData ? (
+      <LoadingState />
+    ) : (
+      <ErrorState onRetry={() => void refetch()} />
     )
   }
   return <PlatformReferralPage />

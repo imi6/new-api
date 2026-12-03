@@ -22,11 +22,32 @@ import type { AuthUser } from '@/stores/auth-store'
 
 import {
   getSavedLanguage,
+  isSubsiteAfterSalesOnly,
   isSubsiteAfterSalesPage,
   sanitizeAuthRedirect,
 } from './auth-redirect'
 
 const origin = 'https://dashboard.example.com'
+
+test('applies after-sales mode on the main site and on a non-commercial subsite', () => {
+  const user: AuthUser = { id: 1, username: 'user', role: 1, home_site_id: 7 }
+  expect(isSubsiteAfterSalesOnly(user, {})).toBe(false)
+  expect(
+    isSubsiteAfterSalesOnly({ ...user, subsite_after_sales_only: true }, {})
+  ).toBe(true)
+  expect(
+    isSubsiteAfterSalesOnly(user, {
+      subsite_id: 7,
+      subsite_commerce_enabled: true,
+    })
+  ).toBe(false)
+  expect(
+    isSubsiteAfterSalesOnly(user, {
+      subsite_id: 7,
+      subsite_commerce_enabled: false,
+    })
+  ).toBe(true)
+})
 
 test('limits main-site after-sales navigation to supported pages', () => {
   for (const path of [
@@ -34,10 +55,11 @@ test('limits main-site after-sales navigation to supported pages', () => {
     '/security',
     '/support-tickets',
     '/usage-logs/common',
+    '/usage-logs/audit',
   ]) {
     expect(isSubsiteAfterSalesPage(path)).toBe(true)
   }
-  for (const path of ['/dashboard', '/keys', '/usage-logs/audit', '/users']) {
+  for (const path of ['/dashboard', '/keys', '/partner-apply', '/users']) {
     expect(isSubsiteAfterSalesPage(path)).toBe(false)
   }
 })

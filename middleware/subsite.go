@@ -75,7 +75,7 @@ func SubsiteBoundaryFromEnvironment() (gin.HandlerFunc, error) {
 			commercial := SubsiteCommerceAvailable(c)
 			relay := commercial && subsiteRelayRoute(method, route, path)
 			allowed := subsitePublicOrSecurityRoute(method, route, path, request.Site.Status) ||
-				(commercial && subsiteCommercePageOrAPIRoute(method, route, path))
+				(commercial && subsiteCommerceAPIRoute(method, route))
 			if !allowed && !relay && commercial && route == "" {
 				// 只交给内部任务插件路由。未命中的请求在前端回退前终止。
 				c.Set(SubsitePluginRouteOnlyKey, true)
@@ -177,16 +177,7 @@ func subsiteRelayRoute(method, route, path string) bool {
 
 const SubsitePluginRouteOnlyKey = "subsite_plugin_route_only"
 
-func subsiteCommercePageOrAPIRoute(method, route, path string) bool {
-	if route == "" && (method == http.MethodGet || method == http.MethodHead) {
-		switch path {
-		case "/dashboard", "/wallet", "/keys", "/usage-logs", "/pricing", "/key-usage", "/teams", "/group-health":
-			return true
-		}
-		if strings.HasPrefix(path, "/pricing/") || strings.HasPrefix(path, "/keys/") || strings.HasPrefix(path, "/dashboard/") || strings.HasPrefix(path, "/usage-logs/") {
-			return true
-		}
-	}
+func subsiteCommerceAPIRoute(method, route string) bool {
 	if method == http.MethodGet {
 		switch route {
 		case "/api/pricing", "/api/perf-metrics", "/api/perf-metrics/summary", "/api/key-usage/settings", "/api/key-usage/", "/api/key-usage/export", "/api/group-health":
@@ -197,12 +188,13 @@ func subsiteCommercePageOrAPIRoute(method, route, path string) bool {
 }
 
 func subsiteCommerceDashboardRoute(method, route string) bool {
-	if strings.HasPrefix(route, "/api/subsite-teams") && (method == http.MethodGet || method == http.MethodPost) {
-		return true
-	}
 	switch method {
 	case http.MethodGet:
 		switch route {
+		case "/api/subsite-teams", "/api/subsite-teams/:id", "/api/subsite-teams/:id/usage":
+			return true
+		case "/api/partner/config", "/api/partner/sites":
+			return true
 		case "/api/perf-metrics", "/api/perf-metrics/summary", "/api/task/self", "/api/task/:task_id/artifacts":
 			return true
 		case "/api/token/", "/api/token/search", "/api/token/auto-groups", "/api/token/:id", "/api/token/:id/usage", "/api/token/:id/usage/export",
@@ -211,6 +203,11 @@ func subsiteCommerceDashboardRoute(method, route string) bool {
 		}
 	case http.MethodPost:
 		switch route {
+		case "/api/subsite-teams", "/api/subsite-teams/:id/members", "/api/subsite-teams/:id/join", "/api/subsite-teams/:id/fund",
+			"/api/subsite-teams/:id/close", "/api/subsite-teams/:id/transfer-owner":
+			return true
+		case "/api/partner/sites":
+			return true
 		case "/api/token/", "/api/token/:id/key", "/api/token/batch", "/api/token/batch/keys", "/api/user/pay", "/api/user/amount", "/api/user/topup", "/api/user/checkin", "/api/subscription/epay/pay", "/api/user/self/group-watches", "/api/user/self/group-watches/read":
 			return true
 		}
@@ -230,17 +227,28 @@ func subsitePublicOrSecurityRoute(method, route, path, status string) bool {
 		if strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/static/") {
 			return true
 		}
+		path = strings.TrimSuffix(path, "/")
+		// 即使商业功能停用，也交给前端处理这些已知页面的跳转。数据接口仍由商业开关控制。
 		switch path {
-		case "/", "/favicon.ico", "/logo.png", "/pay-apple.png", "/pay-card.png", "/pay-google.png", "/waffo-logo-dark.svg", "/waffo-logo-light.svg",
-			"/sign-in", "/login", "/otp", "/forgot-password", "/reset", "/user/reset", "/about", "/contact", "/privacy-policy", "/user-agreement", "/security", "/profile", "/support-tickets", "/system-announcements", "/usage-logs", "/referral":
+		case "", "/favicon.ico", "/logo.png", "/pay-apple.png", "/pay-card.png", "/pay-google.png", "/waffo-logo-dark.svg", "/waffo-logo-light.svg",
+			"/sign-in", "/login", "/otp", "/forgot-password", "/reset", "/user/reset", "/about", "/contact", "/privacy-policy", "/user-agreement",
+			"/401", "/403", "/404", "/500", "/503", "/forbidden",
+			"/security", "/profile", "/support-tickets", "/system-announcements", "/usage-logs", "/wallet", "/invoice", "/referral", "/partner", "/partner-apply",
+			"/dashboard", "/keys", "/pricing", "/key-usage", "/teams", "/health", "/channel-status", "/rankings", "/playground",
+			"/console", "/console/personal", "/console/topup", "/console/token", "/console/log", "/console/task", "/console/midjourney", "/console/playground":
+			return true
+		case "/sign-up", "/register", "/oauth":
+			return status == model.SubsiteActive
+		}
+		if strings.HasPrefix(path, "/pricing/") || strings.HasPrefix(path, "/keys/") || strings.HasPrefix(path, "/dashboard/") || strings.HasPrefix(path, "/usage-logs/") {
 			return true
 		}
-		if status == model.SubsiteActive && (path == "/sign-up" || path == "/register") {
+		if status == model.SubsiteActive && subsiteOAuthCallbackPath(path) {
 			return true
 		}
 	}
 	if status == model.SubsiteActive {
-		if method == http.MethodGet && (route == "/api/verification" || route == "/api/oauth/:provider" || route == "/api/oauth/wechat" || (route == "" && subsiteOAuthCallbackPath(path))) {
+		if method == http.MethodGet && (route == "/api/verification" || route == "/api/oauth/:provider" || route == "/api/oauth/wechat") {
 			return true
 		}
 		if method == http.MethodPost && (route == "/api/user/register" || route == "/api/oauth/state" || route == "/api/oauth/subsite/enrollment/email" || route == "/api/oauth/subsite/enrollment/complete") {
@@ -271,6 +279,8 @@ func subsiteSecurityRoute(method, route string) bool {
 	switch method {
 	case http.MethodGet:
 		switch route {
+		case "/api/audit/self", "/api/user/access_tokens/scopes":
+			return true
 		case "/api/user/self", "/api/user/sessions", "/api/user/2fa/status", "/api/verify/methods", "/api/user/self/telegram-bot/trial":
 			return true
 		}
