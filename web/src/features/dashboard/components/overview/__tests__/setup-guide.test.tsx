@@ -28,6 +28,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -237,5 +238,31 @@ describe('overview setup guide', () => {
     expect(
       screen.queryByRole('button', { name: 'Setup guide' })
     ).not.toBeInTheDocument()
+  })
+
+  it('guides subsite users to their request logs without fetching platform uptime', async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'new-subsite-user',
+      role: 1,
+      home_site_id: 7,
+    })
+    client.setQueryData(STATUS_QUERY_KEY, {
+      subsite_id: 7,
+      subsite_commerce_enabled: true,
+      api_info_enabled: false,
+      announcements_enabled: false,
+      faq_enabled: false,
+      uptime_kuma_enabled: true,
+    })
+    await renderOverview()
+
+    expect(
+      await screen.findByRole('link', { name: /Usage Logs/ })
+    ).toHaveAttribute('href', '/usage-logs')
+    expect(
+      screen.queryByRole('link', { name: /Send a request/ })
+    ).not.toBeInTheDocument()
+    expect(api.get).not.toHaveBeenCalledWith('/api/uptime/status')
   })
 })

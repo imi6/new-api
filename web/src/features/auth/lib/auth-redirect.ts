@@ -29,11 +29,22 @@ const subsiteAfterSalesPages = new Set([
   '/referral',
   '/usage-logs',
   '/usage-logs/common',
+  '/usage-logs/audit',
   '/system-announcements',
 ])
 
 export function isSubsiteAfterSalesPage(pathname: string): boolean {
   return subsiteAfterSalesPages.has(pathname.replace(/\/+$/, ''))
+}
+
+export function isSubsiteAfterSalesOnly(
+  user: AuthUser | null,
+  status: Record<string, unknown> | null
+): boolean {
+  return (
+    user?.subsite_after_sales_only === true ||
+    (Boolean(status?.subsite_id) && status?.subsite_commerce_enabled !== true)
+  )
 }
 
 export function getSavedLanguage(user: AuthUser): string | undefined {

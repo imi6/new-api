@@ -34,10 +34,12 @@ import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { formatQuota } from '@/lib/format'
+import { STATUS_STORAGE_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { Wallet } from '..'
 import { BillingHistoryCard } from '../components/billing-history-card'
+import { SubscriptionPlansCard } from '../components/subscription-plans-card'
 import { WalletStatsCard } from '../components/wallet-stats-card'
 
 const i18n = createInstance()
@@ -72,6 +74,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   queryClient.clear()
+  window.localStorage.removeItem(STATUS_STORAGE_KEY)
   useAuthStore.getState().auth.reset()
 })
 
@@ -104,7 +107,21 @@ it('shows bonus credit separately from the spendable balance for subsite members
   expect(screen.getByText(i18n.t('Available balance'))).toBeVisible()
 })
 
-it('shows separate recharge cards above inline billing and refreshes history after redeeming', async () => {
+it.each([false, true])('supports recharge in subsite mode %s', async (subsite) => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'wallet-user',
+    role: 1,
+    home_site_id: 7,
+    subsite_after_sales_only: false,
+  })
+  if (subsite) {
+    queryClient.setQueryData(['status'], {
+      price: 1,
+      subsite_id: 7,
+      subsite_commerce_enabled: true,
+    })
+  }
   const requests = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/topup/info') {
       return {
@@ -235,6 +252,192 @@ it('shows separate recharge cards above inline billing and refreshes history aft
   expect(scroll).toHaveBeenCalledOnce()
   await user.click(within(online).getByRole('button', { name: 'Alipay' }))
   expect(await screen.findByRole('alertdialog')).toBeVisible()
+  expect(requests.mock.calls.some(([url]) => url === '/api/user/aff')).toBe(
+    !subsite
+  )
+})
+
+it('routes the legacy wallet referral panel to the subsite referral page', async () => {
+  queryClient.setQueryData(['status'], {
+    subsite_id: 7,
+    subsite_commerce_enabled: true,
+  })
+  const rootRoute = createRootRoute()
+  const walletRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/wallet',
+    component: () => <Wallet initialPanel='referral' />,
+  })
+  const referralRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/referral',
+    component: () => <h1>{i18n.t('Referral rebate')}</h1>,
+  })
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([walletRoute, referralRoute]),
+    history: createMemoryHistory({ initialEntries: ['/wallet?panel=referral'] }),
+  })
+  await router.load()
+  render(
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <RouterProvider router={router} />
+      </I18nextProvider>
+    </QueryClientProvider>
+  )
+
+  expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(
+    i18n.t('Referral rebate')
+  )
+  expect(router.state.location.pathname).toBe('/referral')
+})
+
+it.each([false, true])(
+  'offers balance payment only on the main site (subsite: %s)',
+  async (subsite) => {
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/subscription/plans') {
+        return {
+          data: {
+            success: true,
+            data: [
+              {
+                plan: {
+                  id: 7,
+                  title: 'Test plan',
+                  price_amount: 10,
+                  duration_unit: 'month',
+                  duration_value: 1,
+                  max_purchase_per_user: 0,
+                  total_amount: 500000,
+                },
+              },
+            ],
+          },
+        }
+      }
+      if (url === '/api/subscription/self') {
+        return {
+          data: {
+            success: true,
+            data: { subscriptions: [], all_subscriptions: [] },
+          },
+        }
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <SubscriptionPlansCard subsite={subsite} userQuota={10_000_000} />
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', { name: i18n.t('Subscribe Now') })
+    )
+    const dialog = await screen.findByRole('dialog')
+    const balanceButton = within(dialog).queryByRole('button', {
+      name: i18n.t('Pay with Balance'),
+    })
+    if (subsite) {
+      expect(balanceButton).not.toBeInTheDocument()
+      expect(
+        within(dialog).getByText(
+          i18n.t('No payment methods available. Please contact administrator.')
+        )
+      ).toBeVisible()
+    } else {
+      expect(balanceButton).toBeVisible()
+    }
+  }
+)
+
+it.each([false, true])('shows only wallet history in after-sales mode (main site: %s)', async (mainSite) => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'wallet-user',
+    role: 1,
+    home_site_id: 7,
+    subsite_after_sales_only: mainSite,
+  })
+  const subsiteStatus = {
+    price: 1,
+    subsite_id: 7,
+    subsite_commerce_enabled: false,
+  }
+  if (mainSite) {
+    queryClient.removeQueries({ queryKey: ['status'] })
+  } else {
+    queryClient.setQueryData(['status'], subsiteStatus)
+  }
+  const request = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url.startsWith('/api/user/topup/self?')) {
+      return { data: { success: true, data: { total: 1, items: [order] } } }
+    }
+    if (mainSite && url === '/api/status') {
+      throw new Error('Status unavailable')
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  const rootRoute = createRootRoute()
+  const walletRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/wallet',
+    component: () => <Wallet />,
+  })
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([walletRoute]),
+    history: createMemoryHistory({ initialEntries: ['/wallet'] }),
+  })
+  await router.load()
+  render(
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <RouterProvider router={router} />
+      </I18nextProvider>
+    </QueryClientProvider>
+  )
+
+  expect(await screen.findByText(order.trade_no)).toBeVisible()
+  if (mainSite) {
+    await waitFor(() => {
+      expect(queryClient.getQueryState(['status'])?.status).toBe('error')
+    })
+  }
+  expect(
+    screen.queryByText(i18n.t('Redemption code top-up'))
+  ).not.toBeInTheDocument()
+  const paths = request.mock.calls.map(([url]) => url)
+  expect(paths.includes('/api/status')).toBe(mainSite)
+  expect(paths.filter((url) => url !== '/api/status')).toEqual([
+    '/api/user/topup/self?p=1&page_size=10',
+  ])
+})
+
+it('offers to retry instead of opening the wallet with an unconfirmed cached state', async () => {
+  queryClient.removeQueries({ queryKey: ['status'] })
+  window.localStorage.setItem(
+    STATUS_STORAGE_KEY,
+    JSON.stringify({ subsite_id: 7, subsite_commerce_enabled: true })
+  )
+  const get = vi.spyOn(api, 'get').mockRejectedValue(new Error('Unavailable'))
+  render(
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <Wallet />
+      </I18nextProvider>
+    </QueryClientProvider>
+  )
+
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: i18n.t('Retry') }))
+  expect(get.mock.calls.map(([url]) => url)).toEqual([
+    '/api/status',
+    '/api/status',
+  ])
 })
 
 it('keeps the billing table paginated and refreshes filtered snapshots', async () => {
