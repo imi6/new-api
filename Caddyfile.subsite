@@ -1,11 +1,11 @@
-# 宝塔与 Caddy 共用宿主机网络，NewAPI 的 HTTP 端口为 58081。
+# 同一宿主机上的两个 NewAPI 共用宝塔的 HTTP-01 和 HTTPS 分流入口。
 {
 	http_port 10080
 	https_port 10443
 	auto_https disable_redirects
 
 	on_demand_tls {
-		ask http://127.0.0.1:8445/internal/subsites/tls-ask
+		ask http://127.0.0.1:10080/internal/subsites/owner
 	}
 
 	servers 127.0.0.1:10443 {
@@ -21,8 +21,56 @@
 	}
 }
 
+# 两次探测都只向固定的本机授权接口发送域名。
+(check_instance) {
+	reverse_proxy 127.0.0.1:{args[0]} {
+		method GET
+		rewrite /internal/subsites/tls-ask?domain={query.domain}
+		header_up -*
+		header_up Host 127.0.0.1
+		transport http {
+			dial_timeout 1s
+			response_header_timeout 4s
+		}
+		handle_response {
+			vars {args[1]} {http.reverse_proxy.status_code}
+		}
+	}
+}
+
+(subsite_backend) {
+	reverse_proxy 127.0.0.1:{args[0]} {
+		header_up -Forwarded
+		header_up -X-Forwarded-Host
+		header_up -X-Real-IP
+	}
+}
+
 http://:10080 {
 	bind 127.0.0.1
+
+	@lookup {
+		host 127.0.0.1
+		method GET
+		path /internal/subsites/owner
+	}
+	route @lookup {
+		header Cache-Control no-store
+		import check_instance 8445 ask_me
+		import check_instance 8446 ask_cc
+
+		@me expression `{vars.ask_me} == "204" && {vars.ask_cc} == "403"`
+		@cc expression `{vars.ask_me} == "403" && {vars.ask_cc} == "204"`
+		@unbound expression `{vars.ask_me} == "403" && {vars.ask_cc} == "403"`
+		header @me X-Subsite-Instance api.zzshu.me
+		respond @me 204
+		header @cc X-Subsite-Instance zzshu.cc
+		respond @cc 204
+		respond @unbound 403
+		# 双方都授权，或检查遇到故障时暂停转发。
+		respond 503
+	}
+	# Caddy 的 HTTP-01 处理器会优先处理正在签发的证书挑战。
 	respond 404
 }
 
@@ -31,16 +79,42 @@ https://:10443 {
 	tls {
 		on_demand
 		issuer acme {
-			# 证书机构通过公网 80 验证分站域名，宝塔将 HTTP-01 请求转发到本机 10080。
 			disable_tlsalpn_challenge
 		}
 	}
 
-	@internal path /internal /internal/*
-	respond @internal 404
-	reverse_proxy 127.0.0.1:58081 {
-		header_up -Forwarded
-		header_up -X-Forwarded-Host
-		header_up -X-Real-IP
+	route {
+		@internal path /internal /internal/*
+		respond @internal 404
+		reverse_proxy 127.0.0.1:10080 {
+			method GET
+			rewrite /internal/subsites/owner?domain={host}
+			header_up -*
+			header_up Host 127.0.0.1
+
+			@me {
+				status 204
+				header X-Subsite-Instance api.zzshu.me
+			}
+			handle_response @me {
+				import subsite_backend 58081
+			}
+			@cc {
+				status 204
+				header X-Subsite-Instance zzshu.cc
+			}
+			handle_response @cc {
+				import subsite_backend 58080
+			}
+			@unbound status 403
+			handle_response @unbound {
+				header Cache-Control no-store
+				respond 403
+			}
+			handle_response {
+				header Cache-Control no-store
+				respond 503
+			}
+		}
 	}
 }

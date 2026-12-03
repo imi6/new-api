@@ -39,7 +39,6 @@ const site: Subsite = {
   show_main_announcements: true,
   settlement_days: 7,
   commission_bps: 0,
-  max_markup: 3,
   withdrawals_enabled: false,
   mixed_rebates: false,
   takeover_enabled: false,
@@ -102,7 +101,7 @@ it('shows both prices and the exact markup for a group found by ID or display na
   expect(screen.getByRole('row', { name: /Kiro/ })).toBeVisible()
 })
 
-it('applies the percentage only to selected rows and caps each price at its own limit', async () => {
+it('applies the percentage only to selected rows and respects the absolute multiplier limit', async () => {
   const user = userEvent.setup()
   const put = vi
     .spyOn(api, 'put')
@@ -131,7 +130,7 @@ it('applies the percentage only to selected rows and caps each price at its own 
     groups: [
       expect.objectContaining({
         group_name: 'alpha',
-        retail_ratio: 0.15,
+        retail_ratio: 0.2,
         enabled: true,
         revision: 10,
       }),
@@ -189,12 +188,14 @@ it('keeps prices searchable without offering write actions in read-only mode', a
   ).toBeNull()
 })
 
-it('accepts the displayed ceiling in the editor and saves the original revision', async () => {
+it('shows only the platform floor and saves a price above three times the floor', async () => {
   const user = userEvent.setup()
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
   renderGroups(false, [{ ...groups[0], base_ratio: 0.7, retail_ratio: 1 }])
+  expect(screen.getByText('0.7x')).toBeVisible()
+  expect(screen.queryByText(/≤\s*2\.1x/)).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Edit alpha' }))
   const dialog = await screen.findByRole('dialog', {
     name: 'Edit group: alpha',
@@ -204,19 +205,19 @@ it('accepts the displayed ceiling in the editor and saves the original revision'
   })
   const save = within(dialog).getByRole('button', { name: 'Save changes' })
   await user.clear(price)
-  await user.type(price, '2.2')
+  await user.type(price, '0.6')
   await user.click(save)
   await waitFor(() => expect(price).toHaveAttribute('aria-invalid', 'true'))
   expect(put).not.toHaveBeenCalled()
   await user.clear(price)
-  await user.type(price, '2.1')
+  await user.type(price, '2.2')
   await user.click(save)
   await waitFor(() =>
     expect(put).toHaveBeenCalledWith('/api/subsites/7/owner/groups', {
       groups: [
         expect.objectContaining({
           group_name: 'alpha',
-          retail_ratio: 0.7 * 3,
+          retail_ratio: 2.2,
           revision: 10,
         }),
       ],
