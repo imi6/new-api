@@ -177,7 +177,7 @@ func GetRequestAutoGroups(c *gin.Context, userGroup string) []string {
 	authorized := make([]string, 0, len(result))
 	for _, group := range result {
 		// Auto 选用平台渠道，报价也必须来自平台分组。
-		if quote, ok := quotes[common.CurrentGroupName(group)]; ok && !quote.SelfOperated {
+		if quote, ok := quotes[common.CurrentGroupName(group)]; ok && quote.SupplyPlatform == "" {
 			authorized = append(authorized, group)
 		}
 	}
