@@ -272,6 +272,13 @@ function ApplicationFeeForm(props: { settings: SubsiteApplicationFeePolicy }) {
                   required
                 />
               </div>
+              {minimumPaidAmount > 0 && (
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'Only principal from successful main-site recharges and redemption code credits count toward the threshold.'
+                  )}
+                </p>
+              )}
               {paidApplicationsPaused && (
                 <Alert>
                   <AlertDescription>

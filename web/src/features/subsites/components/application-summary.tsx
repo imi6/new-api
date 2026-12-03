@@ -41,6 +41,53 @@ import { cn } from '@/lib/utils'
 import type { SubsiteApplication, SubsiteApplicationOffer } from '../api'
 import { SubsiteStatusBadge } from './status-badge'
 
+export function SubsiteApplicationFunds(props: {
+  offer: SubsiteApplicationOffer
+  balance?: number
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const offer = props.offer
+  const verifiedFallback = offer.enabled ? offer.verified_paid_quota : undefined
+  const rechargeTotal = offer.total_paid_quota ?? verifiedFallback
+  const redeemedQuota = offer.redeemed_quota ?? 0
+  if (
+    rechargeTotal === undefined &&
+    redeemedQuota <= 0 &&
+    props.balance === undefined
+  ) {
+    return null
+  }
+
+  const amounts = [
+    { label: t('Online recharge total'), quota: rechargeTotal },
+    {
+      label: t('Redemption code top-up'),
+      quota: redeemedQuota > 0 ? redeemedQuota : undefined,
+    },
+    { label: t('Available balance'), quota: props.balance },
+  ]
+
+  return (
+    <dl className='flex flex-wrap gap-2'>
+      {amounts.map(
+        ({ label, quota }) =>
+          quota !== undefined && (
+            <div
+              key={label}
+              className='bg-muted/45 flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg px-3 py-2'
+            >
+              <dt className='text-muted-foreground text-xs'>{label}</dt>
+              <dd className='font-semibold tabular-nums'>
+                {formatQuotaWithCurrency(quota, { locale, abbreviate: false })}
+              </dd>
+            </div>
+          )
+      )}
+    </dl>
+  )
+}
+
 export function SubsiteApplicationEligibility(props: {
   offer: SubsiteApplicationOffer
   balance?: number
@@ -53,10 +100,10 @@ export function SubsiteApplicationEligibility(props: {
   const feeId = useId()
   const offer = props.offer
   const threshold = offer.minimum_paid_quota
-  const verified = offer.verified_paid_quota
-  const rechargeTotal = offer.total_paid_quota ?? verified
+  const eligibleRecharge =
+    offer.eligible_recharge_quota ?? offer.verified_paid_quota
   const hasBothOptions = threshold > 0 && offer.fee_quota > 0
-  const feeWaived = threshold > 0 && verified >= threshold
+  const feeWaived = threshold > 0 && eligibleRecharge >= threshold
   const paidUnavailable = !feeWaived && !offer.can_apply
   let paidDescription = t(
     'Application fee is deducted from your platform balance when you submit.'
@@ -82,34 +129,15 @@ export function SubsiteApplicationEligibility(props: {
                     : 'Application eligibility and fees'
                 )}
               </h2>
-              {hasBothOptions && (
+              {threshold > 0 && (
                 <p className='text-muted-foreground mt-1 text-sm'>
                   {t(
-                    'We automatically waive the application fee when your verified recharges meet the threshold.'
+                    'Only principal from successful main-site recharges and redemption code credits count toward the threshold.'
                   )}
                 </p>
               )}
             </div>
-            <dl className='flex flex-wrap gap-2'>
-              <div className='bg-muted/45 flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg px-3 py-2'>
-                <dt className='text-muted-foreground text-xs'>
-                  {t('Recharge total')}
-                </dt>
-                <dd className='font-semibold tabular-nums'>
-                  {amount(rechargeTotal)}
-                </dd>
-              </div>
-              {props.balance !== undefined && (
-                <div className='bg-muted/45 flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg px-3 py-2'>
-                  <dt className='text-muted-foreground text-xs'>
-                    {t('Available balance')}
-                  </dt>
-                  <dd className='font-semibold tabular-nums'>
-                    {amount(props.balance)}
-                  </dd>
-                </div>
-              )}
-            </dl>
+            <SubsiteApplicationFunds offer={offer} balance={props.balance} />
           </div>
         </CardHeader>
         <CardContent className='grid gap-4 px-4 sm:px-6'>
@@ -155,16 +183,16 @@ export function SubsiteApplicationEligibility(props: {
                   </div>
                   <div className='flex flex-wrap items-baseline justify-between gap-x-3'>
                     <dt className='text-muted-foreground'>
-                      {t('Verified recharge total')}
+                      {t('Qualifying recharge total')}
                     </dt>
                     <dd className='font-semibold tabular-nums'>
-                      {amount(verified)}
+                      {amount(eligibleRecharge)}
                     </dd>
                   </div>
                 </dl>
                 <Progress
-                  aria-label={t('Verified recharge total')}
-                  value={Math.min(100, (verified / threshold) * 100)}
+                  aria-label={t('Qualifying recharge total')}
+                  value={Math.min(100, (eligibleRecharge / threshold) * 100)}
                   className='[&_[data-slot=progress-indicator]]:bg-success'
                 />
               </section>
