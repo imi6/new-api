@@ -27,17 +27,13 @@ import (
 // invoicePayMethods lists the Epay methods offered for tax payment: the same
 // methods top-up offers, without Stripe, Creem, Waffo, hidden methods, and
 // methods whose Epay site is not configured.
-func invoicePayMethods() []map[string]string {
+func invoicePayMethods(siteID int) []map[string]string {
 	methods := make([]map[string]string, 0)
 	if !operation_setting.IsPaymentComplianceConfirmed() {
 		return methods
 	}
-	for _, method := range operation_setting.PayMethods {
-		switch method["type"] {
-		case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
-			continue
-		}
-		if operation_setting.PayMethodHidden(method) {
+	for _, method := range operation_setting.GetPayMethods() {
+		if !operation_setting.IsEpayMethodType(method["type"]) || !operation_setting.PayMethodAvailableOnSite(method, siteID) || operation_setting.PayMethodHidden(method) {
 			continue
 		}
 		if !operation_setting.EpayConfigured(operation_setting.NormalizeEpayGateway(method["gateway"])) {
@@ -79,7 +75,7 @@ func GetInvoiceConfig(c *gin.Context) {
 		"special_enabled":  setting.SpecialEnabled,
 		"payment_timeout":  operation_setting.InvoicePaymentTimeoutMinutes(),
 		"max_orders":       model.InvoiceMaxOrders,
-		"pay_methods":      invoicePayMethods(),
+		"pay_methods":      invoicePayMethods(middleware.CurrentSubsiteID(c)),
 	})
 }
 
@@ -137,26 +133,6 @@ func GetUserInvoice(c *gin.Context) {
 	}
 	invoice.AdminRemark = ""
 	common.ApiSuccess(c, gin.H{"invoice": invoice, "items": items})
-}
-
-// resolveInvoicePayMethod finds the Epay method the user picked for tax.
-func resolveInvoicePayMethod(paymentMethod, gateway string) (method string, site string, err error) {
-	payMethod, ok := operation_setting.FindPayMethod(paymentMethod, gateway)
-	if !ok {
-		return "", "", common.NewMessage("Payment method does not exist")
-	}
-	switch payMethod["type"] {
-	case model.PaymentMethodStripe, model.PaymentMethodCreem, model.PaymentMethodWaffo, model.PaymentMethodWaffoPancake:
-		return "", "", common.NewMessage("Payment method does not exist")
-	}
-	if operation_setting.PayMethodHidden(payMethod) {
-		return "", "", common.NewMessage("This payment method is hidden")
-	}
-	site = operation_setting.NormalizeEpayGateway(payMethod["gateway"])
-	if !operation_setting.EpayConfigured(site) {
-		return "", "", common.NewMessage("Payment information has not been configured by administrator")
-	}
-	return payMethod["type"], site, nil
 }
 
 // startInvoiceTaxPayment builds the Epay checkout for an application that
@@ -233,12 +209,12 @@ func CreateInvoice(c *gin.Context) {
 		if input.PaymentMethod == model.PaymentMethodBalance {
 			input.TaxPaymentMethod = model.PaymentMethodBalance
 		} else {
-			method, site, err := resolveInvoicePayMethod(input.PaymentMethod, input.Gateway)
+			method, err := resolveEpayPayMethod(input.PaymentMethod, input.Gateway, siteID)
 			if err != nil {
 				common.ApiError(c, err)
 				return
 			}
-			input.TaxPaymentMethod, input.TaxGateway = method, site
+			input.TaxPaymentMethod, input.TaxGateway = method["type"], operation_setting.NormalizeEpayGateway(method["gateway"])
 		}
 	}
 
@@ -314,12 +290,12 @@ func PayInvoice(c *gin.Context) {
 		common.ApiSuccess(c, gin.H{"invoice": invoice})
 		return
 	}
-	method, site, err := resolveInvoicePayMethod(paymentMethod, gateway)
+	method, err := resolveEpayPayMethod(paymentMethod, gateway, siteID)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if invoice, err = model.NewInvoiceTaxPaymentAttempt(userId, siteID, id, method, site); err != nil {
+	if invoice, err = model.NewInvoiceTaxPaymentAttempt(userId, siteID, id, method["type"], operation_setting.NormalizeEpayGateway(method["gateway"])); err != nil {
 		common.ApiError(c, err)
 		return
 	}
