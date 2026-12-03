@@ -54,6 +54,7 @@ export function SubsiteApplicationEligibility(props: {
   const offer = props.offer
   const threshold = offer.minimum_paid_quota
   const verified = offer.verified_paid_quota
+  const rechargeTotal = offer.total_paid_quota ?? verified
   const hasBothOptions = threshold > 0 && offer.fee_quota > 0
   const feeWaived = threshold > 0 && verified >= threshold
   const paidUnavailable = !feeWaived && !offer.can_apply
@@ -89,16 +90,26 @@ export function SubsiteApplicationEligibility(props: {
                 </p>
               )}
             </div>
-            {props.balance !== undefined && (
+            <dl className='flex flex-wrap gap-2'>
               <div className='bg-muted/45 flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg px-3 py-2'>
-                <span className='text-muted-foreground text-xs'>
-                  {t('Available balance')}
-                </span>
-                <span className='font-semibold tabular-nums'>
-                  {amount(props.balance)}
-                </span>
+                <dt className='text-muted-foreground text-xs'>
+                  {t('Recharge total')}
+                </dt>
+                <dd className='font-semibold tabular-nums'>
+                  {amount(rechargeTotal)}
+                </dd>
               </div>
-            )}
+              {props.balance !== undefined && (
+                <div className='bg-muted/45 flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg px-3 py-2'>
+                  <dt className='text-muted-foreground text-xs'>
+                    {t('Available balance')}
+                  </dt>
+                  <dd className='font-semibold tabular-nums'>
+                    {amount(props.balance)}
+                  </dd>
+                </div>
+              )}
+            </dl>
           </div>
         </CardHeader>
         <CardContent className='grid gap-4 px-4 sm:px-6'>
