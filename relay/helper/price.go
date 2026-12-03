@@ -76,10 +76,17 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	if err := ApplySubsiteQuote(c, info, &groupRatioInfo); err != nil {
 		return hosttypes.PriceData{}, err
 	}
+	if info.SubsiteQuote.SelfOperated && !HasPriceOrRatioEntry(billingModelName) {
+		return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, billingModelName, info.UserId)
+	}
+	completionEstimate := 0
+	if info.SubsiteQuote.UsesLocalTextUsage() {
+		completionEstimate = subsiteEstimatedCompletionTokens(info.Request, meta.MaxTokens)
+	}
 
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr {
-		return modelPriceHelperTiered(c, info, billingModelName, promptTokens, groupRatioInfo)
+		return modelPriceHelperTiered(c, info, billingModelName, promptTokens, completionEstimate, groupRatioInfo)
 	}
 
 	var preConsumedQuota int
@@ -113,6 +120,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			}
 		}
 		completionRatio = ratio_setting.GetCompletionRatio(billingModelName)
+		if completionEstimate > 0 {
+			preConsumedTokens += float64(completionEstimate) * completionRatio
+		}
 		cacheRatio, _ = ratio_setting.GetCacheRatio(billingModelName)
 		cacheCreationRatio, _ = ratio_setting.GetCreateCacheRatio(billingModelName)
 		cacheCreationRatio5m = cacheCreationRatio
@@ -238,6 +248,7 @@ func ApplySubsiteQuote(c *gin.Context, info *relaycommon.RelayInfo, groupRatio *
 	info.SubsiteQuote = relaycommon.SubsiteRequestQuote{
 		GroupID: quote.GroupID, GroupName: quote.GroupName, Revision: quote.Revision,
 		RetailRatio: quote.UserRatio, FloorRatio: quote.FloorRatio, ProcurementRate: quote.ProcurementRate,
+		SelfOperated: quote.SupplyPlatform != "", BonusOnly: quote.BonusOnly,
 	}
 	*groupRatio = hosttypes.GroupRatioInfo{GroupRatio: quote.UserRatio, GroupSpecialRatio: -1}
 	return nil
@@ -378,7 +389,18 @@ func resolveBillingModelName(origin string) string {
 	return matched
 }
 
-func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
+func subsiteEstimatedCompletionTokens(request dto.Request, requested int) int {
+	switch request.(type) {
+	case *dto.EmbeddingRequest, *dto.GeminiEmbeddingRequest, *dto.GeminiBatchEmbeddingRequest:
+		return 0
+	}
+	if requested > 0 {
+		return requested
+	}
+	return 1024
+}
+
+func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billingModelName string, promptTokens, completionEstimate int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
 	exprStr, ok := billing_setting.GetBillingExpr(billingModelName)
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
@@ -432,7 +454,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 
 	rawCost, trace, err := billingexpr.RunExprByHashWithRequest(exprStr, exprHash, billingexpr.TokenParams{
 		P:   float64(promptTokens),
-		C:   0,
+		C:   float64(completionEstimate),
 		Len: float64(promptTokens),
 	}, requestInput)
 	if err != nil {
@@ -467,7 +489,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		ExprHash:                  exprHash,
 		GroupRatio:                groupRatioInfo.GroupRatio,
 		EstimatedPromptTokens:     promptTokens,
-		EstimatedCompletionTokens: 0,
+		EstimatedCompletionTokens: completionEstimate,
 		PreConsumeMultiplier:      preConsumeMultiplier,
 		EstimatedQuotaBeforeGroup: quotaBeforeGroup,
 		EstimatedQuotaAfterGroup:  preConsumedQuota,

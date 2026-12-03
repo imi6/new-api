@@ -110,7 +110,9 @@ func CommonClaudeHeadersOperation(c *gin.Context, req *http.Header, info *relayc
 	if anthropicBeta != "" {
 		req.Set("anthropic-beta", anthropicBeta)
 	}
-	model_setting.GetClaudeSettings().WriteHeaders(info.OriginModelName, req)
+	if !info.SubsiteQuote.SelfOperated {
+		model_setting.GetClaudeSettings().WriteHeaders(info.OriginModelName, req)
+	}
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {

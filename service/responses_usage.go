@@ -376,7 +376,11 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 	if event.IsTerminal() {
 		if event.Response != nil && a.outputText.Len() == 0 && (a.buffered == nil || event.IsFailure() && a.buffered.reasoning.Len() == 0) {
 			// Some upstreams carry the output only on the terminal event.
-			a.outputText.WriteString(relayconvert.ExtractOutputTextFromResponses(event.Response))
+			if a.info.SubsiteQuote.UsesLocalTextUsage() {
+				a.outputText.WriteString(SubsiteResponsesOutputText(event.Response))
+			} else {
+				a.outputText.WriteString(relayconvert.ExtractOutputTextFromResponses(event.Response))
+			}
 		}
 		a.tools.observeTerminal(a.info, event.Response, raw)
 		return
@@ -394,6 +398,10 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		if a.buffered != nil {
 			a.buffered.other.WriteString(event.Delta)
 		} else {
+			a.outputText.WriteString(event.Delta)
+		}
+	case "response.custom_tool_call_input.delta":
+		if a.info.SubsiteQuote.UsesLocalTextUsage() {
 			a.outputText.WriteString(event.Delta)
 		}
 	case dto.ResponsesOutputTypeItemAdded, dto.ResponsesOutputTypeItemDone:
@@ -456,6 +464,18 @@ func (a *ResponsesUsageAccumulator) FinishBuffered(buffered *dto.OpenAIResponses
 		a.usage.PromptTokens = a.info.GetEstimatePromptTokens()
 	}
 	a.usage.TotalTokens = a.usage.PromptTokens + a.usage.CompletionTokens
+	if a.usage.BillingUsage != nil {
+		a.usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(a.usage.BillingUsage, a.usage.CompletionTokens)
+	}
+	if a.info.SubsiteQuote.UsesLocalTextUsage() {
+		localOutput := a.outputText.String()
+		if buffered != nil {
+			localOutput = SubsiteResponsesOutputText(buffered)
+		}
+		if localOutput != "" || a.started && !a.info.StreamStatus.ResponseFailed() {
+			SetSubsiteLocalTextUsage(a.info, localOutput)
+		}
+	}
 	a.info.Generation.Usage = a.usage
 	return a.usage
 }

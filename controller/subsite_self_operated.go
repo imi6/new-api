@@ -243,6 +243,8 @@ func subsiteSupplyResult(c *gin.Context, err error) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Choose groups from this subsite and the same platform."))
 	case errors.Is(err, model.ErrSubsiteSupplyDisabled):
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("You do not have permission to perform this action."))
+	case errors.Is(err, model.ErrSubsiteSupplyBillingMode):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Create a new group to use a different funding source."))
 	case errors.Is(err, errSubsiteSupplySecretUnavailable):
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Configure a stable CRYPTO_SECRET or SESSION_SECRET before saving upstream credentials."))
 	default:

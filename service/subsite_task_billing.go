@@ -66,12 +66,15 @@ func FinishSubsiteTaskSettlement(ctx context.Context, task *model.Task) error {
 	if bc == nil || bc.SubsiteQuote == nil || bc.SubsiteReference == "" {
 		return model.ErrSubsiteInvalidFinance
 	}
-	var tokenDelta int
+	var subscriptionID int
 	var err error
+	chargedQuota := task.Quota
 	switch task.PrivateData.BillingSource {
 	case BillingSourceSubscription:
-		err = model.SettleSubsiteSubscriptionPreConsume(bc.SubsiteReference, task.PrivateData.SubscriptionId, task.SiteID, task.UserId, int64(task.Quota))
-		tokenDelta = task.Quota - bc.SubsiteReservedQuota
+		subscriptionID = task.PrivateData.SubscriptionId
+		if subscriptionID <= 0 {
+			return model.ErrSubsiteInvalidFinance
+		}
 	case BillingSourceSubsiteWallet:
 		if task.Status == model.TaskStatusFailure {
 			err = model.ReleaseSubsiteTaskQuota(task.SiteID, task.UserId, bc.SubsiteReference, task.ID)
@@ -82,8 +85,17 @@ func FinishSubsiteTaskSettlement(ctx context.Context, task *model.Task) error {
 			}
 			input.TaskID = task.ID
 			err = model.SettleSubsiteQuota(input)
-			if errors.Is(err, model.ErrSubsiteInsufficientQuota) {
+			if errors.Is(err, model.ErrSubsiteInsufficientQuota) || errors.Is(err, model.ErrSubsiteTokenQuota) {
 				err = errors.Join(err, model.StageSubsiteSettlement(input))
+			}
+			if errors.Is(err, model.ErrSubsiteFinanceConflict) {
+				quota, reviewed, lookupErr := task.ReviewedSubsiteTaskQuota(ctx, bc.SubsiteReference)
+				if lookupErr != nil {
+					return errors.Join(err, lookupErr)
+				}
+				if reviewed {
+					chargedQuota, err = quota, nil
+				}
 			}
 		}
 	default:
@@ -92,23 +104,14 @@ func FinishSubsiteTaskSettlement(ctx context.Context, task *model.Task) error {
 	if err != nil {
 		return err
 	}
-	completed, err := task.CompleteSubsiteTaskSettlement(ctx, tokenDelta)
+	var other *model.LogOther
+	if task.Status == model.TaskStatusSuccess {
+		other = taskBillingOther(task)
+		attachQuotaSaturationToOther(other, bc.SubsiteClamp)
+	}
+	completed, err := task.CompleteSubsiteTaskSettlement(ctx, chargedQuota, subscriptionID, other)
 	if err != nil || !completed {
 		return err
-	}
-	task.SubsiteSettlementPending = false
-	if task.Status == model.TaskStatusSuccess {
-		other := taskBillingOther(task)
-		other.SetPublic("task_id", task.TaskID)
-		attachQuotaSaturationToOther(other, bc.SubsiteClamp)
-		model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-			UserId: task.UserId, SiteID: task.SiteID, LogType: model.LogTypeConsume,
-			ChannelId: task.ChannelId, ModelName: taskModelName(task), Quota: task.Quota,
-			TokenId: task.PrivateData.TokenId, Group: task.Group, Other: other,
-			NodeName: task.PrivateData.NodeName,
-		})
-		model.RecordUserUsedQuotaAndRequestCount(task.UserId, task.Quota, false, false)
-		model.UpdateChannelUsedQuota(task.ChannelId, task.Quota)
 	}
 	reportFinalTask(task)
 	return nil
@@ -120,11 +123,12 @@ func RetrySubsiteTaskSettlements(ctx context.Context) error {
 	for {
 		tasks, err := model.ListPendingSubsiteTaskSettlements(ctx, afterID)
 		if err != nil || len(tasks) == 0 {
-			return errors.Join(append(failures, err)...)
+			return errors.Join(append(failures, err, model.RetrySubsiteTaskBillingLogs(ctx))...)
 		}
 		for _, task := range tasks {
 			afterID = task.ID
-			if err := FinishSubsiteTaskSettlement(ctx, task); err != nil && !errors.Is(err, model.ErrSubsiteInsufficientQuota) {
+			if err := FinishSubsiteTaskSettlement(ctx, task); err != nil &&
+				!errors.Is(err, model.ErrSubsiteInsufficientQuota) && !errors.Is(err, model.ErrSubsiteTokenQuota) {
 				failures = append(failures, err)
 			}
 		}

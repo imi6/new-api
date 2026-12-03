@@ -55,17 +55,28 @@ func WaitBillingRefunds(ctx context.Context) error {
 type BillingSession struct {
 	relayInfo         *relaycommon.RelayInfo
 	funding           FundingSource
-	preConsumedQuota  int    // ?????????????? 0?
-	tokenConsumed     int    // ?????????
-	extraReserved     int    // ???????????????????????
-	trusted           bool   // ??????????
-	settlementDelta   int    // ??????????????????????
-	commitErr         error  // ????????????????
-	settled           bool   // Settle ??????? + ???
-	subsiteFinalUsage bool   // ???????????????????
-	refunded          bool   // Refund ???
-	lang              string // ???????????????
+	preConsumedQuota  int    // 实际预扣额度（信任用户可能为 0）
+	tokenConsumed     int    // 令牌额度实际扣减量
+	extraReserved     int    // 发送前补充预扣的额度
+	trusted           bool   // 是否命中信任额度旁路
+	settlementDelta   int    // 结算重试使用的差额
+	commitErr         error  // 事务提交结果未知，不可重试
+	settled           bool   // 资金和令牌均已结算
+	subsiteFinalUsage bool   // 已收到最终用量，交由结算或对账处理
+	refunded          bool   // Refund 已调用
+	lang              string // 请求声明的语言
 	mu                sync.Mutex
+}
+
+// SubsiteBillingSettled 在交付分站响应前检查资金与令牌是否已结算。
+func SubsiteBillingSettled(info *relaycommon.RelayInfo) bool {
+	session, ok := info.Billing.(*BillingSession)
+	if !ok {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.settled
 }
 
 // Settle 根据实际消耗额度进行结算。
@@ -105,18 +116,6 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		}
 		return err
 	}
-	if delta != 0 && !s.relayInfo.IsPlayground && isSubsiteSubscription {
-		var tokenErr error
-		if delta > 0 {
-			tokenErr = model.DecreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, delta)
-		} else {
-			tokenErr = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -delta)
-		}
-		if tokenErr != nil {
-			common.SysLog(common.LogText("error adjusting token quota after funding settled (userId=%d, tokenId=%d, delta=%d): %s",
-				s.relayInfo.UserId, s.relayInfo.TokenId, delta, tokenErr.Error()))
-		}
-	}
 	if sub, ok := s.funding.(*SubscriptionFunding); ok {
 		s.relayInfo.SubscriptionPostDelta += sub.settledDelta
 	}
@@ -148,6 +147,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	extraReserved := s.extraReserved
 	subscriptionId := s.relayInfo.SubscriptionId
 	funding := s.funding
+	subsiteFundingOwnsToken := s.relayInfo.SubsiteID > 0 && funding.Source() == BillingSourceSubscription
 
 	billingRefunds.mu.Lock()
 	if billingRefunds.active == 0 {
@@ -175,7 +175,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 			}
 		}
 		// 2) 退还令牌额度
-		if tokenConsumed > 0 && !isPlayground && funding.Source() != BillingSourceSubsiteWallet {
+		if tokenConsumed > 0 && !isPlayground && funding.Source() != BillingSourceSubsiteWallet && !subsiteFundingOwnsToken {
 			if err := model.IncreaseTokenQuota(tokenId, tokenKey, tokenConsumed); err != nil {
 				common.SysLog(common.LogText("error refunding token quota: %s", err.Error()))
 			}
@@ -262,19 +262,11 @@ func (s *BillingSession) resizeSubsiteSubscription(target int, funding *Subscrip
 		return err
 	}
 	delta := target - previous
-	if !s.relayInfo.IsPlayground {
-		if delta < 0 {
-			err = model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, -delta)
-		} else {
-			err = s.reserveToken(delta)
-		}
-		if err != nil {
-			_, rollbackErr := model.ResizeSubsiteSubscriptionPreConsume(funding.requestId, funding.subscriptionId, funding.siteID, funding.userId, int64(previous))
-			return errors.Join(err, rollbackErr)
-		}
-	}
 	funding.preConsumed, funding.AmountUsedAfter = result.PreConsumed, result.AmountUsedAfter
-	s.preConsumedQuota, s.tokenConsumed = target, s.tokenConsumed+delta
+	s.preConsumedQuota = target
+	if funding.tokenID > 0 {
+		s.tokenConsumed += delta
+	}
 	s.syncRelayInfo()
 	return nil
 }
@@ -338,7 +330,9 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	}
 
 	// ---- 1) 预扣令牌额度 ----
-	if effectiveQuota > 0 && s.funding.Source() != BillingSourceSubsiteWallet {
+	quotaInFundingTransaction := s.relayInfo.SubsiteID > 0 &&
+		(s.funding.Source() == BillingSourceSubsiteWallet || s.funding.Source() == BillingSourceSubscription)
+	if effectiveQuota > 0 && !quotaInFundingTransaction {
 		if err := PreConsumeTokenQuota(s.relayInfo, effectiveQuota); err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
@@ -377,6 +371,9 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	}
 
 	s.preConsumedQuota = effectiveQuota
+	if sub, ok := s.funding.(*SubscriptionFunding); ok && sub.tokenID > 0 {
+		s.tokenConsumed = effectiveQuota
+	}
 
 	// ---- 同步 RelayInfo 兼容字段 ----
 	s.syncRelayInfo()
@@ -527,13 +524,19 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 	}
 	trySubscription := func() (*BillingSession, *types.NewAPIError) {
 		subConsume := max(preConsumedQuota, 1)
+		tokenID := 0
+		if relayInfo.SubsiteID > 0 && !relayInfo.IsPlayground {
+			tokenID = relayInfo.TokenId
+		}
 		session := &BillingSession{
 			relayInfo: relayInfo,
 			lang:      i18n.StatedLang(c),
 			funding: &SubscriptionFunding{
+				info:      relayInfo,
 				requestId: relayInfo.RequestId,
 				userId:    relayInfo.UserId,
 				siteID:    relayInfo.SubsiteID,
+				tokenID:   tokenID,
 				amount:    int64(subConsume),
 			},
 		}
@@ -547,6 +550,8 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		var err error
 		if relayInfo.SubsiteTeamID > 0 {
 			wallet, err = model.GetSubsiteTeamWallet(relayInfo.SubsiteID, relayInfo.UserId, relayInfo.SubsiteTeamID)
+		} else if relayInfo.SubsiteQuote.SelfOperated {
+			wallet, err = model.GetSubsiteWallet(relayInfo.SubsiteID, relayInfo.UserId)
 		} else {
 			hasSubscription, queryErr := model.HasActiveUserSubscriptionForSite(relayInfo.UserId, relayInfo.SubsiteID)
 			if queryErr != nil {
@@ -564,6 +569,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 		}
 		relayInfo.UserQuota = wallet.Spendable()
+		if relayInfo.SubsiteQuote.BonusOnly {
+			relayInfo.UserQuota = wallet.BonusAvailable
+		}
 		session := &BillingSession{relayInfo: relayInfo, funding: &subsiteFunding{info: relayInfo, ctx: c.Request.Context()}, lang: i18n.StatedLang(c)}
 		if apiErr := session.preConsume(c, preConsumedQuota); apiErr != nil {
 			return nil, apiErr
