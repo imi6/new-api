@@ -24,6 +24,7 @@ import { AnimateInView } from '@/components/animate-in-view'
 import { Button } from '@/components/ui/button'
 import { canShowSignUp } from '@/features/auth/lib/registration'
 import { useStatus } from '@/hooks/use-status'
+import { getModuleAccessFromStatus } from '@/lib/nav-modules'
 
 interface CTAProps {
   className?: string
@@ -33,6 +34,10 @@ interface CTAProps {
 export function CTA(props: CTAProps) {
   const { t } = useTranslation()
   const { status } = useStatus()
+  const pricing = getModuleAccessFromStatus(
+    status as Record<string, unknown> | null,
+    'pricing'
+  )
 
   if (props.isAuthenticated) {
     return null
@@ -78,13 +83,15 @@ export function CTA(props: CTAProps) {
             {t('Get Started')}
             <ArrowRight className='ml-1 size-3.5 transition-transform duration-200 group-hover:translate-x-0.5' />
           </Button>
-          <Button
-            variant='outline'
-            className='border-border/50 hover:border-border hover:bg-muted/50 rounded-lg'
-            render={<Link to='/pricing' />}
-          >
-            {t('View Pricing')}
-          </Button>
+          {pricing.enabled && (
+            <Button
+              variant='outline'
+              className='border-border/50 hover:border-border hover:bg-muted/50 rounded-lg'
+              render={<Link to='/pricing' />}
+            >
+              {t('View Pricing')}
+            </Button>
+          )}
         </div>
       </AnimateInView>
     </section>
