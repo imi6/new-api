@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -51,22 +50,18 @@ type SubsiteQuoteImpact struct {
 }
 
 // PreviewSubsiteQuoteImpact 预览指定分站的公开报价和现行用户专属报价。
-func PreviewSubsiteQuoteImpact(ctx context.Context, siteID int, changes []SubsiteGroup, maxMarkup *float64) ([]SubsiteQuoteImpact, error) {
-	if siteID <= 0 || len(changes) == 0 && maxMarkup == nil || maxMarkup != nil && (math.IsNaN(*maxMarkup) || *maxMarkup < 1 || *maxMarkup > 100) {
+func PreviewSubsiteQuoteImpact(ctx context.Context, siteID int, changes []SubsiteGroup) ([]SubsiteQuoteImpact, error) {
+	if siteID <= 0 || len(changes) == 0 {
 		return nil, ErrSubsiteInvalid
 	}
 	result := []SubsiteQuoteImpact{}
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var site Subsite
-		if err := lockForUpdate(tx).Select("max_markup", "status").First(&site, siteID).Error; err != nil {
+		if err := lockForUpdate(tx).Select("status").First(&site, siteID).Error; err != nil {
 			return err
 		}
 		if site.Status == SubsiteClosed {
 			return ErrSubsiteConflict
-		}
-		markup := site.MaxMarkup
-		if maxMarkup != nil {
-			markup = *maxMarkup
 		}
 		aliases, err := lockGroupRenameAliases(tx)
 		if err != nil {
@@ -87,30 +82,25 @@ func PreviewSubsiteQuoteImpact(ctx context.Context, siteID int, changes []Subsit
 		}
 		for _, group := range current {
 			proposal, changed := proposals[group.GroupName]
-			delete(proposals, group.GroupName)
-			if changed {
-				if err := checkSubsiteGroupRevision(proposal, group); err != nil {
-					return err
-				}
-				proposal = group.withPlatformAuthorization(siteID, proposal)
-			}
 			if !changed {
-				if maxMarkup == nil || markup == site.MaxMarkup {
-					continue
-				}
-				proposal = group
-			}
-			if !subsiteGroupHasPublicPrice(group, site.MaxMarkup) {
 				continue
 			}
-			willDisable := !proposal.Authorized || !proposal.Enabled || proposal.RetailRatio < proposal.BaseRatio || proposal.RetailRatio > proposal.BaseRatio*markup
+			delete(proposals, group.GroupName)
+			if err := checkSubsiteGroupRevision(proposal, group); err != nil {
+				return err
+			}
+			proposal = group.withPlatformAuthorization(siteID, proposal)
+			if !subsiteGroupHasPublicPrice(group) {
+				continue
+			}
+			willDisable := !subsiteGroupHasPublicPrice(proposal)
 			row := SubsiteQuoteImpact{GroupID: group.ID, GroupName: group.GroupName, SiteID: siteID, CurrentBaseRatio: group.BaseRatio,
 				NextBaseRatio: proposal.BaseRatio, RetailRatio: proposal.RetailRatio, WillDisable: willDisable, AffectedUserIDs: []int{}}
 			users := tx.Model(&User{}).Select("id").Where("home_site_id = ?", siteID)
-			query := tx.Model(&SubsiteUserGroup{}).Where("site_id = ? AND subsite_group_id = ? AND enabled = ? AND ratio > 0 AND ratio >= ? AND ratio <= ? AND user_id IN (?)",
-				siteID, group.ID, true, group.BaseRatio, group.BaseRatio*site.MaxMarkup, users)
+			query := tx.Model(&SubsiteUserGroup{}).Where("site_id = ? AND subsite_group_id = ? AND enabled = ? AND ratio >= ? AND ratio <= ? AND user_id IN (?)",
+				siteID, group.ID, true, group.BaseRatio, maxSubsiteRatio, users)
 			if !willDisable {
-				query = query.Where("ratio < ? OR ratio > ?", proposal.BaseRatio, proposal.BaseRatio*markup)
+				query = query.Where("ratio < ?", proposal.BaseRatio)
 			}
 			if err := query.Count(&row.AffectedUserCount).Error; err != nil {
 				return err
@@ -187,20 +177,20 @@ func GetSubsiteQuotes(ctx context.Context, siteID, userID int) (map[string]Subsi
 
 func ListedSubsiteGroups(db *gorm.DB, siteID int) *gorm.DB {
 	return db.Model(&SubsiteGroup{}).Where("site_id = ? AND authorized = ? AND base_ratio > 0 AND base_ratio <= ? AND (enabled = ? OR owner_configured = ?)",
-		siteID, true, 100000, true, false)
+		siteID, true, maxSubsiteRatio, true, false)
 }
 
 // subsiteGroupHasPublicPrice 用于报价和改价提醒，判断当前配置是否可对外展示。
-func subsiteGroupHasPublicPrice(offer SubsiteGroup, maxMarkup float64) bool {
+func subsiteGroupHasPublicPrice(offer SubsiteGroup) bool {
 	return offer.ID > 0 && offer.Authorized && offer.Enabled &&
 		ratio_setting.ContainsGroupRatio(common.CurrentGroupName(offer.GroupName)) &&
 		validSubsiteRatio(offer.BaseRatio) && validSubsiteRatio(offer.RetailRatio) &&
-		offer.RetailRatio >= offer.BaseRatio && offer.RetailRatio <= offer.BaseRatio*maxMarkup
+		offer.RetailRatio >= offer.BaseRatio
 }
 
 func getSubsiteQuotes(db *gorm.DB, siteID, userID int) (map[string]SubsiteQuote, error) {
 	var site Subsite
-	if err := db.Select("id", "status", "max_markup").First(&site, siteID).Error; err != nil {
+	if err := db.Select("id", "status").First(&site, siteID).Error; err != nil {
 		return nil, err
 	}
 	quotes := make(map[string]SubsiteQuote)
@@ -223,7 +213,7 @@ func getSubsiteQuotes(db *gorm.DB, siteID, userID int) (map[string]SubsiteQuote,
 	}
 	for _, offer := range offers {
 		groupName := common.CurrentGroupName(offer.GroupName)
-		if !subsiteGroupHasPublicPrice(offer, site.MaxMarkup) {
+		if !subsiteGroupHasPublicPrice(offer) {
 			continue
 		}
 		sale := offer.RetailRatio
@@ -232,7 +222,7 @@ func getSubsiteQuotes(db *gorm.DB, siteID, userID int) (map[string]SubsiteQuote,
 				continue
 			}
 			if override.Ratio != 0 {
-				if !validSubsiteRatio(override.Ratio) || override.Ratio < offer.BaseRatio || override.Ratio > offer.BaseRatio*site.MaxMarkup {
+				if !validSubsiteRatio(override.Ratio) || override.Ratio < offer.BaseRatio {
 					continue
 				}
 				sale = override.Ratio
@@ -257,7 +247,7 @@ func SetSubsiteUserGroup(tx *gorm.DB, site *Subsite, setting SubsiteUserGroup, p
 	if err := tx.Where("site_id = ? AND authorized = ?", site.ID, true).First(&group, setting.SubsiteGroupID).Error; err != nil {
 		return err
 	}
-	if setting.Ratio != 0 && (!validSubsiteRatio(setting.Ratio) || setting.Ratio < group.BaseRatio || setting.Ratio > group.BaseRatio*site.MaxMarkup) {
+	if setting.Ratio != 0 && (!validSubsiteRatio(setting.Ratio) || setting.Ratio < group.BaseRatio) {
 		return ErrSubsiteInvalid
 	}
 	// 调用方已锁定分站，在同一事务内比对页面读取的旧值，避免恢复默认价时覆盖另一位操作者的修改。
