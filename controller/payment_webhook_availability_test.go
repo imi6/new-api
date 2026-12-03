@@ -597,6 +597,105 @@ func TestRepeatedEpayTypeUsesTheSelectedSite(t *testing.T) {
 	assert.True(t, operation_setting.PayMethodHidden(map[string]string{"hidden": "1"}))
 }
 
+func TestEpayCheckoutUsesSiteScopeForListingAndGatewaySelection(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.SubsiteWallet{}))
+	member := model.User{Id: 42, Username: "scope-member", HomeSiteID: 7, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&member).Error)
+	originalMethods, originalGateways := operation_setting.PayMethods, operation_setting.EpayGateways
+	t.Cleanup(func() {
+		operation_setting.PayMethods, operation_setting.EpayGateways = originalMethods, originalGateways
+	})
+	operation_setting.EpayGateways = []operation_setting.EpayGateway{
+		{ID: "first", Address: "https://first.example.com", EpayID: "1", EpayKey: "test-key-1"},
+		{ID: "second", Address: "https://second.example.com", EpayID: "2", EpayKey: "test-key-2"},
+	}
+	operation_setting.PayMethods = []map[string]string{
+		{"name": "Main Alipay", "type": "alipay", "gateway": "first", "site_scope": "main"},
+		{"name": "Subsite Alipay", "type": "alipay", "gateway": "second", "site_scope": "subsite"},
+		{"name": "Shared USDT", "type": "usdt.tron", "gateway": "first", "site_scope": "all"},
+		{"name": "Legacy WeChat", "type": "wxpay", "gateway": "first"},
+		{"name": "Hidden", "type": "hidden", "gateway": "first", "site_scope": "all", "hidden": "true"},
+	}
+	for _, tc := range []struct {
+		name          string
+		siteID        int
+		gateway       string
+		deniedGateway string
+		alipay        string
+	}{
+		{"main", 0, "first", "second", "Main Alipay"},
+		{"subsite", 7, "second", "first", "Subsite Alipay"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/user/topup/info", nil)
+			if tc.siteID != 0 {
+				site := &model.Subsite{ID: tc.siteID, Status: model.SubsiteActive}
+				c.Request = c.Request.WithContext(model.WithSubsiteRequest(c.Request.Context(), model.SubsiteRequest{Site: site}))
+			}
+			GetTopUpInfo(c)
+			require.Equal(t, http.StatusOK, response.Code)
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Online  bool                `json:"enable_online_topup"`
+					Methods []map[string]string `json:"pay_methods"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success)
+			assert.True(t, result.Data.Online)
+			var methods []string
+			for _, method := range result.Data.Methods {
+				if operation_setting.IsEpayMethodType(method["type"]) {
+					methods = append(methods, method["name"])
+				}
+			}
+			assert.Equal(t, []string{tc.alipay, "Shared USDT", "Legacy WeChat"}, methods)
+			var invoiceMethods []string
+			for _, method := range invoicePayMethods(tc.siteID) {
+				invoiceMethods = append(invoiceMethods, method["name"])
+			}
+			assert.Equal(t, methods, invoiceMethods)
+			for _, gateway := range []string{"", tc.gateway} {
+				method, err := resolveEpayPayMethod("alipay", gateway, tc.siteID)
+				require.NoError(t, err)
+				assert.Equal(t, tc.gateway, method["gateway"])
+			}
+			for _, handler := range []gin.HandlerFunc{RequestAmount, RequestEpay} {
+				body, err := common.Marshal(EpayRequest{Amount: max(1, getMinTopup()), PaymentMethod: "alipay", Gateway: tc.deniedGateway})
+				require.NoError(t, err)
+				response := httptest.NewRecorder()
+				denied, _ := gin.CreateTestContext(response)
+				denied.Set("id", member.Id)
+				denied.Request = httptest.NewRequestWithContext(c.Request.Context(), http.MethodPost, "/", strings.NewReader(string(body)))
+				denied.Request.Header.Set("Content-Type", "application/json")
+				handler(denied)
+				assert.Contains(t, response.Body.String(), "Payment method does not exist")
+			}
+			_, err := resolveEpayPayMethod("hidden", "first", tc.siteID)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestValidatePayMethodsRejectsUnsupportedSiteScopes(t *testing.T) {
+	require.NoError(t, operation_setting.ValidatePayMethodsJSON(`[{"type":"alipay","site_scope":"main"},{"type":"alipay","gateway":"secondary","site_scope":"subsite"},{"type":"stripe"}]`))
+	for _, raw := range []string{
+		`[{"type":"alipay","site_scope":"unknown"}]`,
+		`[{"type":"stripe","site_scope":"subsite"}]`,
+		`[{"type":"alipay","site_scope":"main"},{"type":"alipay","gateway":"epay","site_scope":"subsite"}]`,
+	} {
+		require.Error(t, operation_setting.ValidatePayMethodsJSON(raw))
+	}
+}
+
 func TestEpayAddedSiteNotifyUsesItsOwnKey(t *testing.T) {
 	confirmPaymentComplianceForTest(t)
 	originalPayAddress := operation_setting.PayAddress

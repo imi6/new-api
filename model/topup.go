@@ -38,10 +38,10 @@ type TopUp struct {
 }
 
 const (
-	PaymentMethodStripe       = "stripe"
-	PaymentMethodCreem        = "creem"
-	PaymentMethodWaffo        = "waffo"
-	PaymentMethodWaffoPancake = "waffo_pancake"
+	PaymentMethodStripe       = operation_setting.PaymentMethodStripe
+	PaymentMethodCreem        = operation_setting.PaymentMethodCreem
+	PaymentMethodWaffo        = operation_setting.PaymentMethodWaffo
+	PaymentMethodWaffoPancake = operation_setting.PaymentMethodWaffoPancake
 	PaymentMethodBalance      = "balance"
 )
 
