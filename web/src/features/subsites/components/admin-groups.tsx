@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -53,7 +53,6 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
-import { getGroupRatios } from '@/features/channels/api'
 import {
   apiKeyGroupPlatform,
   apiKeyPlatformLabel,
@@ -104,9 +103,11 @@ function authorizationDraft(
 export function AdminSubsiteGroups({
   site,
   groups,
+  platformGroupRatios,
 }: {
   site: Subsite
   groups: SubsiteGroup[]
+  platformGroupRatios?: Record<string, number>
 }) {
   const { t } = useTranslation()
   const [selected, setSelected] = useState<string | null>(null)
@@ -124,16 +125,11 @@ export function AdminSubsiteGroups({
   const queryClient = useQueryClient()
   const verification = useSubsiteVerification()
   const readOnly = site.status === 'closed'
-  const available = useQuery({
-    queryKey: ['group-ratios'],
-    queryFn: getGroupRatios,
-    staleTime: 60_000,
-    enabled: !readOnly,
-  })
   const configured = new Set(groups.map((group) => group.group_name))
+  const platformGroups = groups.filter((group) => !group.platform_disabled)
   const newGroups: SubsiteGroup[] = readOnly
     ? []
-    : Object.entries(available.data ?? {})
+    : Object.entries(platformGroupRatios ?? {})
         .filter(([name]) => name !== 'auto' && !configured.has(name))
         .sort(([left], [right]) => left.localeCompare(right))
         .map(([name, ratio]) => ({
@@ -146,7 +142,7 @@ export function AdminSubsiteGroups({
           retail_ratio: ratio,
           create_only: true,
         }))
-  const sortedGroups = [...groups, ...newGroups]
+  const sortedGroups = [...platformGroups, ...newGroups]
   const groupPlatforms = new Map(
     sortedGroups.map((group) => [
       group.group_name,
@@ -156,7 +152,7 @@ export function AdminSubsiteGroups({
     ])
   )
   const platforms = rankGroupPlatforms(groupPlatforms.values(), t)
-  const authorizedCount = groups.filter((group) => group.authorized).length
+  const authorizedCount = platformGroups.filter((group) => group.authorized).length
   const keyword = search.trim().toLowerCase()
   const searchId = /^#?\d+$/.test(keyword) ? keyword.replace(/^#/, '') : ''
   if (sort === 'name') {
@@ -445,7 +441,7 @@ export function AdminSubsiteGroups({
             )}
           </div>
         )}
-        {sortedGroups.length === 0 && !available.isLoading && (
+        {sortedGroups.length === 0 && (
           <EmptyState
             title={t('No groups assigned to this subsite')}
             className='min-h-24'
