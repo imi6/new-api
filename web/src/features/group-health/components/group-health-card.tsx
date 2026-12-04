@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { Activity, Clock, Database, Feather, KeyRound } from 'lucide-react'
+import { Activity, Clock, Database, Feather, KeyRound, List } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -50,6 +50,7 @@ interface GroupHealthCardProps {
   cacheHitRateMinutes: number | null
   onOpen: (group: GroupHealthGroup) => void
   onOpenIntelligenceCheck: (group: GroupHealthGroup) => void
+  onOpenModels: (group: GroupHealthGroup) => void
 }
 
 function MetricBox(props: {
@@ -197,7 +198,7 @@ export function GroupHealthCard(props: GroupHealthCardProps) {
       </div>
 
       <div className='flex flex-col gap-2 border-t pt-3'>
-        <div className='pointer-events-none flex items-start justify-between gap-2'>
+        <div className='pointer-events-none flex flex-wrap items-start justify-between gap-2'>
           <div className='text-muted-foreground flex flex-col text-xs'>
             <span>{props.rangeLabel}</span>
             <span className='tabular-nums'>
@@ -206,9 +207,7 @@ export function GroupHealthCard(props: GroupHealthCardProps) {
                 : t('No data')}
             </span>
           </div>
-          {/* Both sit above the card overlay. A visitor who is not signed in
-              is sent to sign in first and comes back to the key dialog. */}
-          <div className='pointer-events-auto relative flex shrink-0 flex-wrap justify-end gap-2'>
+          <div className='pointer-events-auto relative ml-auto flex min-w-0 max-w-full flex-wrap justify-end gap-2'>
             {group.intelligence_check && (
               <Button
                 type='button'
@@ -221,6 +220,17 @@ export function GroupHealthCard(props: GroupHealthCardProps) {
                 {t('Intelligence check')}
               </Button>
             )}
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='rounded-full'
+              aria-haspopup='dialog'
+              onClick={() => props.onOpenModels(group)}
+            >
+              <List aria-hidden='true' />
+              {t('View models')}
+            </Button>
             <Button
               variant='outline'
               size='sm'

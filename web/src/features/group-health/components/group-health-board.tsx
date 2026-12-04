@@ -56,6 +56,7 @@ import {
 } from '../lib/group-health-sort'
 import { GroupHealthCard } from './group-health-card'
 import { GroupHealthDetailDialog } from './group-health-detail-dialog'
+import { GroupHealthModelsDialog } from './group-health-models-dialog'
 import { GroupHealthSortBar } from './group-health-sort-bar'
 import { IntelligenceCheckDialog } from './intelligence-check-dialog'
 import { RefreshCountdown } from './refresh-countdown'
@@ -87,6 +88,7 @@ export function GroupHealthBoard(props: GroupHealthBoardProps) {
   const [refreshSeconds, setRefreshSeconds] = useState(readRefreshSeconds)
   const [detailGroup, setDetailGroup] = useState<string | null>(null)
   const [checkGroup, setCheckGroup] = useState<string | null>(null)
+  const [modelsGroup, setModelsGroup] = useState<string | null>(null)
   const [platform, setPlatform] = useState(ALL_PLATFORMS)
   const [sortRules, setSortRules] = useState(readGroupHealthSortRules)
   const query = useGroupHealth('hour')
@@ -208,6 +210,7 @@ export function GroupHealthBoard(props: GroupHealthBoardProps) {
             }
             onOpen={(item) => setDetailGroup(item.name)}
             onOpenIntelligenceCheck={(item) => setCheckGroup(item.name)}
+            onOpenModels={(item) => setModelsGroup(item.name)}
           />
         ))}
       </div>
@@ -344,6 +347,12 @@ export function GroupHealthBoard(props: GroupHealthBoardProps) {
         group={checkGroup}
         onOpenChange={(open) => {
           if (!open) setCheckGroup(null)
+        }}
+      />
+      <GroupHealthModelsDialog
+        groupName={modelsGroup}
+        onOpenChange={(open) => {
+          if (!open) setModelsGroup(null)
         }}
       />
     </div>
