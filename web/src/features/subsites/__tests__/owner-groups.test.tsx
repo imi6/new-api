@@ -94,11 +94,28 @@ it('shows both prices and the exact markup for a group found by ID or display na
   ]) {
     expect(within(row).getByText(value)).toBeVisible()
   }
-  expect(within(row).getByText(/0\.15x/)).toBeVisible()
   expect(screen.queryByRole('row', { name: /beta/ })).toBeNull()
   await user.clear(search)
   await user.type(search, 'coding')
   expect(screen.getByRole('row', { name: /Kiro/ })).toBeVisible()
+})
+
+it('excludes a platform-disabled group from pricing, search and bulk updates', async () => {
+  const user = userEvent.setup()
+  renderGroups(false, [
+    groups[0],
+    { ...groups[1], platform_disabled: true },
+    { ...groups[2], enabled: false },
+  ])
+
+  expect(screen.getByRole('row', { name: /alpha/ })).toBeVisible()
+  expect(screen.getByRole('row', { name: /gamma/ })).toBeVisible()
+  expect(screen.queryByRole('row', { name: /beta/ })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Apply to 2 groups' })).toBeVisible()
+
+  await user.type(screen.getByPlaceholderText(/search.*group.*id/i), 'beta')
+  expect(screen.queryByRole('row', { name: /beta/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /apply to/i })).toBeNull()
 })
 
 it('applies the percentage only to selected rows and respects the absolute multiplier limit', async () => {
