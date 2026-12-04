@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { getPublicDocsUrl } from '@/lib/nav-modules'
 import { cn } from '@/lib/utils'
 
 interface FooterLink {
@@ -32,6 +33,7 @@ interface FooterLink {
 interface FooterColumnProps {
   title: string
   links: FooterLink[]
+  mainSiteOnly?: boolean
 }
 
 interface FooterProps {
@@ -151,6 +153,7 @@ function ProjectAttribution(props: { currentYear: number; inline?: boolean }) {
 
 export function Footer(props: FooterProps) {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const {
     systemName,
     logo: systemLogo,
@@ -161,6 +164,7 @@ export function Footer(props: FooterProps) {
   const displayLogo = systemLogo || props.logo || '/logo.png'
   const displayName = systemName || props.name || 'New API'
   const isDemoSiteMode = Boolean(demoSiteEnabled)
+  const showDocs = Boolean(getPublicDocsUrl(status))
   const currentYear = new Date().getFullYear()
 
   const fallbackColumns = useMemo<FooterColumnProps[]>(
@@ -184,6 +188,7 @@ export function Footer(props: FooterProps) {
       },
       {
         title: t('footer.columns.docs.title'),
+        mainSiteOnly: true,
         links: [
           {
             text: t('footer.columns.docs.links.quickStart'),
@@ -220,7 +225,9 @@ export function Footer(props: FooterProps) {
     [t]
   )
 
-  const displayColumns = props.columns ?? fallbackColumns
+  const displayColumns = (props.columns ?? fallbackColumns).filter(
+    (column) => showDocs || !column.mainSiteOnly
+  )
 
   if (footerHtml) {
     return (
@@ -271,7 +278,12 @@ export function Footer(props: FooterProps) {
 
           {/* Links columns */}
           {isDemoSiteMode && (
-            <div className='grid grid-cols-3 gap-8 md:gap-16'>
+            <div
+              className={cn(
+                'grid gap-8 md:gap-16',
+                displayColumns.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+              )}
+            >
               {displayColumns.map((column, index) => (
                 <div key={index}>
                   <p className='text-muted-foreground/50 mb-3 text-xs font-medium tracking-wider uppercase'>

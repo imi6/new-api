@@ -120,9 +120,13 @@ export function useTopNavLinks(): TopNavLink[] {
   }
 
   // Docs (supports external links)
-  if (modules?.docs !== false) {
-    const href = getPublicDocsUrl(status?.docs_link)
-    links.push({ title: t('Docs'), href, external: /^https?:\/\//i.test(href) })
+  const docsUrl = modules.docs ? getPublicDocsUrl(status) : null
+  if (docsUrl) {
+    links.push({
+      title: t('Docs'),
+      href: docsUrl,
+      external: /^https?:\/\//i.test(docsUrl),
+    })
   }
 
   // About
