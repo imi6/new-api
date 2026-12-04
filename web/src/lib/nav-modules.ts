@@ -22,7 +22,12 @@ import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
 const DEFAULT_DOCS_URL = 'https://docs.newapi.pro'
 
-export function getPublicDocsUrl(configuredUrl: unknown): string {
+export function getPublicDocsUrl(
+  status: Record<string, unknown> | null
+): string | null {
+  if (!status || status.subsite_id) return null
+
+  const configuredUrl = status.docs_link
   const href = typeof configuredUrl === 'string' ? configuredUrl.trim() : ''
   return href && !/^\/docs\/?$/.test(href) ? href : DEFAULT_DOCS_URL
 }
@@ -172,6 +177,7 @@ export function parseHeaderNavModulesFromStatus(
 ): HeaderNavModules {
   const modules = parseHeaderNavModules(status?.HeaderNavModules)
   if (status?.subsite_id) {
+    modules.docs = false
     modules.rankings = { enabled: false, requireAuth: true }
     modules.partner.requireAuth = true
     if (status.subsite_commerce_enabled !== true) {
