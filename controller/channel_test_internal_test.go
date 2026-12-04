@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -324,6 +326,135 @@ func TestResolveChannelTestUserIDUsesRequestUser(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, 2, userID)
+}
+
+func TestRunChannelHealthProbeStreamFallback(t *testing.T) {
+	const testModel = "health-test-model"
+	const outputEvent = "data: " + `{"id":"probe","object":"chat.completion.chunk","created":1,"model":"health-test-model","choices":[{"index":0,"delta":{"content":"hi"}}]}` + "\n\n"
+	const finishEvent = "data: " + `{"id":"probe","object":"chat.completion.chunk","created":1,"model":"health-test-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n"
+
+	database := modelManagementDB(t, "sqlite", "")
+	require.NoError(t, database.AutoMigrate(&model.Log{}))
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"health-test-model":1}`))
+	user := model.User{Username: "channel-health-test", Group: "default"}
+	require.NoError(t, database.Create(&user).Error)
+	service.InitHttpClient()
+
+	originalAutoDisable := common.AutomaticDisableChannelEnabled
+	originalDisableCodes := operation_setting.AutomaticDisableStatusCodeRanges
+	originalDataExport := common.DataExportEnabled
+	originalStreamingTimeout := constant.StreamingTimeout
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled = originalAutoDisable
+		common.DataExportEnabled = originalDataExport
+		operation_setting.AutomaticDisableStatusCodeRanges = originalDisableCodes
+		constant.StreamingTimeout = originalStreamingTimeout
+	})
+	common.AutomaticDisableChannelEnabled = true
+	common.DataExportEnabled = false
+	constant.StreamingTimeout = 30
+	require.NoError(t, operation_setting.AutomaticDisableStatusCodesFromString("401"))
+
+	cases := []struct {
+		name        string
+		firstStatus int
+		retryStatus int
+		retryBody   string
+		wantStatus  int
+		wantError   string
+	}{
+		{
+			name:        "same key and model complete the stream",
+			firstStatus: http.StatusBadRequest, retryStatus: http.StatusOK,
+			retryBody: outputEvent + finishEvent + "data: [DONE]\n\n",
+		},
+		{
+			name:        "stream retry returns a disable status",
+			firstStatus: http.StatusBadRequest, retryStatus: http.StatusUnauthorized,
+			retryBody:  `{"error":{"message":"streaming key rejected","type":"invalid_request_error","code":"invalid_api_key"}}`,
+			wantStatus: http.StatusUnauthorized, wantError: "streaming key rejected",
+		},
+		{
+			name:        "non-400 response is not retried",
+			firstStatus: http.StatusForbidden,
+			wantStatus:  http.StatusForbidden, wantError: "non-stream request rejected",
+		},
+		{
+			name:        "empty stream cannot recover the channel",
+			firstStatus: http.StatusBadRequest, retryStatus: http.StatusOK,
+			retryBody:  "data: [DONE]\n\n",
+			wantStatus: http.StatusBadRequest, wantError: "non-stream request rejected",
+		},
+		{
+			name:        "partial output cannot recover the channel",
+			firstStatus: http.StatusBadRequest, retryStatus: http.StatusOK,
+			retryBody:  outputEvent,
+			wantStatus: http.StatusBadRequest, wantError: "non-stream request rejected",
+		},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempt := attempts.Add(1)
+				retrying := attempt == 2 && test.retryStatus != 0
+				var request struct {
+					Model  string `json:"model"`
+					Stream bool   `json:"stream"`
+				}
+				if !assert.NoError(t, common.DecodeJson(r.Body, &request)) {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/v1/chat/completions", r.URL.Path)
+				assert.Equal(t, "Bearer second-key", r.Header.Get("Authorization"))
+				assert.Equal(t, testModel, request.Model)
+				assert.Equal(t, retrying, request.Stream)
+				if retrying && test.retryStatus == http.StatusOK {
+					w.Header().Set("Content-Type", "text/event-stream")
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				if retrying {
+					w.WriteHeader(test.retryStatus)
+					_, _ = io.WriteString(w, test.retryBody)
+					return
+				}
+				w.WriteHeader(test.firstStatus)
+				_, _ = io.WriteString(w, `{"error":{"message":"non-stream request rejected","type":"invalid_request_error"}}`)
+			}))
+			defer upstream.Close()
+			channel := model.Channel{
+				Type: constant.ChannelTypeOpenAI, Name: "health-test", Models: "unused-model",
+				TestModel: common.GetPointer(testModel), Group: "default", BaseURL: &upstream.URL,
+				Key: "first-key\nsecond-key",
+				ChannelInfo: model.ChannelInfo{
+					IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling,
+					MultiKeyPollingIndex: 1,
+				},
+			}
+			require.NoError(t, database.Create(&channel).Error)
+
+			result, _ := runChannelHealthProbe(t.Context(), &channel, user.Id)
+			wantAttempts := int32(1)
+			if test.retryStatus != 0 {
+				wantAttempts = 2
+			}
+			assert.Equal(t, wantAttempts, attempts.Load())
+			require.NotNil(t, result.context)
+			assert.Equal(t, 1, common.GetContextKeyInt(result.context, constant.ContextKeyChannelMultiKeyIndex))
+			if test.wantStatus == 0 {
+				require.NoError(t, result.localErr)
+				require.Nil(t, result.newAPIError)
+				return
+			}
+			require.NotNil(t, result.newAPIError)
+			assert.Equal(t, test.wantStatus, result.newAPIError.StatusCode)
+			assert.Contains(t, result.newAPIError.Error(), test.wantError)
+		})
+	}
 }
 
 func TestSelectChannelsForAutomaticTestPassiveRecoveryOnlyUsesAutoDisabled(t *testing.T) {

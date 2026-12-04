@@ -622,6 +622,15 @@ func getTaskOriginModelName(c *gin.Context) string {
 }
 
 func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
+	return setupContextForSelectedChannel(c, channel, modelName, nil, 0)
+}
+
+// SetupContextForSelectedChannelWithKey 在同一渠道的复测中沿用已选中的密钥。
+func SetupContextForSelectedChannelWithKey(c *gin.Context, channel *model.Channel, modelName, key string, index int) *types.NewAPIError {
+	return setupContextForSelectedChannel(c, channel, modelName, &key, index)
+}
+
+func setupContextForSelectedChannel(c *gin.Context, channel *model.Channel, modelName string, selectedKey *string, index int) *types.NewAPIError {
 	c.Set("original_model", modelName) // for retry
 	expectedPlugin := c.GetString("expected_task_plugin_key")
 	if channel == nil {
@@ -720,9 +729,15 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
 
-	key, index, newAPIError := channel.GetNextEnabledKey()
-	if newAPIError != nil {
-		return newAPIError
+	var key string
+	if selectedKey != nil {
+		key = *selectedKey
+	} else {
+		var newAPIError *types.NewAPIError
+		key, index, newAPIError = channel.GetNextEnabledKey()
+		if newAPIError != nil {
+			return newAPIError
+		}
 	}
 	if channel.ChannelInfo.IsMultiKey {
 		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)
