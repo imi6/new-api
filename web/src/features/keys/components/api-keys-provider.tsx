@@ -26,6 +26,8 @@ import { fetchTokenKey, fetchTokenKeysBatch } from '../api'
 import { ERROR_MESSAGES } from '../constants'
 import type { ApiKey, ApiKeysDialogType } from '../types'
 
+type ResolvedKeyDialog = 'copy-connection' | 'cc-switch' | 'magpie-import'
+
 type ApiKeysContextType = {
   open: ApiKeysDialogType | null
   setOpen: (str: ApiKeysDialogType | null) => void
@@ -38,7 +40,7 @@ type ApiKeysContextType = {
   resolveRealKey: (id: number) => Promise<string | null>
   openResolvedKeyDialog: (
     row: ApiKey,
-    dialog: 'copy-connection' | 'cc-switch'
+    dialog: ResolvedKeyDialog
   ) => Promise<void>
   resolveRealKeysBatch: (ids: number[]) => Promise<Record<number, string>>
   resolvedKeys: Record<number, string>
@@ -121,7 +123,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   )
 
   const openResolvedKeyDialog = useCallback(
-    async (row: ApiKey, dialog: 'copy-connection' | 'cc-switch') => {
+    async (row: ApiKey, dialog: ResolvedKeyDialog) => {
       const request = ++keyDialogRequest.current
       const key = await resolveRealKey(row.id)
       // 后发起的操作优先，慢响应不能覆盖其他密钥或编辑、删除弹窗。
