@@ -21,6 +21,69 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAdminSubsiteCodeReportsIncludeHistoricalCodesAndExcludeOtherSites(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previous := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previous })
+	require.NoError(t, db.AutoMigrate(&model.SubsiteOperatingCredit{}, &model.SubsiteRedeemCode{}))
+	operation := model.SubsiteOperatingCredit{SiteID: 8, OwnerID: 17, Source: "platform", Reference: "batch"}
+	require.NoError(t, db.Create(&operation).Error)
+	codes := []model.SubsiteRedeemCode{
+		{SiteID: 8, OperationID: operation.ID, Status: "used", UsedBy: 22, CodeHash: "hidden1"},
+		{SiteID: 8, OperationID: operation.ID, Status: "unused", ExpiresAt: 1, Kind: "bonus", CodeHash: "hidden2"},
+		{SiteID: 9, OperationID: operation.ID, Status: "unused", CodeHash: "hidden3"},
+	}
+	require.NoError(t, db.Create(&codes).Error)
+	require.NoError(t, db.Model(&codes[0]).Update("kind", nil).Error)
+	router := gin.New()
+	router.GET("/:id/codes", AdminListSubsiteRedeemCodes)
+	router.GET("/:id/counts", AdminSubsiteRedeemCodeSummary)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/8/counts", nil))
+	var counts struct {
+		Success bool
+		Data    []struct {
+			Kind, Status string
+			Total        int
+		}
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &counts))
+	require.True(t, counts.Success)
+	summary := map[string]int{}
+	for _, row := range counts.Data {
+		summary[row.Kind+"/"+row.Status] = row.Total
+	}
+	assert.Equal(t, map[string]int{"/used": 1, "bonus/expired": 1}, summary)
+	for _, tc := range []struct {
+		kind string
+		id   int64
+	}{{"standard", codes[0].ID}, {"bonus", codes[1].ID}} {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/8/codes?kind="+tc.kind, nil))
+		var result struct {
+			Success bool
+			Data    struct {
+				Total int
+				Items []map[string]any
+			}
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		assert.Equal(t, 1, result.Data.Total)
+		require.Len(t, result.Data.Items, 1)
+		row := result.Data.Items[0]
+		assert.Equal(t, float64(tc.id), row["id"])
+		assert.Equal(t, "platform", row["source"])
+		assert.Equal(t, float64(17), row["owner_id"])
+		if tc.kind == "bonus" {
+			assert.Equal(t, "expired", row["status"])
+		}
+		assert.NotContains(t, row, "code")
+		assert.NotContains(t, row, "code_hash")
+	}
+}
+
 func TestSubsiteDetailsIncludeCNAMETarget(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	previousDB := model.DB
@@ -71,6 +134,39 @@ func TestSubsiteDetailsIncludeCNAMETarget(t *testing.T) {
 			assert.Equal(t, domain.Host, payload.Data.Domains[0].Host)
 		})
 	}
+}
+
+func TestAdminReadsOnlyMaskedKeysForRequestedSubsiteMember(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.User{}, &model.Token{}))
+	site := model.Subsite{OwnerID: 22, Slug: "keys", Status: model.SubsiteActive}
+	require.NoError(t, db.Create(&site).Error)
+	member := model.User{Username: "test-member", HomeSiteID: site.ID}
+	require.NoError(t, db.Create(&member).Error)
+	token := model.Token{UserId: member.Id, SiteID: site.ID, Key: "example-private-member-key", Name: "subsite key"}
+	require.NoError(t, db.Create(&token).Error)
+	require.NoError(t, db.Create(&model.Token{UserId: member.Id, Key: "example-private-main-key", Name: "main key"}).Error)
+	router := gin.New()
+	router.GET("/sites/:id/users/:userId/tokens", AdminListSubsiteUserTokens)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/sites/%d/users/%d/tokens", site.ID, member.Id), nil))
+	var result struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Total int           `json:"total"`
+			Items []model.Token `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success)
+	assert.Equal(t, 1, result.Data.Total)
+	require.Len(t, result.Data.Items, 1)
+	assert.Equal(t, token.Id, result.Data.Items[0].Id)
+	assert.Equal(t, model.MaskTokenKey(token.Key), result.Data.Items[0].Key)
+	assert.NotContains(t, response.Body.String(), token.Key)
 }
 
 func TestAdminListSubsiteUsersScopesSearchAndPaginationToRegistrationSite(t *testing.T) {

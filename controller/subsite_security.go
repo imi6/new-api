@@ -77,13 +77,24 @@ func subsiteSecurityView(site *model.Subsite) gin.H {
 }
 
 func GetSubsiteSecurity(c *gin.Context) {
+	getSubsiteSecurity(c, false)
+}
+
+func AdminGetSubsiteSecurity(c *gin.Context) {
+	getSubsiteSecurity(c, true)
+}
+
+func getSubsiteSecurity(c *gin.Context, admin bool) {
 	id := subsiteParam(c, "id")
 	if id == 0 {
 		return
 	}
 	var site model.Subsite
-	err := model.DB.WithContext(c.Request.Context()).Where("id = ? AND owner_id = ?", id, c.GetInt("id")).Take(&site).Error
-	if err != nil {
+	query := model.DB.WithContext(c.Request.Context()).Where("id = ?", id)
+	if !admin {
+		query = query.Where("owner_id = ?", c.GetInt("id"))
+	}
+	if err := query.Take(&site).Error; err != nil {
 		subsiteError(c, err)
 		return
 	}

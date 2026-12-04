@@ -60,6 +60,7 @@ export const LOG_TYPE_ENUM = {
   ERROR: 5,
   REFUND: 6,
   LOGIN: 7,
+  SUBSITE_CODE_ISSUANCE: 8,
 } as const
 
 /**
@@ -98,6 +99,11 @@ export const LOG_TYPES = [
   { value: 5, label: 'Error', color: 'red' },
   { value: 6, label: 'Refund', color: 'blue' },
   { value: 7, label: 'Login', color: 'teal' },
+  {
+    value: LOG_TYPE_ENUM.SUBSITE_CODE_ISSUANCE,
+    label: 'Subsite code issuance',
+    color: 'green',
+  },
 ] as const
 
 /**

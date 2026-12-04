@@ -11,11 +11,19 @@ import (
 )
 
 func GetOwnedSubsiteReferrals(c *gin.Context) {
-	siteID := subsiteParam(c, "id")
-	if siteID == 0 {
+	getSubsiteReferralSettings(c, false)
+}
+
+func AdminGetSubsiteReferrals(c *gin.Context) {
+	getSubsiteReferralSettings(c, true)
+}
+
+func getSubsiteReferralSettings(c *gin.Context, admin bool) {
+	siteID, ownerID, ok := subsiteReadOwnerIDs(c, admin)
+	if !ok {
 		return
 	}
-	settings, err := model.GetOwnedSubsiteReferralSettings(c.Request.Context(), siteID, c.GetInt("id"))
+	settings, err := model.GetOwnedSubsiteReferralSettings(c.Request.Context(), siteID, ownerID)
 	if err != nil {
 		subsiteError(c, err)
 		return
@@ -24,8 +32,16 @@ func GetOwnedSubsiteReferrals(c *gin.Context) {
 }
 
 func ListOwnedSubsiteReferralMembers(c *gin.Context) {
-	siteID := subsiteParam(c, "id")
-	if siteID == 0 {
+	listSubsiteReferralMembers(c, false)
+}
+
+func AdminListSubsiteReferralMembers(c *gin.Context) {
+	listSubsiteReferralMembers(c, true)
+}
+
+func listSubsiteReferralMembers(c *gin.Context, admin bool) {
+	siteID, ownerID, ok := subsiteReadOwnerIDs(c, admin)
+	if !ok {
 		return
 	}
 	username := strings.TrimSpace(c.Query("username"))
@@ -34,7 +50,7 @@ func ListOwnedSubsiteReferralMembers(c *gin.Context) {
 		return
 	}
 	page := common.GetPageQuery(c)
-	if err := model.ListOwnedSubsiteReferralMembers(c.Request.Context(), siteID, c.GetInt("id"), username, page); err != nil {
+	if err := model.ListOwnedSubsiteReferralMembers(c.Request.Context(), siteID, ownerID, username, page); err != nil {
 		subsiteError(c, err)
 		return
 	}

@@ -90,8 +90,12 @@ type subsiteUserView struct {
 }
 
 func ownedSubsiteQuery(c *gin.Context, siteID int) *gorm.DB {
+	return subsiteOwnerQuery(c, siteID, c.GetInt("id"))
+}
+
+func subsiteOwnerQuery(c *gin.Context, siteID, ownerID int) *gorm.DB {
 	return model.DB.WithContext(c.Request.Context()).Where("site_id = ? AND site_id IN (?)", siteID,
-		model.DB.Model(&model.Subsite{}).Select("id").Where("owner_id = ?", c.GetInt("id")))
+		model.DB.Model(&model.Subsite{}).Select("id").Where("owner_id = ?", ownerID))
 }
 
 func AdminListSubsiteUsers(c *gin.Context) {
@@ -106,6 +110,13 @@ func AdminListSubsiteUsers(c *gin.Context) {
 		} else {
 			query = query.Where("username = ?", keyword)
 		}
+	}
+	if c.Query("details") == "1" {
+		ownerID, ok := adminSubsiteReadOwner(c, siteID)
+		if ok {
+			listSubsiteUserStats(c, siteID, ownerID, query)
+		}
+		return
 	}
 	type registeredUser struct {
 		ID          int    `json:"id"`
@@ -125,12 +136,17 @@ func ListOwnedSubsiteUsers(c *gin.Context) {
 	query := model.DB.WithContext(c.Request.Context()).Model(&model.User{}).
 		Where("home_site_id = ? AND home_site_id IN (?)", siteID,
 			model.DB.Model(&model.Subsite{}).Select("id").Where("owner_id = ?", c.GetInt("id")))
-	page := common.GetPageQuery(c)
-	page.Page = min(max(page.Page, 1), 1000000)
-	page.PageSize = min(max(page.PageSize, 1), 100)
 	if name := strings.TrimSpace(c.Query("username")); name != "" {
 		query = query.Where("username = ?", name)
 	}
+	listSubsiteUserStats(c, siteID, c.GetInt("id"), query)
+}
+
+func listSubsiteUserStats(c *gin.Context, siteID, ownerID int, query *gorm.DB) {
+	query = query.WithContext(c.Request.Context())
+	page := common.GetPageQuery(c)
+	page.Page = min(max(page.Page, 1), 1000000)
+	page.PageSize = min(max(page.PageSize, 1), 100)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		subsiteError(c, err)
@@ -153,7 +169,7 @@ func ListOwnedSubsiteUsers(c *gin.Context) {
 			UserID int
 			Total  int64
 		}
-		if err := ownedSubsiteQuery(c, siteID).Model(&model.Token{}).Where("user_id IN ?", ids).
+		if err := subsiteOwnerQuery(c, siteID, ownerID).Model(&model.Token{}).Where("user_id IN ?", ids).
 			Select("user_id, COUNT(*) AS total").Group("user_id").Scan(&counts).Error; err != nil {
 			subsiteError(c, err)
 			return
@@ -166,7 +182,7 @@ func ListOwnedSubsiteUsers(c *gin.Context) {
 			UserID int
 			Total  int64
 		}
-		if err := ownedSubsiteQuery(c, siteID).Model(&model.SubsiteRechargeBatch{}).
+		if err := subsiteOwnerQuery(c, siteID, ownerID).Model(&model.SubsiteRechargeBatch{}).
 			Where("user_id IN ? AND source = ? AND origin_batch_id = 0 AND correction_batch_id = 0 AND paid_minor > 0", ids, "payment").
 			Select("user_id, SUM(original_quota) AS total").Group("user_id").Scan(&credits).Error; err != nil {
 			subsiteError(c, err)
@@ -175,7 +191,7 @@ func ListOwnedSubsiteUsers(c *gin.Context) {
 		for _, row := range credits {
 			users[row.UserID].PaidTopUpQuota = row.Total
 		}
-		wallets, err := model.ListOwnedSubsiteMemberWalletStats(c.Request.Context(), siteID, c.GetInt("id"), ids)
+		wallets, err := model.ListOwnedSubsiteMemberWalletStats(c.Request.Context(), siteID, ownerID, ids)
 		if err != nil {
 			logger.LogWarn(c.Request.Context(), "failed to read subsite %d member wallet statistics: %v", siteID, err)
 		} else {
@@ -203,16 +219,36 @@ type subsitePaymentOrderView struct {
 }
 
 func ListOwnedSubsiteOrders(c *gin.Context) {
+	listSubsitePaymentOrders(c, false)
+}
+
+func AdminListSubsiteOrders(c *gin.Context) {
+	listSubsitePaymentOrders(c, true)
+}
+
+func subsiteReadOwnerIDs(c *gin.Context, admin bool) (int, int, bool) {
 	siteID := subsiteParam(c, "id")
 	if siteID == 0 {
+		return 0, 0, false
+	}
+	if admin {
+		ownerID, ok := adminSubsiteReadOwner(c, siteID)
+		return siteID, ownerID, ok
+	}
+	return siteID, c.GetInt("id"), true
+}
+
+func listSubsitePaymentOrders(c *gin.Context, admin bool) {
+	siteID, ownerID, ok := subsiteReadOwnerIDs(c, admin)
+	if !ok {
 		return
 	}
 	if c.Query("view") != "payments" {
-		listSubsiteRows[model.SubsiteRechargeBatch](c, ownedSubsiteQuery(c, siteID).Where("source = ? AND user_id > 0 AND origin_batch_id = 0", "payment"))
+		listSubsiteRows[model.SubsiteRechargeBatch](c, subsiteOwnerQuery(c, siteID, ownerID).Where("source = ? AND user_id > 0 AND origin_batch_id = 0", "payment"))
 		return
 	}
 	db := model.DB.WithContext(c.Request.Context())
-	owned := db.Model(&model.Subsite{}).Select("id").Where("id = ? AND owner_id = ?", siteID, c.GetInt("id"))
+	owned := db.Model(&model.Subsite{}).Select("id").Where("id = ? AND owner_id = ?", siteID, ownerID)
 	orders := db.Table(db.NamingStrategy.TableName("TopUp")+" AS o").Where("o.site_id IN (?)", owned)
 	if orderNo := strings.TrimSpace(c.Query("order_no")); orderNo != "" {
 		if len(orderNo) > 255 {
@@ -267,8 +303,16 @@ func ListOwnedSubsiteOrders(c *gin.Context) {
 }
 
 func ListOwnedSubsiteUserGroups(c *gin.Context) {
-	siteID := subsiteParam(c, "id")
-	if siteID == 0 {
+	listSubsiteUserGroups(c, false)
+}
+
+func AdminListSubsiteUserGroups(c *gin.Context) {
+	listSubsiteUserGroups(c, true)
+}
+
+func listSubsiteUserGroups(c *gin.Context, admin bool) {
+	siteID, ownerID, ok := subsiteReadOwnerIDs(c, admin)
+	if !ok {
 		return
 	}
 	userID := subsiteParam(c, "userId")
@@ -276,23 +320,33 @@ func ListOwnedSubsiteUserGroups(c *gin.Context) {
 		return
 	}
 	members := model.DB.Model(&model.User{}).Select("id").Where("id = ? AND home_site_id = ?", userID, siteID)
-	listSubsiteRows[model.SubsiteUserGroup](c, ownedSubsiteQuery(c, siteID).Where("user_id IN (?)", members))
+	listSubsiteRows[model.SubsiteUserGroup](c, subsiteOwnerQuery(c, siteID, ownerID).Where("user_id IN (?)", members))
 }
 
 func ListOwnedSubsiteUserTokens(c *gin.Context) {
-	siteID := subsiteParam(c, "id")
-	if siteID == 0 {
+	listSubsiteUserTokens(c, false)
+}
+
+func AdminListSubsiteUserTokens(c *gin.Context) {
+	listSubsiteUserTokens(c, true)
+}
+
+func listSubsiteUserTokens(c *gin.Context, admin bool) {
+	siteID, ownerID, ok := subsiteReadOwnerIDs(c, admin)
+	if !ok {
 		return
 	}
 	userID := subsiteParam(c, "userId")
 	if userID == 0 {
 		return
 	}
-	if err := verifySubsiteOwnerMember(c, siteID, userID); err != nil {
+	if err := verifySubsiteOwnerMember(c, siteID, userID, ownerID); err != nil {
 		subsiteError(c, err)
 		return
 	}
 	page := common.GetPageQuery(c)
+	page.Page = min(max(page.Page, 1), 1000000)
+	page.PageSize = min(max(page.PageSize, 1), 100)
 	tokens, total, err := model.ListUserTokensAtSite(c.Request.Context(), userID, siteID, page.GetStartIdx(), page.GetPageSize())
 	if err != nil {
 		subsiteError(c, err)
@@ -303,8 +357,8 @@ func ListOwnedSubsiteUserTokens(c *gin.Context) {
 	common.ApiSuccess(c, page)
 }
 
-func verifySubsiteOwnerMember(c *gin.Context, siteID, userID int) error {
-	owned := model.DB.Model(&model.Subsite{}).Select("id").Where("id = ? AND owner_id = ?", siteID, c.GetInt("id"))
+func verifySubsiteOwnerMember(c *gin.Context, siteID, userID, ownerID int) error {
+	owned := model.DB.Model(&model.Subsite{}).Select("id").Where("id = ? AND owner_id = ?", siteID, ownerID)
 	var user model.User
 	return model.DB.WithContext(c.Request.Context()).Select("id").
 		Where("id = ? AND home_site_id IN (?)", userID, owned).Take(&user).Error

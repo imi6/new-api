@@ -53,11 +53,12 @@ import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { LOG_TYPE_ALL_VALUE } from '../../constants'
+import { LOG_TYPE_ALL_VALUE, LOG_TYPE_ENUM } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import { getLogCacheWriteTokens } from '../../lib/cache-hit-rate'
 import {
   formatModelName,
+  formatSubsiteCodeIssuance,
   decodeBillingExprB64,
   getTieredBillingSummary,
   hasAnyCacheTokens,
@@ -140,6 +141,9 @@ function buildTypeDetailSegments(
   language: string,
   usageSchema?: BillingUsageSchema
 ): DetailSegment[] {
+  const issuance = formatSubsiteCodeIssuance(log, other, t)
+  if (issuance) return [{ text: issuance.summary }]
+
   // Top-up, audit, and login logs can carry a localized operation descriptor.
   if (log.type === 1 || log.type === 3 || log.type === 7) {
     const text = renderAuditContent(other, t) ?? renderLogContent(other, t)
@@ -386,6 +390,12 @@ export function useCommonLogsColumns(
         filterFn: (row, _id, value) => {
           if (!Array.isArray(value) || value.length === 0) return true
           if (value.includes(LOG_TYPE_ALL_VALUE)) return true
+          if (
+            row.original.type === LOG_TYPE_ENUM.SUBSITE_CODE_ISSUANCE &&
+            value.includes(String(LOG_TYPE_ENUM.CONSUME))
+          ) {
+            return true
+          }
           return value.includes(String(row.original.type))
         },
         enableHiding: false,
@@ -783,13 +793,13 @@ export function useCommonLogsColumns(
         header: t('Cost'),
         cell: ({ row }) => {
           const log = row.original
-          if (!isDisplayableLogType(log.type)) return null
-
-          const quota = row.getValue('quota') as number
           const other = parseLogOther(log.other)
+          const issuance = formatSubsiteCodeIssuance(log, other, t)
+          if (!isDisplayableLogType(log.type) && !issuance) return null
           return (
             <LogCostDisplay
-              quota={quota}
+              quota={log.quota}
+              formattedCost={issuance?.debit}
               other={other}
               showBillingSource={showBillingSource}
             />

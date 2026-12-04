@@ -137,6 +137,39 @@ describe('usage log CSV export', () => {
     expect(row[header.indexOf('Cache Write')]).toBe('1500')
   })
 
+  test.each([
+    { source: 'platform', expected: '$0.5' },
+    { source: 'commission', commission_units: 499999, expected: '$0.499999' },
+  ])(
+    'exports the recorded $source debit with its batch and no model usage',
+    async ({ expected, ...funding }) => {
+      const t = await chineseTranslator()
+      const header = getLogCsvHeader(false, t)
+      const row = getLogCsvRow(
+        {
+          ...consumeLog,
+          type: 8,
+          other: JSON.stringify({
+            subsite_code_issuance: {
+              site_id: 3,
+              batch_id: 42,
+              count: 2,
+              unit_quota: 125000,
+              ...funding,
+            },
+          }),
+        },
+        false,
+        t
+      )
+      expect(row[header.indexOf('Cost')]).toBe(expected)
+      expect(row[header.indexOf('Input Tokens')]).toBe('')
+      expect(row[header.indexOf('Duration')]).toBe('')
+      expect(row[header.indexOf('Details')]).toContain('Issuance batch ID: 42')
+      expect(row[header.indexOf('Details')]).toContain('Total face value: $0.5')
+    }
+  )
+
   test('top-up log row leaves usage cells empty and shows the translated content', async () => {
     const t = await chineseTranslator()
     const topup: UsageLog = {

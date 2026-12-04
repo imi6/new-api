@@ -100,6 +100,7 @@ export function SupportTicketManagement() {
 export function SubsiteTicketManagement(props: {
   siteId: number
   active: boolean
+  inspection?: boolean
 }) {
   const userId = useAuthStore((state) => state.auth.user?.id)
   if (!userId) return null
@@ -109,6 +110,7 @@ export function SubsiteTicketManagement(props: {
       userId={userId}
       admin
       siteId={props.siteId}
+      inspection={props.inspection}
       listEnabled={props.active}
     />
   )
@@ -120,6 +122,7 @@ function TicketWorkspace(
     admin: boolean
     siteId?: number
     listEnabled?: boolean
+    inspection?: boolean
   }
 ) {
   const { t } = useTranslation()
@@ -166,9 +169,11 @@ function TicketWorkspace(
   const listEnabled = props.listEnabled ?? true
   const rootKey = ticketQueryKey(props.userId, props.admin, props.siteId)
   const query = useQuery({
-    queryKey: [...rootKey, 'list', filters],
+    queryKey: [...rootKey, props.inspection ? 'inspection' : 'list', filters],
     queryFn: ({ signal }) =>
-      getTickets(props.admin, filters, signal, props.siteId),
+      props.inspection
+        ? getTickets(true, { ...filters, siteId: String(props.siteId) }, signal)
+        : getTickets(props.admin, filters, signal, props.siteId),
     staleTime: 15_000,
     enabled: listEnabled,
     retry: false,
@@ -412,7 +417,7 @@ function TicketWorkspace(
           {t('Refresh')}
         </Button>
       )}
-      {(!props.admin || isSubsite) && (
+      {!props.inspection && (!props.admin || isSubsite) && (
         <Button type='button' size='sm' onClick={() => setCreateOpen(true)}>
           <Plus aria-hidden='true' />
           {isSubsite ? t('Contact platform support') : t('Submit a ticket')}
@@ -473,7 +478,8 @@ function TicketWorkspace(
                     setFilters((previous) => ({
                       ...previous,
                       page: 1,
-                      category: value === 'all' ? '' : (value as TicketCategory),
+                      category:
+                        value === 'all' ? '' : (value as TicketCategory),
                     }))
                   }
                 >
@@ -541,16 +547,18 @@ function TicketWorkspace(
           {isSubsite && (
             <div className='flex flex-wrap items-center gap-2'>
               {actions}
-              <Link
-                to='/support-tickets'
-                className={buttonVariants({ variant: 'outline', size: 'sm' })}
-              >
-                {t('My support tickets')}
-              </Link>
+              {!props.inspection && (
+                <Link
+                  to='/support-tickets'
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                >
+                  {t('My support tickets')}
+                </Link>
+              )}
             </div>
           )}
         </div>
-        {props.siteId !== undefined && listEnabled && (
+        {props.siteId !== undefined && listEnabled && !props.inspection && (
           <SubsiteTicketReminders
             siteId={props.siteId}
             userId={props.userId}
@@ -647,7 +655,8 @@ function TicketWorkspace(
             key={detailId}
             id={detailId}
             userId={props.userId}
-            siteId={props.siteId}
+            siteId={props.inspection ? undefined : props.siteId}
+            inspectionSiteId={props.inspection ? props.siteId : undefined}
             admin
             onClose={() => setDetailId(null)}
           />
@@ -677,7 +686,11 @@ function SubsiteTicketReminders({
 }) {
   const { t } = useTranslation()
   const { data, error } = useTicketReminders(userId, true, true, siteId)
-  if (ticketRemindersDenied(error) || !data?.unread_count || !data.items.length) {
+  if (
+    ticketRemindersDenied(error) ||
+    !data?.unread_count ||
+    !data.items.length
+  ) {
     return null
   }
   return (
