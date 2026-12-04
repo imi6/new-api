@@ -12,8 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 )
 
@@ -141,7 +139,6 @@ type SubsiteGroup struct {
 	Authorized         bool     `json:"authorized"`
 	OwnerConfigured    *bool    `json:"configured"`
 	Platform           string   `json:"platform,omitempty" gorm:"-"`
-	PlatformDisabled   bool     `json:"platform_disabled,omitempty" gorm:"-"`
 	CreateOnly         bool     `json:"create_only,omitempty" gorm:"-"`
 	CommissionEligible bool     `json:"commission_eligible" gorm:"-"`
 	RebateEligible     bool     `json:"rebate_eligible" gorm:"-"`
@@ -191,10 +188,11 @@ type SubsiteAudit struct {
 }
 
 type SubsiteDetail struct {
-	Site                   *Subsite        `json:"site"`
-	Domains                []SubsiteDomain `json:"domains"`
-	Groups                 []SubsiteGroup  `json:"groups"`
-	PlatformFundingEnabled bool            `json:"platform_funding_enabled"`
+	Site                   *Subsite           `json:"site"`
+	Domains                []SubsiteDomain    `json:"domains"`
+	Groups                 []SubsiteGroup     `json:"groups"`
+	PlatformFundingEnabled bool               `json:"platform_funding_enabled"`
+	PlatformGroupRatios    map[string]float64 `json:"platform_group_ratios,omitempty"`
 }
 
 func NormalizeSubsiteHost(host string) (string, bool) {
@@ -526,6 +524,14 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 	if err := DB.WithContext(ctx).Where("site_id = ?", site.ID).Order("sort_order, id").Find(&detail.Groups).Error; err != nil {
 		return nil, err
 	}
+	platformGroupRatios := subsitePlatformGroupRatios()
+	detail.Groups = slices.DeleteFunc(detail.Groups, func(group SubsiteGroup) bool {
+		_, enabled := platformGroupRatios[common.CurrentGroupName(group.GroupName)]
+		return !enabled
+	})
+	if ownerID == 0 {
+		detail.PlatformGroupRatios = platformGroupRatios
+	}
 	common.OptionMapRWMutex.RLock()
 	rawPlatforms := common.GroupPlatformMap
 	common.OptionMapRWMutex.RUnlock()
@@ -542,7 +548,6 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 		}
 		referralsEnabled = policy.referralsEnabled()
 	}
-	usableGroups := setting.GetUserUsableGroupsCopy()
 	for i := range detail.Groups {
 		group := &detail.Groups[i]
 		// 升级前的分组沿用现有上架状态，并在管理页作为已配置分组展示。
@@ -551,18 +556,10 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 		}
 		groupName := common.CurrentGroupName(group.GroupName)
 		group.Platform = platforms[groupName]
-		_, selectable := common.LookupRenamedGroup(groupName, func(name string) (string, bool) {
-			description, ok := usableGroups[name]
-			return description, ok
-		})
-		group.PlatformDisabled = groupName == "auto" || !selectable || !ratio_setting.ContainsGroupRatio(groupName)
 		available := site.Status == SubsiteActive && subsiteGroupHasPublicPrice(*group)
 		group.CommissionEligible = available && group.ProcurementRate != nil && site.CommissionBPS > 0
 		group.RebateEligible = available && referralsEnabled &&
 			matchesRebateGroup(groupName, referralRequirements.RebateGroups)
-	}
-	if ownerID > 0 {
-		detail.Groups = slices.DeleteFunc(detail.Groups, func(group SubsiteGroup) bool { return group.PlatformDisabled })
 	}
 	return detail, nil
 }
@@ -601,9 +598,11 @@ func UpdateSubsiteGroups(tx *gorm.DB, site *Subsite, groups []SubsiteGroup, plat
 		return err
 	}
 	seen := make(map[string]struct{}, len(groups))
+	platformGroupRatios := subsitePlatformGroupRatios()
 	for _, group := range groups {
 		group.GroupName = aliases.LiveNameOf(group.GroupName)
-		if _, found := seen[group.GroupName]; found || group.GroupName == "auto" || !ratio_setting.ContainsGroupRatio(group.GroupName) {
+		_, enabled := platformGroupRatios[common.CurrentGroupName(group.GroupName)]
+		if _, found := seen[group.GroupName]; found || !enabled {
 			return ErrSubsiteInvalid
 		}
 		seen[group.GroupName] = struct{}{}
