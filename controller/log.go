@@ -263,6 +263,11 @@ func GetLogsSelfStat(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	logType, _ := strconv.Atoi(c.Query("type"))
+	if logType == model.LogTypeSubsiteCodeIssuance {
+		common.ApiSuccess(c, model.Stat{})
+		return
+	}
 	stat, err := model.SumUserUsedQuota(c.GetInt("id"), siteID, startTimestamp, endTimestamp, modelName, tokenName, channel, group)
 	if err != nil {
 		common.ApiError(c, err)

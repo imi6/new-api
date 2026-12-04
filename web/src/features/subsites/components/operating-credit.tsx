@@ -46,6 +46,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Form,
   FormControl,
@@ -53,6 +54,7 @@ import {
   FormItem,
   FormLabel,
 } from '@/components/ui/form'
+import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -64,11 +66,13 @@ import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency, getCurrencyLabel } from '@/lib/currency'
 import {
+  formatNumber,
   formatTimestamp,
   getEditableQuotaStep,
   parseQuotaFromDollars,
 } from '@/lib/format'
 
+import { adminOperatingReports } from '../admin-operating-api'
 import {
   subsites,
   subsiteKeys,
@@ -77,6 +81,7 @@ import {
   type SubsiteRedeemCode,
 } from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
+import { RedeemCodeDetails } from './redeem-code-details'
 import { SubsiteTable } from './subsite-table'
 import { TextField } from './text-field'
 
@@ -93,10 +98,12 @@ export function SubsiteOperatingCredit({
   site,
   kind = 'standard',
   platformFundingEnabled = false,
+  admin = false,
 }: {
   site: Subsite
   kind?: SubsiteCodeKind
   platformFundingEnabled?: boolean
+  admin?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
@@ -104,17 +111,29 @@ export function SubsiteOperatingCredit({
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
   const [revoking, setRevoking] = useState<SubsiteRedeemCode | null>(null)
   const [creating, setCreating] = useState(false)
-  const canCreateStandard = site.status === 'active' && kind === 'standard'
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set())
+  const [detailId, setDetailId] = useState<number | null>(null)
+  const ownerCodes = !admin && kind === 'standard'
+  const canCreateStandard = ownerCodes && site.status === 'active'
   const params = {
     p: pagination.pageIndex + 1,
     page_size: pagination.pageSize,
     kind,
   }
   const list = useQuery({
-    queryKey: subsiteKeys.redeemCodes(site.id, params),
-    queryFn: ({ signal }) => subsites.redeemCodes(site.id, params, signal),
-    placeholderData: keepPreviousData,
+    queryKey: admin
+      ? adminOperatingReports.key(site.id, 'redeem-codes', params)
+      : subsiteKeys.redeemCodes(site.id, params),
+    queryFn: ({ signal }) =>
+      admin
+        ? adminOperatingReports.codes(site.id, params, signal)
+        : subsites.redeemCodes(site.id, params, signal),
+    placeholderData: !admin && kind === 'bonus' ? keepPreviousData : undefined,
   })
+  const rows = ownerCodes && list.isSuccess ? list.data.items : []
+  const copyable = rows.filter((row) => row.code)
+  const selected = copyable.filter((row) => selectedIds.has(row.id))
+  const detail = rows.find((row) => row.id === detailId)
   const revoke = useMutation({
     mutationFn: async (row: SubsiteRedeemCode) => {
       const proof = await verification.authorize(
@@ -139,6 +158,11 @@ export function SubsiteOperatingCredit({
     revoked: t('Revoked'),
     expired: t('Expired'),
   }
+  const fundingSources: Record<string, string> = {
+    commission: t('Commission'),
+    platform: t('Platform balance'),
+    bonus: t('Bonus codes'),
+  }
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <div
@@ -155,7 +179,7 @@ export function SubsiteOperatingCredit({
           platformFundingEnabled={platformFundingEnabled}
         />
       )}
-      {site.status === 'active' && kind === 'bonus' && (
+      {!admin && site.status === 'active' && kind === 'bonus' && (
         <CreditForm siteId={site.id} mode='bonus' />
       )}
       <Card className='min-w-0'>
@@ -163,12 +187,35 @@ export function SubsiteOperatingCredit({
           <CardTitle>
             {kind === 'bonus' ? t('Bonus codes') : t('Redemption Codes')}
           </CardTitle>
-          {canCreateStandard && (
-            <CardAction>
-              <Button type='button' size='sm' onClick={() => setCreating(true)}>
-                <Ticket aria-hidden='true' />
-                {t('Create redemption codes')}
-              </Button>
+          {ownerCodes && (
+            <CardAction className='flex flex-wrap gap-2'>
+              {rows.length > 0 && (
+                <CopyButton
+                  aria-label={t('Copy selected codes')}
+                  disabled={selected.length === 0}
+                  notify
+                  size='sm'
+                  value={selected.map((row) => row.code).join('\n')}
+                  variant='outline'
+                >
+                  {t('Copy selected codes')}
+                  {selected.length > 0 && (
+                    <span className='tabular-nums'>
+                      ({formatNumber(selected.length, locale)})
+                    </span>
+                  )}
+                </CopyButton>
+              )}
+              {canCreateStandard && (
+                <Button
+                  type='button'
+                  size='sm'
+                  onClick={() => setCreating(true)}
+                >
+                  <Ticket aria-hidden='true' />
+                  {t('Create redemption codes')}
+                </Button>
+              )}
             </CardAction>
           )}
         </CardHeader>
@@ -176,10 +223,14 @@ export function SubsiteOperatingCredit({
           {list.isPending && <LoadingState />}
           {list.isError && <ErrorState onRetry={() => void list.refetch()} />}
           {list.isSuccess && (
-            <SubsiteTable
+            <SubsiteTable<SubsiteRedeemCode>
               page={list.data}
               pagination={pagination}
-              onPaginationChange={setPagination}
+              onPaginationChange={(next) => {
+                setSelectedIds(new Set())
+                setDetailId(null)
+                setPagination(next)
+              }}
               busy={list.isFetching}
               emptyContent={
                 canCreateStandard ? (
@@ -202,12 +253,99 @@ export function SubsiteOperatingCredit({
                 ) : undefined
               }
               columns={[
+                ...(ownerCodes
+                  ? [
+                      {
+                        id: 'selection',
+                        className: 'w-9',
+                        header: (
+                          <Checkbox
+                            aria-label={t('Select all')}
+                            checked={
+                              selected.length > 0 &&
+                              selected.length === copyable.length
+                            }
+                            indeterminate={
+                              selected.length > 0 &&
+                              selected.length < copyable.length
+                            }
+                            disabled={copyable.length === 0}
+                            onCheckedChange={(checked) =>
+                              setSelectedIds(
+                                new Set(
+                                  checked ? copyable.map((row) => row.id) : []
+                                )
+                              )
+                            }
+                          />
+                        ),
+                        cell: (row: SubsiteRedeemCode) => (
+                          <Checkbox
+                            aria-label={t('Select row {{number}}', {
+                              number: row.id,
+                            })}
+                            checked={!!row.code && selectedIds.has(row.id)}
+                            disabled={!row.code}
+                            onCheckedChange={(checked) => {
+                              setSelectedIds((previous) => {
+                                const next = new Set(previous)
+                                if (checked) next.add(row.id)
+                                else next.delete(row.id)
+                                return next
+                              })
+                            }}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
                 { id: 'id', header: 'ID', cell: (row) => row.id },
+                ...(admin
+                  ? [
+                      {
+                        id: 'owner',
+                        header: t('Owner user ID'),
+                        cell: (row: SubsiteRedeemCode) => row.owner_id || '—',
+                      },
+                      {
+                        id: 'created',
+                        header: t('Created At'),
+                        cell: (row: SubsiteRedeemCode) =>
+                          row.created_at
+                            ? formatTimestamp(row.created_at)
+                            : '—',
+                      },
+                      {
+                        id: 'source',
+                        header: t('Source'),
+                        cell: (row: SubsiteRedeemCode) =>
+                          fundingSources[row.source ?? ''] ?? '—',
+                      },
+                    ]
+                  : []),
                 {
                   id: 'quota',
                   header: t('Amount'),
                   cell: (row) => formatQuotaWithCurrency(row.quota, { locale }),
                 },
+                ...(ownerCodes
+                  ? [
+                      {
+                        id: 'code',
+                        header: t('Redemption code'),
+                        cell: (row: SubsiteRedeemCode) =>
+                          row.code ? (
+                            <span className='flex min-w-32 items-center'>
+                              <code className='max-w-40 font-mono text-xs break-all whitespace-normal select-all'>
+                                {row.code}
+                              </code>
+                            </span>
+                          ) : (
+                            t('Unavailable')
+                          ),
+                      },
+                    ]
+                  : []),
                 {
                   id: 'status',
                   header: t('Status'),
@@ -228,7 +366,7 @@ export function SubsiteOperatingCredit({
                   header: t('User ID'),
                   cell: (row) => row.used_by || '—',
                 },
-                ...(kind === 'bonus'
+                ...(kind === 'bonus' || admin
                   ? [
                       {
                         id: 'used_at',
@@ -238,31 +376,63 @@ export function SubsiteOperatingCredit({
                       },
                     ]
                   : []),
-                {
-                  id: 'remark',
-                  header: t('Remark'),
-                  cell: (row) => row.remark || '—',
-                },
-                {
-                  id: 'actions',
-                  header: t('Actions'),
-                  cell: (row) =>
-                    row.status === 'unused' && (
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={list.isPlaceholderData || revoke.isPending}
-                        onClick={() => setRevoking(row)}
-                      >
-                        {t('Revoke')}
-                      </Button>
-                    ),
-                },
+                ...(!ownerCodes
+                  ? [
+                      {
+                        id: 'remark',
+                        header: t('Remark'),
+                        cell: (row: SubsiteRedeemCode) => row.remark || '—',
+                      },
+                    ]
+                  : []),
+                ...(!admin
+                  ? [
+                      {
+                        id: 'actions',
+                        header: t('Actions'),
+                        cell: (row: SubsiteRedeemCode) => (
+                          <div className='flex items-center gap-1.5'>
+                            {ownerCodes && (
+                              <Button
+                                type='button'
+                                size='sm'
+                                variant='outline'
+                                onClick={() => setDetailId(row.id)}
+                              >
+                                {t('Details')}
+                              </Button>
+                            )}
+                            {row.status === 'unused' && (
+                              <Button
+                                size='sm'
+                                variant='outline'
+                                disabled={
+                                  list.isPlaceholderData || revoke.isPending
+                                }
+                                onClick={() => setRevoking(row)}
+                              >
+                                {t('Revoke')}
+                              </Button>
+                            )}
+                          </div>
+                        ),
+                      },
+                    ]
+                  : []),
               ]}
             />
           )}
         </CardContent>
       </Card>
+      {detail && (
+        <RedeemCodeDetails
+          row={detail}
+          locale={locale}
+          source={fundingSources[detail.source ?? ''] ?? '—'}
+          status={labels[detail.status] ?? detail.status}
+          onClose={() => setDetailId(null)}
+        />
+      )}
       {canCreateStandard && (
         <CreditForm
           siteId={site.id}
@@ -507,7 +677,9 @@ function CreditForm({
               control={form.control}
               name='source'
               render={({ field }) => (
-                <FormItem className={redeemDialog ? 'sm:col-span-2' : undefined}>
+                <FormItem
+                  className={redeemDialog ? 'sm:col-span-2' : undefined}
+                >
                   <FormLabel>{t('Source')}</FormLabel>
                   <Select
                     value={field.value}
@@ -558,7 +730,10 @@ function CreditForm({
           )}
           {!redeemDialog && (
             <div>
-              <Button type='submit' className={isTransfer ? 'w-full' : undefined}>
+              <Button
+                type='submit'
+                className={isTransfer ? 'w-full' : undefined}
+              >
                 {isTransfer ? t('Transfer') : t('Generate')}
               </Button>
             </div>
@@ -571,28 +746,12 @@ function CreditForm({
   const result =
     generated !== null &&
     (generated.length > 0 ? (
-      <div className='grid min-w-0 gap-2 rounded-lg border p-3'>
-        <p className='text-muted-foreground text-sm'>
-          {t('Copy these codes now. They are shown only once.')}
-        </p>
-        <pre className='bg-muted max-h-48 overflow-auto rounded-md p-2 text-sm'>
-          {generated.join('\n')}
-        </pre>
-        <div>
-          <CopyButton
-            value={generated.join('\n')}
-            size='sm'
-            variant='outline'
-            aria-label={t('Copy all redemption codes')}
-            notify
-          >
-            {t('Copy all redemption codes')}
-          </CopyButton>
-        </div>
-      </div>
+      <GeneratedRedemptionCodes codes={generated} bonus={isBonus} />
     ) : (
       <p className='text-muted-foreground text-sm'>
-        {t('This batch already exists. Its codes are no longer available to copy.')}
+        {t(
+          'This batch already exists. Its codes are no longer available to copy.'
+        )}
       </p>
     ))
 
@@ -661,5 +820,94 @@ function CreditForm({
       </CardContent>
       <SecureVerificationDialog {...verification.dialogProps} />
     </Card>
+  )
+}
+
+function GeneratedRedemptionCodes({
+  codes,
+  bonus,
+}: {
+  codes: string[]
+  bonus: boolean
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const selectedCodes = codes.filter((code) => selected.has(code))
+
+  return (
+    <div className='grid min-w-0 gap-3 rounded-lg border p-3'>
+      {bonus ? (
+        <>
+          <p className='text-muted-foreground text-sm'>
+            {t('Copy these codes now. They are shown only once.')}
+          </p>
+          <pre className='bg-muted max-h-48 overflow-auto rounded-md p-2 text-sm'>
+            {codes.join('\n')}
+          </pre>
+        </>
+      ) : (
+        <>
+          <Label>
+            <Checkbox
+              aria-label={t('Select all')}
+              checked={selectedCodes.length === codes.length}
+              indeterminate={
+                selectedCodes.length > 0 && selectedCodes.length < codes.length
+              }
+              onCheckedChange={(checked) =>
+                setSelected(new Set(checked ? codes : []))
+              }
+            />
+            {t('Select all')}
+          </Label>
+          <div className='bg-muted max-h-60 overflow-y-auto rounded-md p-2'>
+            {codes.map((code) => (
+              <Label key={code} className='gap-3 py-1.5'>
+                <Checkbox
+                  aria-label={code}
+                  checked={selected.has(code)}
+                  onCheckedChange={(checked) => {
+                    setSelected((previous) => {
+                      const next = new Set(previous)
+                      if (checked) next.add(code)
+                      else next.delete(code)
+                      return next
+                    })
+                  }}
+                />
+                <code className='text-sm font-normal break-all select-all'>
+                  {code}
+                </code>
+              </Label>
+            ))}
+          </div>
+        </>
+      )}
+      <div className='flex flex-wrap gap-2'>
+        {!bonus && (
+          <CopyButton
+            value={selectedCodes.join('\n')}
+            size='sm'
+            variant='outline'
+            disabled={selectedCodes.length === 0}
+            aria-label={t('Copy selected codes')}
+            notify
+          >
+            {t('Copy selected codes')} (
+            {formatNumber(selectedCodes.length, locale)})
+          </CopyButton>
+        )}
+        <CopyButton
+          value={codes.join('\n')}
+          size='sm'
+          variant='outline'
+          aria-label={t('Copy all redemption codes')}
+          notify
+        >
+          {t('Copy all redemption codes')}
+        </CopyButton>
+      </div>
+    </div>
   )
 }
