@@ -87,7 +87,6 @@ func GetStatus(c *gin.Context) {
 		"server_address":              system_setting.ServerAddress,
 		"turnstile_check":             common.TurnstileCheckEnabled,
 		"turnstile_site_key":          common.TurnstileSiteKey,
-		"docs_link":                   operation_setting.GetGeneralSetting().DocsLink,
 		"quota_per_unit":              common.QuotaPerUnit,
 		// 兼容旧前端：保留 display_in_currency，同时提供新的 quota_display_type
 		"display_in_currency":           operation_setting.IsCurrencyDisplay(),
@@ -241,7 +240,10 @@ func GetStatus(c *gin.Context) {
 		delete(data, "custom_oauth_providers")
 		delete(data, "api_info")
 		delete(data, "announcements")
+		data["HeaderNavModules"] = subsiteHeaderNavModules(common.OptionMap["HeaderNavModules"])
 		data["register_enabled"] = registration.passwordEnabled
+	} else {
+		data["docs_link"] = operation_setting.GetGeneralSetting().DocsLink
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -250,6 +252,21 @@ func GetStatus(c *gin.Context) {
 		"data":    data,
 	})
 	return
+}
+
+// 分站隐藏文档入口，并保留其余导航模块的配置。
+func subsiteHeaderNavModules(raw string) string {
+	const fallback = `{"docs":false}`
+	var modules map[string]common.RawMessage
+	if err := common.UnmarshalJsonStr(raw, &modules); err != nil || modules == nil {
+		return fallback
+	}
+	modules["docs"] = common.RawMessage("false")
+	result, err := common.Marshal(modules)
+	if err != nil {
+		return fallback
+	}
+	return string(result)
 }
 
 func GetNotice(c *gin.Context) {
