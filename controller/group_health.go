@@ -212,6 +212,40 @@ func GetGroupHealth(c *gin.Context) {
 	common.ApiSuccess(c, data)
 }
 
+// GetGroupHealthModels 返回当前站点状态页可见分组中的已启用模型。
+func GetGroupHealthModels(c *gin.Context) {
+	group := c.Query("group")
+	if group == "" || group == "auto" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	usable, _, err := service.GetRequestUsableGroups(c, "")
+	if err != nil {
+		common.ApiErrorT(c, "Failed to load channel status")
+		return
+	}
+	if _, ok := usable[group]; !ok {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	visible, err := model.HasGroupHealthChannel(c.Request.Context(), group)
+	if err != nil {
+		common.ApiErrorT(c, "Failed to load channel status")
+		return
+	}
+	if !visible {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	models, err := model.GetGroupHealthModels(c.Request.Context(), group)
+	if err != nil {
+		common.ApiErrorT(c, "Failed to load channel status")
+		return
+	}
+	slices.Sort(models)
+	common.ApiSuccess(c, models)
+}
+
 // GetUserGroupHealth 根据服务端用户身份返回可选分组的小时统计，不依赖公开导航开关。
 func GetUserGroupHealth(c *gin.Context) {
 	userID := c.GetInt("id")

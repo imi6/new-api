@@ -180,7 +180,7 @@ const SubsitePluginRouteOnlyKey = "subsite_plugin_route_only"
 func subsiteCommerceAPIRoute(method, route string) bool {
 	if method == http.MethodGet {
 		switch route {
-		case "/api/pricing", "/api/perf-metrics", "/api/perf-metrics/summary", "/api/key-usage/settings", "/api/key-usage/", "/api/key-usage/export", "/api/group-health":
+		case "/api/pricing", "/api/perf-metrics", "/api/perf-metrics/summary", "/api/key-usage/settings", "/api/key-usage/", "/api/key-usage/export", "/api/group-health", "/api/group-health/models":
 			return true
 		}
 	}
@@ -200,7 +200,7 @@ func subsiteCommerceDashboardRoute(method, route string) bool {
 		case "/api/perf-metrics", "/api/perf-metrics/summary", "/api/task/self", "/api/task/:task_id/artifacts":
 			return true
 		case "/api/token/", "/api/token/search", "/api/token/auto-groups", "/api/token/:id", "/api/token/:id/usage", "/api/token/:id/usage/export",
-			"/api/user/groups", "/api/user/self/groups", "/api/user/self/group-health", "/api/user/self/group-watches", "/api/user/models", "/api/user/topup/info", "/api/log/self", "/api/log/self/stat", "/api/log/self/search", "/api/data/self", "/api/data/flow/self", "/api/pricing", "/api/group-health", "/api/user/checkin", "/api/subscription/plans":
+			"/api/user/groups", "/api/user/self/groups", "/api/user/self/group-health", "/api/user/self/group-watches", "/api/user/models", "/api/user/topup/info", "/api/log/self", "/api/log/self/stat", "/api/log/self/search", "/api/data/self", "/api/data/flow/self", "/api/pricing", "/api/group-health", "/api/group-health/models", "/api/user/checkin", "/api/subscription/plans":
 			return true
 		}
 	case http.MethodPost:
