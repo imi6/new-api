@@ -38,9 +38,12 @@ import (
 )
 
 type testResult struct {
-	context     *gin.Context
-	localErr    error
-	newAPIError *types.NewAPIError
+	context         *gin.Context
+	localErr        error
+	newAPIError     *types.NewAPIError
+	upstreamStatus  int
+	canRetryStream  bool
+	firstResponseMs int64
 	// body and usage are set on success, for callers that read the answer.
 	body  []byte
 	usage *dto.Usage
@@ -62,6 +65,8 @@ type channelTestOptions struct {
 	// requireCompleteStream fails a stream that ended by timeout, a dropped
 	// connection or a read error, instead of returning the part received.
 	requireCompleteStream bool
+	// 流式健康复测沿用首次非流式探测所选的密钥及索引。
+	streamRetryFrom *gin.Context
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
@@ -242,7 +247,14 @@ func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int,
 	}
 	c.Set("group", group)
 
-	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, testModel)
+	var newAPIError *types.NewAPIError
+	if opts.streamRetryFrom != nil {
+		key := common.GetContextKeyString(opts.streamRetryFrom, constant.ContextKeyChannelKey)
+		index := common.GetContextKeyInt(opts.streamRetryFrom, constant.ContextKeyChannelMultiKeyIndex)
+		newAPIError = middleware.SetupContextForSelectedChannelWithKey(c, channel, testModel, key, index)
+	} else {
+		newAPIError = middleware.SetupContextForSelectedChannel(c, channel, testModel)
+	}
 	if newAPIError != nil {
 		return testResult{
 			context:     c,
@@ -304,6 +316,12 @@ func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int,
 	request := opts.request
 	if request == nil {
 		request = buildTestRequest(testModel, endpointType, channel, isStream)
+	}
+	if opts.streamRetryFrom != nil {
+		// 兼容只接受基本流式字段的上游。
+		if chat, ok := request.(*dto.GeneralOpenAIRequest); ok {
+			chat.StreamOptions = nil
+		}
 	}
 
 	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
@@ -509,6 +527,10 @@ func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int,
 		}
 	}
 
+	if opts.streamRetryFrom != nil && ojson.GetBytes(jsonData, "stream").Type != ojson.True {
+		return testResult{context: c, localErr: errors.New("channel parameters override the stream setting")}
+	}
+
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	resp, err := adaptor.DoRequest(c, info, requestBody)
@@ -535,9 +557,14 @@ func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int,
 				err,
 			))
 			return testResult{
-				context:     c,
-				localErr:    err,
-				newAPIError: types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
+				context:        c,
+				localErr:       err,
+				newAPIError:    types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
+				upstreamStatus: httpResp.StatusCode,
+				canRetryStream: httpResp.StatusCode == http.StatusBadRequest &&
+					channel.Type == constant.ChannelTypeOpenAI && !isStream &&
+					(info.RelayMode == relayconstant.RelayModeChatCompletions || info.RelayMode == relayconstant.RelayModeResponses) &&
+					ojson.GetBytes(jsonData, "stream").Type != ojson.True,
 			}
 		}
 	}
@@ -547,6 +574,16 @@ func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int,
 			context:     c,
 			localErr:    respErr,
 			newAPIError: respErr,
+		}
+	}
+	if opts.streamRetryFrom != nil {
+		status := info.StreamStatus.OutcomeSnapshot()
+		completed := status.Response == relaycommon.ResponseOutcomeCompleted
+		if info.RelayMode == relayconstant.RelayModeChatCompletions && status.Response == relaycommon.ResponseOutcomeUnknown {
+			completed = status.EndReason == relaycommon.StreamEndReasonDone
+		}
+		if !completed || !info.HasSendResponse() || status.HasErrors || !info.StreamStatus.IsNormalEnd() {
+			return testResult{context: c, localErr: fmt.Errorf("stream ended early: %s", info.StreamStatus.Summary())}
 		}
 	}
 	if opts.requireCompleteStream && isStream && info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() {
@@ -609,11 +646,10 @@ func runChannelTest(ctx context.Context, channel *model.Channel, testUserID int,
 		common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
 	}
 	return testResult{
-		context:     c,
-		localErr:    nil,
-		newAPIError: nil,
-		body:        respBody,
-		usage:       usage,
+		context:         c,
+		body:            respBody,
+		usage:           usage,
+		firstResponseMs: info.FirstResponseTime.Sub(tik).Milliseconds(),
 	}
 }
 
@@ -1017,12 +1053,32 @@ type channelTestSummary struct {
 	Skipped int `json:"skipped,omitempty"`
 }
 
-func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, testUserID int, allowDisable bool, disableThreshold int64) channelTestSummary {
-	summary := channelTestSummary{}
-	isChannelEnabled := channel.Status == common.ChannelStatusEnabled
+func runChannelHealthProbe(ctx context.Context, channel *model.Channel, testUserID int) (testResult, int64) {
 	tik := time.Now()
 	result := testChannel(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel))
 	milliseconds := time.Since(tik).Milliseconds()
+	if !result.canRetryStream || ctx.Err() != nil {
+		return result, milliseconds
+	}
+
+	retryStart := time.Now()
+	streamResult := runChannelTest(ctx, channel, testUserID, result.context.GetString("original_model"), "", true, channelTestOptions{
+		streamRetryFrom: result.context,
+	})
+	if streamResult.localErr == nil && streamResult.newAPIError == nil {
+		// 流式可用时用复测的首个有效响应计时。
+		return streamResult, streamResult.firstResponseMs
+	}
+	if streamResult.upstreamStatus != 0 && service.ShouldDisableChannel(streamResult.newAPIError) {
+		return streamResult, time.Since(retryStart).Milliseconds()
+	}
+	return result, milliseconds
+}
+
+func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, testUserID int, allowDisable bool, disableThreshold int64) channelTestSummary {
+	summary := channelTestSummary{}
+	isChannelEnabled := channel.Status == common.ChannelStatusEnabled
+	result, milliseconds := runChannelHealthProbe(ctx, channel, testUserID)
 	if ctx.Err() != nil {
 		return summary
 	}
