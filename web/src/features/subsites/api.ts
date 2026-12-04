@@ -279,6 +279,9 @@ type RedeemCodeParams = PageParams & { kind: SubsiteCodeKind }
 export type SubsiteRedeemCode = {
   id: number
   operation_id: number
+  owner_id?: number
+  source?: string
+  created_at?: number
   code?: string
   quota: number
   expires_at: number
@@ -559,6 +562,8 @@ export type SubsitePolicy = Pick<
 const applicationPath = '/api/user/self/subsite-application'
 const adminPath = '/api/admin/subsites'
 export const ownerPath = (id: number) => `/api/subsites/${id}/owner`
+const subsiteReadPath = (id: number, admin: boolean) =>
+  admin ? `${adminPath}/${id}` : ownerPath(id)
 const takeoverPath = '/api/user/self/subsite-takeover'
 
 export async function read<T>(
@@ -575,17 +580,18 @@ export const subsiteKeys = {
   applicationFee: ['subsites', 'application-fee'] as const,
   users: (id: number, params: PageParams & { username: string }) =>
     ['subsites', 'users', id, params] as const,
-  userGroups: (id: number, userId: number) =>
-    ['subsites', 'user-groups', id, userId] as const,
-  userKeys: (id: number, userId: number, params: PageParams) =>
-    ['subsites', 'user-keys', id, userId, params] as const,
-  orders: (id: number, params: SubsiteOrderParams) =>
-    ['subsites', 'orders', id, params] as const,
-  announcements: (id: number, params: PageParams) =>
-    ['subsites', 'announcements', id, params] as const,
-  security: (id: number) => ['subsites', 'security', id] as const,
-  withdrawalConfig: (id: number) =>
-    ['subsites', 'withdrawal-config', id] as const,
+  userGroups: (id: number, userId: number, admin = false) =>
+    ['subsites', 'user-groups', id, userId, admin] as const,
+  userKeys: (id: number, userId: number, params: PageParams, admin = false) =>
+    ['subsites', 'user-keys', id, userId, admin, params] as const,
+  orders: (id: number, params: SubsiteOrderParams, admin = false) =>
+    ['subsites', 'orders', id, admin, params] as const,
+  announcements: (id: number, params: PageParams, admin = false) =>
+    ['subsites', 'announcements', id, admin, params] as const,
+  security: (id: number, admin = false) =>
+    ['subsites', 'security', id, admin] as const,
+  withdrawalConfig: (id: number, admin = false) =>
+    ['subsites', 'withdrawal-config', id, admin] as const,
   withdrawals: (id: number, admin: boolean, params: PageParams) =>
     ['subsites', 'withdrawals', id, admin, params] as const,
   all: ['subsites'] as const,
@@ -594,6 +600,8 @@ export const subsiteKeys = {
   owner: (userId: number | undefined) => ['subsites', 'owner', userId] as const,
   notices: (userId: number, params: PageParams) =>
     ['subsites', 'notices', userId, params] as const,
+  adminNotices: (siteId: number, params: PageParams) =>
+    ['subsites', 'admin', siteId, 'notices', params] as const,
   overview: (id: number) => ['subsites', 'overview', id] as const,
   adminSites: (params: PageParams) =>
     ['subsites', 'admin', 'sites', params] as const,
@@ -650,17 +658,18 @@ export const subsites = {
     read<SubsitePage<SubsiteReferralRecord>>(
       api.get('/api/user/self/subsite-referrals/records', { params, signal })
     ),
-  referrals: (id: number, signal: AbortSignal) =>
+  referrals: (id: number, signal: AbortSignal, admin = false) =>
     read<SubsiteReferralSettings>(
-      api.get(`${ownerPath(id)}/referrals`, { signal })
+      api.get(`${subsiteReadPath(id, admin)}/referrals`, { signal })
     ),
   referralMembers: (
     id: number,
     params: PageParams & { username: string },
-    signal: AbortSignal
+    signal: AbortSignal,
+    admin = false
   ) =>
     read<SubsitePage<SubsiteReferralMember>>(
-      api.get(`${ownerPath(id)}/referrals/users`, { params, signal })
+      api.get(`${subsiteReadPath(id, admin)}/referrals/users`, { params, signal })
     ),
   saveReferrals: (id: number, proof: SubsiteProof) =>
     read(api.put(`${ownerPath(id)}/referrals`, proof.body, proofConfig(proof))),
@@ -672,9 +681,14 @@ export const subsites = {
         proofConfig(proof)
       )
     ),
-  notices: (params: PageParams, signal: AbortSignal) =>
+  notices: (params: PageParams, signal: AbortSignal, siteId?: number) =>
     read<SubsitePage<SubsiteNotice>>(
-      api.get('/api/user/self/subsite-notices', { params, signal })
+      api.get(
+        siteId === undefined
+          ? '/api/user/self/subsite-notices'
+          : `${adminPath}/${siteId}/notices`,
+        { params, signal }
+      )
     ),
   applicationOffer: (signal: AbortSignal) =>
     read<SubsiteApplicationOffer>(
@@ -698,8 +712,13 @@ export const subsites = {
     read<SubsitePage<SubsiteUser>>(
       api.get(`${ownerPath(id)}/users`, { signal, params })
     ),
-  userGroups: async (id: number, userId: number, signal: AbortSignal) => {
-    const url = `${ownerPath(id)}/users/${userId}/groups`
+  userGroups: async (
+    id: number,
+    userId: number,
+    signal: AbortSignal,
+    admin = false
+  ) => {
+    const url = `${subsiteReadPath(id, admin)}/users/${userId}/groups`
     const first = await read<SubsitePage<SubsiteUserGroup>>(
       api.get(url, { signal, params: { p: 1, page_size: 100 } })
     )
@@ -732,10 +751,14 @@ export const subsites = {
     id: number,
     userId: number,
     params: PageParams,
-    signal: AbortSignal
+    signal: AbortSignal,
+    admin = false
   ) =>
     read<SubsitePage<ApiKey>>(
-      api.get(`${ownerPath(id)}/users/${userId}/tokens`, { params, signal })
+      api.get(`${subsiteReadPath(id, admin)}/users/${userId}/tokens`, {
+        params,
+        signal,
+      })
     ),
   saveUserGroup: (id: number, proof: SubsiteProof) =>
     read(
@@ -754,16 +777,29 @@ export const subsites = {
         proofConfig(proof)
       )
     ),
-  orders: (id: number, params: SubsiteOrderParams, signal: AbortSignal) =>
+  orders: (
+    id: number,
+    params: SubsiteOrderParams,
+    signal: AbortSignal,
+    admin = false
+  ) =>
     read<SubsitePage<SubsitePaymentOrder>>(
-      api.get(`${ownerPath(id)}/orders`, {
+      api.get(`${subsiteReadPath(id, admin)}/orders`, {
         signal,
         params: { ...params, view: 'payments' },
       })
     ),
-  announcements: (id: number, params: PageParams, signal: AbortSignal) =>
+  announcements: (
+    id: number,
+    params: PageParams,
+    signal: AbortSignal,
+    admin = false
+  ) =>
     read<SubsitePage<ManagedBulletin>>(
-      api.get(`${ownerPath(id)}/announcements`, { signal, params })
+      api.get(`${admin ? `${adminPath}/${id}` : ownerPath(id)}/announcements`, {
+        signal,
+        params,
+      })
     ),
   saveAnnouncement: (id: number, body: BulletinInput, itemId?: number) => {
     const url = `${ownerPath(id)}/announcements`
@@ -773,9 +809,9 @@ export const subsites = {
   },
   removeAnnouncement: (id: number, itemId: number) =>
     read(api.delete(`${ownerPath(id)}/announcements/${itemId}`)),
-  withdrawalConfig: (id: number, signal: AbortSignal) =>
+  withdrawalConfig: (id: number, signal: AbortSignal, admin = false) =>
     read<AffiliateCashConfig>(
-      api.get(`${ownerPath(id)}/withdrawals/config`, { signal })
+      api.get(`${admin ? `${adminPath}/${id}` : ownerPath(id)}/withdrawals/config`, { signal })
     ),
   withdrawals: (
     id: number,
@@ -810,8 +846,10 @@ export const subsites = {
         proofConfig(proof)
       )
     ),
-  ownerSecurity: (id: number, signal: AbortSignal) =>
-    read<SubsiteSecurity>(api.get(`${ownerPath(id)}/security`, { signal })),
+  security: (id: number, signal: AbortSignal, admin = false) =>
+    read<SubsiteSecurity>(
+      api.get(`${admin ? `${adminPath}/${id}` : ownerPath(id)}/security`, { signal })
+    ),
   saveSecurity: (id: number, proof: SubsiteProof) =>
     read(api.put(`${ownerPath(id)}/security`, proof.body, proofConfig(proof))),
   testMail: (id: number, proof: SubsiteProof) =>
@@ -898,8 +936,11 @@ export const subsites = {
   adminDetail: (id: number, signal: AbortSignal) =>
     read<SubsiteDetail>(api.get(`${adminPath}/${id}`, { signal })),
   adminUsers: (id: number, params: AdminSubsiteUserParams, signal: AbortSignal) =>
-    read<SubsitePage<SubsiteRegisteredUser>>(
-      api.get(`${adminPath}/${id}/users`, { params, signal })
+    read<SubsitePage<SubsiteUser>>(
+      api.get(`${adminPath}/${id}/users`, {
+        params: { ...params, details: 1 },
+        signal,
+      })
     ),
   deleteSubsite: (id: number, proof: SubsiteProof) =>
     read<{ refunded_quota: number }>(

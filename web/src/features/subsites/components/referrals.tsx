@@ -62,19 +62,21 @@ import { useSubsiteVerification } from '../lib/use-subsite-verification'
 import { SubsiteReferralRequirementsCard } from './referral-requirements'
 import { SubsiteTable } from './subsite-table'
 
-const referralKey = (siteId: number) =>
-  ['subsites', 'owner-referrals', siteId] as const
+const referralKey = (siteId: number, admin = false) =>
+  ['subsites', admin ? 'admin-referrals' : 'owner-referrals', siteId] as const
 
 export function SubsiteReferrals({
   site,
   readOnly,
+  admin = false,
 }: {
   site: Subsite
   readOnly: boolean
+  admin?: boolean
 }) {
   const settings = useQuery({
-    queryKey: referralKey(site.id),
-    queryFn: ({ signal }) => subsites.referrals(site.id, signal),
+    queryKey: referralKey(site.id, admin),
+    queryFn: ({ signal }) => subsites.referrals(site.id, signal, admin),
   })
   if (settings.isPending) {
     return <LoadingState />
@@ -88,7 +90,8 @@ export function SubsiteReferrals({
       siteId={site.id}
       settlementDays={site.settlement_days}
       settings={settings.data}
-      readOnly={readOnly}
+      readOnly={admin || readOnly}
+      admin={admin}
     />
   )
 }
@@ -98,11 +101,13 @@ function ReferralSettings({
   settlementDays,
   settings,
   readOnly,
+  admin,
 }: {
   siteId: number
   settlementDays: number
   settings: SubsiteReferralSettings
   readOnly: boolean
+  admin: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -126,10 +131,10 @@ function ReferralSettings({
   }
 
   const members = useQuery({
-    queryKey: [...referralKey(siteId), 'members', params],
-    queryFn: ({ signal }) => subsites.referralMembers(siteId, params, signal),
+    queryKey: [...referralKey(siteId, admin), 'members', params],
+    queryFn: ({ signal }) => subsites.referralMembers(siteId, params, signal, admin),
     enabled: settings.authorized,
-    placeholderData: keepPreviousData,
+    placeholderData: admin ? undefined : keepPreviousData,
   })
   const save = useMutation({
     mutationFn: async (input: { rate: string; userId?: number }) => {

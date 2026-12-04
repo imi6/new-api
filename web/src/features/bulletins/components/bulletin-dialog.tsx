@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Megaphone } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -39,6 +40,7 @@ interface BulletinDialogProps {
   /** The footer button; it reads "I have read it" when confirming a read. */
   onConfirm: () => void
   confirmLabel: string
+  children?: ReactNode
   /** Shown as "1 / 3" when more popups are waiting. */
   position?: { index: number; total: number }
 }
@@ -89,6 +91,7 @@ export function BulletinDialog(props: BulletinDialogProps) {
         </Button>
       }
     >
+      {props.children}
       {item && (
         <div className='border-primary/60 bg-muted/30 max-h-[min(60vh,32rem)] overflow-y-auto rounded-lg border-l-4 px-4 py-3 text-sm'>
           <RichContent breaks content={item.content} />
