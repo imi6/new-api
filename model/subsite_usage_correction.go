@@ -97,7 +97,7 @@ func CorrectSubsiteUsage(ctx context.Context, siteID, actorID int, input Subsite
 				return err
 			}
 		}
-		if paid > 0 {
+		if paid > 0 && hold.CommissionEligible {
 			retail, err := SubsiteQuotaToMoneyUnits(input.RemainingQuota)
 			if err != nil {
 				return err
