@@ -116,3 +116,4 @@ export type ApiKeysDialogType =
   | 'batch-delete'
   | 'cc-switch'
   | 'copy-connection'
+  | 'magpie-import'
