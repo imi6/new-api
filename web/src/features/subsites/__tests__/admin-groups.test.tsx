@@ -82,24 +82,28 @@ const groups: SubsiteGroup[] = [
   },
 ]
 
-function renderGroups(available: Record<string, number> = {}) {
-  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+function renderGroups(
+  platformGroupRatios?: Record<string, number>,
+  assignedGroups = groups
+) {
+  vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
-      data:
-        url === '/api/group/'
-          ? available
-          : {
-              scope: 'subsite.action',
-              methods: [{ method: 'password', available: true }],
-              oauth_providers: [],
-              password_encryption_enabled: false,
-            },
+      data: {
+        scope: 'subsite.action',
+        methods: [{ method: 'password', available: true }],
+        oauth_providers: [],
+        password_encryption_enabled: false,
+      },
     },
-  }))
+  })
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <AdminSubsiteGroups site={site} groups={groups} />
+      <AdminSubsiteGroups
+        site={site}
+        groups={assignedGroups}
+        platformGroupRatios={platformGroupRatios}
+      />
     </QueryClientProvider>
   )
 }
@@ -136,13 +140,31 @@ it('filters by authorization and group ID while preserving hidden row edits', as
 
 it('authorizes only the matched groups and publishes defaults at their individual base multipliers', async () => {
   const user = userEvent.setup()
-  renderGroups({ 'Claude reserve premium': 1.5, 'GPT stable': 1, auto: 1 })
+  const disabledGroup: SubsiteGroup = {
+    ...groups[2],
+    id: 74,
+    group_name: 'Claude reserve disabled',
+    authorized: true,
+    enabled: true,
+    platform_disabled: true,
+  }
+  renderGroups(
+    {
+      'Claude reserve premium': 1.5,
+      'Claude reserve disabled': 2,
+      'GPT stable': 1,
+      auto: 1,
+    },
+    [...groups, disabledGroup]
+  )
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: [] },
   })
 
-  expect(await screen.findByText('Claude reserve premium')).toBeVisible()
+  expect(screen.getByText('Claude reserve premium')).toBeVisible()
+  expect(screen.queryByText('Claude reserve disabled')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'All 4' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Authorized 2' })).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Unauthorized 2' }))
   await user.type(screen.getByRole('searchbox'), 'reserve')
   await user.click(screen.getByRole('button', { name: 'Configure' }))

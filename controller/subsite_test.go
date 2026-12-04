@@ -235,17 +235,26 @@ func TestAdminListSubsiteUsersScopesSearchAndPaginationToRegistrationSite(t *tes
 func TestAdminSubsiteActivationRequirements(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	previousDB := model.DB
+	previousUsable := setting.UserUsableGroups2JSONString()
+	previousRatios := ratio_setting.GroupRatio2JSONString()
 	model.DB = db
-	t.Cleanup(func() { model.DB = previousDB })
+	t.Cleanup(func() {
+		model.DB = previousDB
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsable))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousRatios))
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"inactive":1}`))
 	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteGroup{}, &model.SubsiteAudit{}))
 	for i, tc := range []struct {
 		domainActive, groupAuthorized bool
-		messageKey                    string
+		groupName, messageKey         string
 	}{
-		{false, false, "Enable at least one domain and authorize and enable at least one group before activating this subsite."},
-		{true, false, "Authorize and enable at least one group before activating this subsite."},
-		{false, true, "Enable at least one domain before activating this subsite."},
-		{true, true, ""},
+		{false, false, "default", "Enable at least one domain and authorize and enable at least one group before activating this subsite."},
+		{true, false, "default", "Authorize and enable at least one group before activating this subsite."},
+		{false, true, "default", "Enable at least one domain before activating this subsite."},
+		{true, true, "default", ""},
+		{true, true, "inactive", "Authorize and enable at least one group before activating this subsite."},
 	} {
 		slug := fmt.Sprintf("activate-%d", i)
 		site := model.Subsite{Slug: slug, OwnerID: i + 1, Status: model.SubsitePending}
@@ -255,7 +264,7 @@ func TestAdminSubsiteActivationRequirements(t *testing.T) {
 			domain.Status = model.SubsiteActive
 		}
 		require.NoError(t, db.Create(&domain).Error)
-		require.NoError(t, db.Create(&model.SubsiteGroup{SiteID: site.ID, GroupName: "default", Authorized: tc.groupAuthorized, Enabled: true, BaseRatio: 1}).Error)
+		require.NoError(t, db.Create(&model.SubsiteGroup{SiteID: site.ID, GroupName: tc.groupName, Authorized: tc.groupAuthorized, Enabled: true, BaseRatio: 1, RetailRatio: 1}).Error)
 		response := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(response)
 		c.Request = httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"status":"active"}`))
