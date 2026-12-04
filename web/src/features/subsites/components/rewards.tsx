@@ -228,6 +228,11 @@ function RewardForm({
                     )}
                   </p>
                 )}
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'The subsite rebate budget is optional. Set both limits to 0 to remove the additional subsite cap.'
+                  )}
+                </p>
                 <div className='grid gap-3 sm:grid-cols-2'>
                   <TextField
                     control={form.control}

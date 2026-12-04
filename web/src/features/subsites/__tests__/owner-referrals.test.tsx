@@ -60,12 +60,13 @@ const site: Subsite = {
 
 function renderReferrals(
   readOnly = false,
-  initialSiteRate: number | null = 150
+  initialSiteRate: number | null = 150,
+  authorized = true
 ) {
   const root = '/api/subsites/7/owner/referrals'
   const policy = {
-    authorized: true,
-    enabled: true,
+    authorized,
+    enabled: authorized,
     rate_bps: initialSiteRate,
     base_rate_bps: 1000,
     max_rate_bps: 10000,
@@ -234,6 +235,15 @@ it('keeps the policy and individual rates read-only for a locked subsite', async
   expect(put).not.toHaveBeenCalled()
 })
 
+it('explains who can enable referral rebates when the platform has disabled them', async () => {
+  renderReferrals(false, null, false)
+
+  expect(
+    await screen.findByText(/contact the platform administrator to enable them/i)
+  ).toBeVisible()
+  expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+})
+
 it('lets an administrator update a rebate budget while displaying the inherited rate', async () => {
   const user = userEvent.setup()
   const reward = { enabled: false, quota: 0, daily_limit: 0, total_limit: 0 }
@@ -266,6 +276,7 @@ it('lets an administrator update a rebate budget while displaying the inherited 
   expect(
     await screen.findByText('Inherits the main site rebate rate of 10%.')
   ).toBeVisible()
+  expect(screen.getByText(/set both limits to 0/i)).toBeVisible()
   expect(
     screen.queryByRole('spinbutton', { name: 'Rebate rate (basis points)' })
   ).not.toBeInTheDocument()
