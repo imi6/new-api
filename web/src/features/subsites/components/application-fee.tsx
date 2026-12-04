@@ -130,7 +130,7 @@ function ApplicationFeeForm(props: { settings: SubsiteApplicationFeePolicy }) {
     values: {
       application_enabled: props.settings.application_enabled,
       automatic_approval: props.settings.automatic_approval ?? true,
-      default_mixed_rebates: props.settings.default_mixed_rebates ?? false,
+      default_mixed_rebates: props.settings.default_mixed_rebates ?? true,
       version: props.settings.version,
       enabled: props.settings.enabled,
       minimum_paid_amount: quotaUnitsToDollars(
