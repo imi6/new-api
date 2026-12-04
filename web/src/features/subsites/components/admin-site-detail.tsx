@@ -130,7 +130,11 @@ export function AdminSiteDetail(props: { id: number; onRemoved: () => void }) {
           admin
           readOnly={site.status === 'closed'}
         />
-        <AdminSubsiteGroups site={site} groups={detail.groups ?? []} />
+        <AdminSubsiteGroups
+          site={site}
+          groups={detail.groups ?? []}
+          platformGroupRatios={detail.platform_group_ratios}
+        />
         <SubsiteRecoveryPanel siteId={site.id} />
         <SubsiteRewardPanel site={site} />
       </TabsContent>

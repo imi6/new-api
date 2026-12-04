@@ -486,11 +486,12 @@ func AdminUpdateSubsite(c *gin.Context) {
 		if req.Status != nil && *req.Status != site.Status {
 			switch *req.Status {
 			case model.SubsiteActive:
-				var domains, groups int64
+				var domains int64
 				if err := tx.Model(&model.SubsiteDomain{}).Where("site_id = ? AND status = ?", id, model.SubsiteActive).Count(&domains).Error; err != nil {
 					return err
 				}
-				if err := model.ListedSubsiteGroups(tx, id).Count(&groups).Error; err != nil {
+				groups, err := model.CountListedSubsiteGroups(tx, id)
+				if err != nil {
 					return err
 				}
 				switch {

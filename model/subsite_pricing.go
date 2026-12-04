@@ -76,9 +76,11 @@ func PreviewSubsiteQuoteImpact(ctx context.Context, siteID int, changes []Subsit
 			return err
 		}
 		proposals := make(map[string]SubsiteGroup, len(changes))
+		platformGroupRatios := subsitePlatformGroupRatios()
 		for _, group := range changes {
 			name := aliases.LiveNameOf(group.GroupName)
-			if _, exists := proposals[name]; exists || name == "auto" || !ratio_setting.ContainsGroupRatio(name) ||
+			_, enabled := platformGroupRatios[common.CurrentGroupName(name)]
+			if _, exists := proposals[name]; exists || !enabled ||
 				!validSubsiteRatio(group.BaseRatio) || group.ProcurementRate != nil && !validSubsiteRatio(*group.ProcurementRate) {
 				return ErrSubsiteInvalid
 			}
@@ -133,6 +135,24 @@ func checkSubsiteGroupRevision(proposal, stored SubsiteGroup) error {
 	return nil
 }
 
+func validSubsitePlatformGroup(name string, ratio float64) bool {
+	return name != "" && name != "auto" && SubsiteSupplyGroupID(name) == 0 && validSubsiteRatio(ratio) &&
+		utf8.RuneCountInString(name) <= 191 && !strings.ContainsRune(name, 0)
+}
+
+// subsitePlatformGroupRatios 返回主站当前允许分发给分站的分组。保留分站原有授权和价格记录，供重新启用时恢复。
+func subsitePlatformGroupRatios() map[string]float64 {
+	usableGroups := setting.GetUserUsableGroupsCopy()
+	ratios := make(map[string]float64, len(usableGroups))
+	for name := range usableGroups {
+		name = common.CurrentGroupName(name)
+		if ratio, ok := ratio_setting.LookupGroupRatio(name); ok && validSubsitePlatformGroup(name, ratio) {
+			ratios[name] = ratio
+		}
+	}
+	return ratios
+}
+
 // EnsureSubsitePlatformGroupsTx 为已验证域名补齐平台可选分组。调用方持有分站锁，已有记录保留人工设置。
 func EnsureSubsitePlatformGroupsTx(tx *gorm.DB, site *Subsite) error {
 	aliases, err := lockGroupRenameAliases(tx)
@@ -173,8 +193,7 @@ func EnsureSubsitePlatformGroupsTx(tx *gorm.DB, site *Subsite) error {
 	var groups []SubsiteGroup
 	for _, name := range slices.Sorted(maps.Keys(ratios)) {
 		ratio := ratios[name]
-		if _, ok := selectable[name]; !ok || name == "" || name == "auto" || aliases.ReservesName(name) || !validSubsiteRatio(ratio) ||
-			utf8.RuneCountInString(name) > 191 || strings.ContainsRune(name, 0) {
+		if _, ok := selectable[name]; !ok || aliases.ReservesName(name) || !validSubsitePlatformGroup(name, ratio) {
 			continue
 		}
 		group := (SubsiteGroup{}).withPlatformAuthorization(site.ID, SubsiteGroup{GroupName: name, Authorized: true, BaseRatio: ratio})
@@ -191,9 +210,25 @@ func GetSubsiteQuotes(ctx context.Context, siteID, userID int) (map[string]Subsi
 	return getSubsiteQuotes(DB.WithContext(ctx), siteID, userID)
 }
 
-func ListedSubsiteGroups(db *gorm.DB, siteID int) *gorm.DB {
-	return db.Model(&SubsiteGroup{}).Where("site_id = ? AND authorized = ? AND base_ratio > 0 AND base_ratio <= ? AND (enabled = ? OR owner_configured = ?)",
-		siteID, true, maxSubsiteRatio, true, false)
+func listedSubsiteGroups(db *gorm.DB, siteID int) ([]SubsiteGroup, error) {
+	platformGroupRatios := subsitePlatformGroupRatios()
+	if len(platformGroupRatios) == 0 {
+		return nil, nil
+	}
+	var offers []SubsiteGroup
+	if err := db.Where("site_id = ? AND authorized = ? AND base_ratio > 0 AND base_ratio <= ? AND (enabled = ? OR owner_configured = ?)",
+		siteID, true, maxSubsiteRatio, true, false).Find(&offers).Error; err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(offers, func(offer SubsiteGroup) bool {
+		_, enabled := platformGroupRatios[common.CurrentGroupName(offer.GroupName)]
+		return !enabled || !subsiteGroupHasPublicPrice(offer)
+	}), nil
+}
+
+func CountListedSubsiteGroups(db *gorm.DB, siteID int) (int64, error) {
+	offers, err := listedSubsiteGroups(db, siteID)
+	return int64(len(offers)), err
 }
 
 // subsiteGroupHasPublicPrice 用于报价和改价提醒，判断当前配置是否可对外展示。
@@ -213,12 +248,12 @@ func getSubsiteQuotes(db *gorm.DB, siteID, userID int) (map[string]SubsiteQuote,
 	if site.Status != SubsiteActive {
 		return quotes, nil
 	}
-	var offers []SubsiteGroup
-	if err := ListedSubsiteGroups(db, siteID).Find(&offers).Error; err != nil {
+	offers, err := listedSubsiteGroups(db, siteID)
+	if err != nil {
 		return nil, err
 	}
 	overrides := make(map[int]SubsiteUserGroup)
-	if userID > 0 {
+	if userID > 0 && len(offers) > 0 {
 		var rows []SubsiteUserGroup
 		if err := db.Where("site_id = ? AND user_id = ?", siteID, userID).Find(&rows).Error; err != nil {
 			return nil, err
@@ -229,9 +264,6 @@ func getSubsiteQuotes(db *gorm.DB, siteID, userID int) (map[string]SubsiteQuote,
 	}
 	for _, offer := range offers {
 		groupName := common.CurrentGroupName(offer.GroupName)
-		if !subsiteGroupHasPublicPrice(offer) || SubsiteSupplyGroupID(groupName) > 0 {
-			continue
-		}
 		sale := offer.RetailRatio
 		if override, ok := overrides[offer.ID]; ok {
 			if !override.Enabled {
@@ -283,6 +315,9 @@ func SetSubsiteUserGroup(tx *gorm.DB, site *Subsite, setting SubsiteUserGroup, p
 	var group SubsiteGroup
 	if err := tx.Where("site_id = ? AND authorized = ?", site.ID, true).First(&group, setting.SubsiteGroupID).Error; err != nil {
 		return err
+	}
+	if _, enabled := subsitePlatformGroupRatios()[common.CurrentGroupName(group.GroupName)]; !enabled {
+		return ErrSubsiteInvalid
 	}
 	if setting.Ratio != 0 && (!validSubsiteRatio(setting.Ratio) || setting.Ratio < group.BaseRatio) {
 		return ErrSubsiteInvalid
