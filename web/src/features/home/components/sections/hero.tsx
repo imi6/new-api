@@ -61,9 +61,10 @@ export function Hero(props: HeroProps) {
     status as Record<string, unknown> | null,
     'pricing'
   )
-  const docsUrl = getPublicDocsUrl(status?.docs_link)
+  const docsUrl = getPublicDocsUrl(status)
 
   const renderDocsButton = () => {
+    if (!docsUrl) return null
     const isExternal = /^https?:\/\//i.test(docsUrl)
     if (isExternal) {
       return (
