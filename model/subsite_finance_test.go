@@ -2690,16 +2690,16 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	owner := createRebateTestUser(t, "listing-owner", User{})
 	site := Subsite{OwnerID: owner.Id, Name: "New listing", Slug: "listing-new", Status: SubsiteActive, MaxMarkup: 3}
 	require.NoError(t, db.Create(&site).Error)
-	assertQuotes := func(expected map[string]float64) {
+	assertQuotes := func(t *testing.T, expected map[string]float64) {
 		t.Helper()
-		quotes, err := GetSubsiteQuotes(ctx, site.ID, 0)
+		quotes, err := GetSubsiteQuotes(t.Context(), site.ID, 0)
 		require.NoError(t, err)
 		rates := make(map[string]float64, len(quotes))
 		for group, quote := range quotes {
 			rates[group] = quote.UserRatio
 		}
 		assert.Equal(t, expected, rates)
-		overview, err := GetOwnedSubsiteOverview(ctx, site.ID, owner.Id)
+		overview, err := GetOwnedSubsiteOverview(t.Context(), site.ID, owner.Id)
 		require.NoError(t, err)
 		assert.EqualValues(t, len(expected), overview.EnabledGroups)
 	}
@@ -2709,13 +2709,13 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 			return UpdateSubsiteGroups(tx, lockedSite, groups, platform)
 		}))
 	}
-	assertQuotes(map[string]float64{})
+	assertQuotes(t, map[string]float64{})
 	group := SubsiteGroup{GroupName: "default", Authorized: true, BaseRatio: 2.2}
 	other := SubsiteGroup{GroupName: "vip", Authorized: true, BaseRatio: 1, RetailRatio: 1}
 	create := group
 	create.CreateOnly = true
 	save(true, create, other)
-	assertQuotes(map[string]float64{"default": 2.2, "vip": 1})
+	assertQuotes(t, map[string]float64{"default": 2.2, "vip": 1})
 	_, err = PreviewSubsiteQuoteImpact(ctx, site.ID, []SubsiteGroup{create})
 	require.ErrorIs(t, err, ErrSubsiteConflict)
 	err = MutateSubsite(ctx, site.ID, owner.Id, false, "groups_update", site.ID, func(tx *gorm.DB, lockedSite *Subsite) error {
@@ -2725,7 +2725,7 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	// 旧版已授权但尚未手调的组，在首次读取时即可按授权倍率出售。
 	require.NoError(t, db.Model(&SubsiteGroup{}).Where("site_id = ? AND group_name = ?", site.ID, "default").
 		Updates(map[string]any{"enabled": false, "retail_ratio": 1}).Error)
-	assertQuotes(map[string]float64{"default": 2.2, "vip": 1})
+	assertQuotes(t, map[string]float64{"default": 2.2, "vip": 1})
 	detail, err = GetSubsiteDetail(ctx, site.ID, owner.Id)
 	require.NoError(t, err)
 	require.Len(t, detail.Groups, 2)
@@ -2734,7 +2734,14 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	assert.True(t, detail.Groups[0].Enabled)
 	assert.Equal(t, 2.2, detail.Groups[0].RetailRatio)
 
-	t.Run("platform disables an existing enabled group in owner pricing", func(t *testing.T) {
+	t.Run("platform disables a previously authorized group across the subsite", func(t *testing.T) {
+		member := createRebateTestUser(t, "listing-vip-member", User{HomeSiteID: site.ID})
+		vip := detail.Groups[1]
+		require.Equal(t, "vip", vip.GroupName)
+		require.NoError(t, db.Create(&SubsiteUserGroup{
+			SiteID: site.ID, UserID: member.Id, SubsiteGroupID: vip.ID, Enabled: true, Ratio: 1.5,
+		}).Error)
+
 		previousUsable := setting.UserUsableGroups2JSONString()
 		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default"}`))
 		t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsable)) })
@@ -2743,14 +2750,32 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 		require.NoError(t, err)
 		require.Len(t, ownerDetail.Groups, 1)
 		assert.Equal(t, "default", ownerDetail.Groups[0].GroupName)
+		assert.Empty(t, ownerDetail.PlatformGroupRatios)
 
 		adminDetail, err := GetSubsiteDetail(t.Context(), site.ID, 0)
 		require.NoError(t, err)
-		require.Len(t, adminDetail.Groups, 2)
-		assert.False(t, adminDetail.Groups[0].PlatformDisabled)
-		assert.Equal(t, "vip", adminDetail.Groups[1].GroupName)
-		assert.True(t, adminDetail.Groups[1].PlatformDisabled)
-		assert.True(t, adminDetail.Groups[1].Authorized)
+		require.Len(t, adminDetail.Groups, 1)
+		assert.Equal(t, "default", adminDetail.Groups[0].GroupName)
+		assert.Contains(t, adminDetail.PlatformGroupRatios, "default")
+		assert.NotContains(t, adminDetail.PlatformGroupRatios, "vip")
+		assertQuotes(t, map[string]float64{"default": 2.2})
+		memberQuotes, err := GetSubsiteQuotes(t.Context(), site.ID, member.Id)
+		require.NoError(t, err)
+		assert.NotContains(t, memberQuotes, "vip")
+
+		_, err = PreviewSubsiteQuoteImpact(t.Context(), site.ID, []SubsiteGroup{other})
+		require.ErrorIs(t, err, ErrSubsiteInvalid)
+		for _, platform := range []bool{false, true} {
+			err := MutateSubsite(t.Context(), site.ID, owner.Id, !platform, "groups_update", site.ID, func(tx *gorm.DB, locked *Subsite) error {
+				return UpdateSubsiteGroups(tx, locked, []SubsiteGroup{other}, platform)
+			})
+			require.ErrorIs(t, err, ErrSubsiteInvalid)
+		}
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsable))
+		assertQuotes(t, map[string]float64{"default": 2.2, "vip": 1})
+		memberQuotes, err = GetSubsiteQuotes(t.Context(), site.ID, member.Id)
+		require.NoError(t, err)
+		assert.Equal(t, 1.5, memberQuotes["vip"].UserRatio)
 	})
 
 	// 授权方调价和撤权使用相同的预览与保存语义，旧客户端的零售价不会覆盖默认值。
@@ -2759,17 +2784,17 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	require.NoError(t, err)
 	assert.Empty(t, impact)
 	save(true, group)
-	assertQuotes(map[string]float64{"default": 1.5, "vip": 1})
+	assertQuotes(t, map[string]float64{"default": 1.5, "vip": 1})
 	other.Authorized = false
 	impact, err = PreviewSubsiteQuoteImpact(ctx, site.ID, []SubsiteGroup{other})
 	require.NoError(t, err)
 	require.Len(t, impact, 1)
 	assert.True(t, impact[0].WillDisable)
 	save(true, other)
-	assertQuotes(map[string]float64{"default": 1.5})
+	assertQuotes(t, map[string]float64{"default": 1.5})
 	other.Authorized = true
 	save(true, other)
-	assertQuotes(map[string]float64{"default": 1.5, "vip": 1})
+	assertQuotes(t, map[string]float64{"default": 1.5, "vip": 1})
 
 	const retailRatio = 6.0
 	group.RetailRatio, group.DisplayName, group.Enabled = retailRatio, "Retail listing", false
@@ -2782,13 +2807,13 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	require.NotNil(t, detail.Groups[1].OwnerConfigured)
 	assert.True(t, *detail.Groups[0].OwnerConfigured)
 	assert.False(t, *detail.Groups[1].OwnerConfigured)
-	assertQuotes(map[string]float64{"vip": 1})
+	assertQuotes(t, map[string]float64{"vip": 1})
 	group.Enabled = true
 	save(false, group)
-	assertQuotes(map[string]float64{"default": retailRatio, "vip": 1})
+	assertQuotes(t, map[string]float64{"default": retailRatio, "vip": 1})
 	group.RetailRatio, group.Enabled, group.BaseRatio = 1.8, false, 1.8
 	save(true, group)
-	assertQuotes(map[string]float64{"default": retailRatio, "vip": 1})
+	assertQuotes(t, map[string]float64{"default": retailRatio, "vip": 1})
 	stale := group
 	stale.Revision = 1
 	stale.RetailRatio = 1
@@ -2798,20 +2823,24 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 		return UpdateSubsiteGroups(tx, lockedSite, []SubsiteGroup{stale}, true)
 	})
 	require.ErrorIs(t, err, ErrSubsiteConflict)
-	assertQuotes(map[string]float64{"default": retailRatio, "vip": 1})
+	assertQuotes(t, map[string]float64{"default": retailRatio, "vip": 1})
 	group.RetailRatio = retailRatio
 	save(false, group)
 	group.Enabled, group.Authorized = true, false
 	save(true, group)
 	group.Authorized = true
 	save(true, group)
-	assertQuotes(map[string]float64{"vip": 1})
+	assertQuotes(t, map[string]float64{"vip": 1})
 
 	t.Run("verified domain preserves owner delisting and platform revocation", func(t *testing.T) {
 		const raw = `{"default":3,"vip":2,"svip":0.4,"auto":1,"free":0,"internal":2}`
+		const usable = `{"default":"Default","vip":"VIP","svip":"SVIP","auto":"Auto","free":"Free"}`
 		previous := ratio_setting.GroupRatio2JSONString()
+		previousUsable := setting.UserUsableGroups2JSONString()
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(raw))
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(usable))
 		t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previous)) })
+		t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsable)) })
 
 		tx := db.Begin()
 		require.NoError(t, tx.Error)
@@ -2819,7 +2848,7 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 		locked, err := LockSubsite(tx, site.ID)
 		require.NoError(t, err)
 		require.NoError(t, tx.Save(&Option{Key: "GroupRatio", Value: raw}).Error)
-		require.NoError(t, tx.Save(&Option{Key: "UserUsableGroups", Value: `{"default":"Default","vip":"VIP","svip":"SVIP","auto":"Auto","free":"Free"}`}).Error)
+		require.NoError(t, tx.Save(&Option{Key: "UserUsableGroups", Value: usable}).Error)
 		other.Authorized = false
 		require.NoError(t, UpdateSubsiteGroups(tx, locked, []SubsiteGroup{other}, true))
 		for range 2 {
