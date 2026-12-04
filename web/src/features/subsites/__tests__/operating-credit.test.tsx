@@ -26,6 +26,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import type { Subsite } from '../api'
+import { AdminSubsiteRedeemCodes } from '../components/admin-operating-data'
 import { SubsiteOperatingCredit } from '../components/operating-credit'
 
 const site: Subsite = {
@@ -51,6 +52,64 @@ const site: Subsite = {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+it('shows all issued codes and their funding without offering owner actions to administrators', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/admin/subsites/7/redeem-codes/summary') {
+      return {
+        data: {
+          success: true,
+          data: [
+            { kind: '', status: 'used', total: 45 },
+            { kind: 'bonus', status: 'revoked', total: 8 },
+          ],
+        },
+      }
+    }
+    if (url !== '/api/admin/subsites/7/redeem-codes') {
+      throw new Error('Unexpected request')
+    }
+    const bonus = config?.params?.kind === 'bonus'
+    return {
+      data: {
+        success: true,
+        data: {
+          page: 1,
+          page_size: 20,
+          total: 1,
+          items: [
+            {
+              id: 2,
+              operation_id: 1,
+              quota: 100,
+              used_by: 0,
+              expires_at: 0,
+              owner_id: 11,
+              source: bonus ? 'bonus' : 'commission',
+              status: 'unused',
+              remark: bonus ? 'bonus promotion' : 'standard promotion',
+            },
+          ],
+        },
+      },
+    }
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <AdminSubsiteRedeemCodes site={site} />
+    </QueryClientProvider>
+  )
+  expect(await screen.findByText('53')).toBeVisible()
+  expect(await screen.findByText('standard promotion')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Create redemption codes' })
+  ).toBeNull()
+  await user.click(screen.getByRole('tab', { name: 'Bonus codes' }))
+  expect(await screen.findByText('bonus promotion')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Generate' })).toBeNull()
 })
 
 it('shows transfer and code history together with a separate create dialog', async () => {
@@ -99,6 +158,81 @@ it('shows transfer and code history together with a separate create dialog', asy
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(createButton).toBeVisible()
   expect(screen.getByRole('table')).toBeVisible()
+})
+
+it('copies selected owner codes in display order and opens remarks in details', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+    const page = config?.params?.p ?? 1
+    const rows =
+      page === 1
+        ? [
+            {
+              id: 21,
+              code: 'sample-unused',
+              status: 'unused',
+              remark: 'Partner campaign',
+            },
+            { id: 20, code: 'sample-used', status: 'used', used_by: 8 },
+            { id: 19, status: 'revoked' },
+          ]
+        : [{ id: 1, code: 'sample-next-page', status: 'unused' }]
+    return {
+      data: {
+        success: true,
+        data: {
+          items: rows.map((row) => ({
+            operation_id: 4,
+            quota: 100,
+            expires_at: 0,
+            ...row,
+          })),
+          total: 21,
+          page,
+          page_size: 20,
+        },
+      },
+    }
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SubsiteOperatingCredit site={site} />
+    </QueryClientProvider>
+  )
+
+  const table = within(await screen.findByRole('table'))
+  const headers = table
+    .getAllByRole('columnheader')
+    .map((header) => header.textContent)
+  expect(headers[headers.indexOf('Amount') + 1]).toBe('Redemption code')
+  expect(table.queryByText('Partner campaign')).toBeNull()
+  const first = table.getByRole('row', { name: /sample-unused/ })
+  const used = table.getByRole('row', { name: /sample-used/ })
+  const unavailable = within(
+    table.getByRole('row', { name: /Unavailable/ })
+  ).getByRole('checkbox')
+  await user.click(unavailable)
+  expect(unavailable).not.toBeChecked()
+  expect(
+    screen.getByRole('button', { name: 'Copy selected codes' })
+  ).toBeDisabled()
+  await user.click(within(used).getByRole('checkbox'))
+  await user.click(within(first).getByRole('checkbox'))
+  expect(table.getByRole('checkbox', { name: 'Select all' })).toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Copy selected codes' }))
+  await expect(navigator.clipboard.readText()).resolves.toBe(
+    'sample-unused\nsample-used'
+  )
+  await user.click(within(first).getByRole('button', { name: 'Details' }))
+  const details = within(await screen.findByRole('dialog'))
+  expect(details.getByText('Partner campaign')).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+  expect(await screen.findByText('sample-next-page')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Copy selected codes' })
+  ).toBeDisabled()
 })
 
 it.each(['standard', 'bonus'] as const)(
@@ -216,6 +350,14 @@ it.each(['standard', 'bonus'] as const)(
     )
     await expect(navigator.clipboard.readText()).resolves.toBe('code-a\ncode-b')
     if (kind === 'standard') {
+      const result = within(screen.getByRole('dialog', { name: title }))
+      const copySelected = result.getByRole('button', {
+        name: 'Copy selected codes',
+      })
+      expect(copySelected).toBeDisabled()
+      await user.click(result.getByRole('checkbox', { name: 'code-b' }))
+      await user.click(copySelected)
+      await expect(navigator.clipboard.readText()).resolves.toBe('code-b')
       const done = screen.getByRole('button', { name: 'Done' })
       await waitFor(() => expect(done).toBeEnabled())
       await user.click(done)
