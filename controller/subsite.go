@@ -46,6 +46,8 @@ func subsiteError(c *gin.Context, err error) {
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This subsite has no approved opening application."))
 	case errors.Is(err, model.ErrSubsiteAddressReserved):
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This subsite address is temporarily reserved. Choose a different site identifier or try again later."))
+	case errors.Is(err, model.ErrSubsiteSlugInUse):
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This slug is already in use"))
 	case errors.Is(err, model.ErrTopUpQuotaLimitExceeded):
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Wallet quota limit exceeded"))
 	case errors.Is(err, model.ErrSubsiteInvalid), errors.Is(err, model.ErrSubsiteInvalidFinance), errors.Is(err, model.ErrSubsiteInsufficientQuota):
