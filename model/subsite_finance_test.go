@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/glebarez/sqlite"
@@ -2628,6 +2629,9 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	platforms := common.GroupPlatformMap
 	common.GroupPlatformMap = `{"default":"openai"}`
 	t.Cleanup(func() { common.GroupPlatformMap = platforms })
+	previousUsable := setting.UserUsableGroups2JSONString()
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP"}`))
+	t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsable)) })
 
 	legacyOwner := createRebateTestUser(t, "listing-legacy-owner", User{})
 	legacy := Subsite{ID: previousGroupSiteID, OwnerID: legacyOwner.Id, Name: "Legacy listing", Slug: "listing-legacy", Status: SubsiteActive, MaxMarkup: 3}
@@ -2696,6 +2700,25 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	assert.True(t, detail.Groups[0].Enabled)
 	assert.Equal(t, 2.2, detail.Groups[0].RetailRatio)
 
+	t.Run("platform disables an existing enabled group in owner pricing", func(t *testing.T) {
+		previousUsable := setting.UserUsableGroups2JSONString()
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default"}`))
+		t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsable)) })
+
+		ownerDetail, err := GetSubsiteDetail(t.Context(), site.ID, owner.Id)
+		require.NoError(t, err)
+		require.Len(t, ownerDetail.Groups, 1)
+		assert.Equal(t, "default", ownerDetail.Groups[0].GroupName)
+
+		adminDetail, err := GetSubsiteDetail(t.Context(), site.ID, 0)
+		require.NoError(t, err)
+		require.Len(t, adminDetail.Groups, 2)
+		assert.False(t, adminDetail.Groups[0].PlatformDisabled)
+		assert.Equal(t, "vip", adminDetail.Groups[1].GroupName)
+		assert.True(t, adminDetail.Groups[1].PlatformDisabled)
+		assert.True(t, adminDetail.Groups[1].Authorized)
+	})
+
 	// 授权方调价和撤权使用相同的预览与保存语义，旧客户端的零售价不会覆盖默认值。
 	group.BaseRatio = 1.5
 	impact, err := PreviewSubsiteQuoteImpact(ctx, site.ID, []SubsiteGroup{group})
@@ -2751,7 +2774,7 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 	assertQuotes(map[string]float64{"vip": 1})
 
 	t.Run("verified domain preserves owner delisting and platform revocation", func(t *testing.T) {
-		const raw = `{"default":3,"vip":2,"svip":0.4,"auto":1,"free":0}`
+		const raw = `{"default":3,"vip":2,"svip":0.4,"auto":1,"free":0,"internal":2}`
 		previous := ratio_setting.GroupRatio2JSONString()
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(raw))
 		t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previous)) })
@@ -2762,6 +2785,7 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 		locked, err := LockSubsite(tx, site.ID)
 		require.NoError(t, err)
 		require.NoError(t, tx.Save(&Option{Key: "GroupRatio", Value: raw}).Error)
+		require.NoError(t, tx.Save(&Option{Key: "UserUsableGroups", Value: `{"default":"Default","vip":"VIP","svip":"SVIP","auto":"Auto","free":"Free"}`}).Error)
 		other.Authorized = false
 		require.NoError(t, UpdateSubsiteGroups(tx, locked, []SubsiteGroup{other}, true))
 		for range 2 {

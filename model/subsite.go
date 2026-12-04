@@ -6,11 +6,13 @@ import (
 	"math"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 )
@@ -139,6 +141,7 @@ type SubsiteGroup struct {
 	Authorized         bool     `json:"authorized"`
 	OwnerConfigured    *bool    `json:"configured"`
 	Platform           string   `json:"platform,omitempty" gorm:"-"`
+	PlatformDisabled   bool     `json:"platform_disabled,omitempty" gorm:"-"`
 	CreateOnly         bool     `json:"create_only,omitempty" gorm:"-"`
 	CommissionEligible bool     `json:"commission_eligible" gorm:"-"`
 	RebateEligible     bool     `json:"rebate_eligible" gorm:"-"`
@@ -539,17 +542,27 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 		}
 		referralsEnabled = policy.referralsEnabled()
 	}
+	usableGroups := setting.GetUserUsableGroupsCopy()
 	for i := range detail.Groups {
 		group := &detail.Groups[i]
 		// 升级前的分组沿用现有上架状态，并在管理页作为已配置分组展示。
 		if group.OwnerConfigured == nil {
 			group.OwnerConfigured = new(true)
 		}
-		group.Platform = platforms[common.CurrentGroupName(group.GroupName)]
+		groupName := common.CurrentGroupName(group.GroupName)
+		group.Platform = platforms[groupName]
+		_, selectable := common.LookupRenamedGroup(groupName, func(name string) (string, bool) {
+			description, ok := usableGroups[name]
+			return description, ok
+		})
+		group.PlatformDisabled = groupName == "auto" || !selectable || !ratio_setting.ContainsGroupRatio(groupName)
 		available := site.Status == SubsiteActive && subsiteGroupHasPublicPrice(*group) && group.ProcurementRate != nil
 		group.CommissionEligible = available && site.CommissionBPS > 0
 		group.RebateEligible = available && referralsEnabled &&
-			matchesRebateGroup(common.CurrentGroupName(group.GroupName), referralRequirements.RebateGroups)
+			matchesRebateGroup(groupName, referralRequirements.RebateGroups)
+	}
+	if ownerID > 0 {
+		detail.Groups = slices.DeleteFunc(detail.Groups, func(group SubsiteGroup) bool { return group.PlatformDisabled })
 	}
 	return detail, nil
 }
