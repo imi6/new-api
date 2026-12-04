@@ -193,6 +193,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/rankings":                  accessTokenAnyRule,
 	"GET /api/group-health":              accessTokenAnyRule,
 	"GET /api/group-health/intelligence": accessTokenAnyRule,
+	"GET /api/group-health/models":       accessTokenAnyRule,
 	"GET /api/telegram-bot/config":       accessTokenSessionRule,
 	"PUT /api/telegram-bot/config":       accessTokenSessionRule,
 	"GET /api/telegram-bot/trial/config": accessTokenSessionRule,
