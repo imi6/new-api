@@ -41,7 +41,11 @@ const freeApplicationsNotice =
   'Users who meet the free application threshold can still apply.'
 const automaticApprovalLabel = 'Automatically approve subsite applications'
 
-function renderPolicy(minimumPaidQuota: number, fundingEnabled?: boolean) {
+function renderPolicy(
+  minimumPaidQuota: number,
+  fundingEnabled?: boolean,
+  defaultMixedRebates?: boolean
+) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
       success: true,
@@ -54,6 +58,7 @@ function renderPolicy(minimumPaidQuota: number, fundingEnabled?: boolean) {
               fee_quota: 0,
               version: 0,
               platform_funding_enabled: fundingEnabled,
+              default_mixed_rebates: defaultMixedRebates,
             }
           : {
               scope: 'subsite.application_fee',
@@ -162,7 +167,7 @@ it.each([
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith(
         feePath,
-        `{"application_enabled":true,"automatic_approval":true,"version":0,"enabled":true,"minimum_paid_quota":${storedThreshold},"fee_quota":94000000,"default_mixed_rebates":false}`,
+        `{"application_enabled":true,"automatic_approval":true,"version":0,"enabled":true,"minimum_paid_quota":${storedThreshold},"fee_quota":94000000,"default_mixed_rebates":true}`,
         {
           headers: {
             'Content-Type': 'application/json',
@@ -177,7 +182,7 @@ it.each([
 it('allows administrators to configure approval and combined rebates independently of the application fee', async () => {
   vi.stubGlobal('crypto', webcrypto)
   const user = userEvent.setup()
-  renderPolicy(0)
+  renderPolicy(0, undefined, false)
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
