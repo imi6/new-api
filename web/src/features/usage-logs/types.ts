@@ -200,6 +200,14 @@ export type RequestPluginAdminStep = {
 }
 
 export interface LogOtherData {
+  subsite_code_issuance?: {
+    site_id: number
+    batch_id: number
+    count: number
+    unit_quota: number
+    source: 'platform' | 'commission'
+    commission_units?: number
+  }
   admin_info?: {
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]

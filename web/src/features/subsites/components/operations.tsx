@@ -74,10 +74,12 @@ export function SubsiteUsers({
   siteId,
   groups,
   readOnly,
+  admin = false,
 }: {
   siteId: number
   groups: SubsiteGroup[]
   readOnly: boolean
+  admin?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -93,12 +95,16 @@ export function SubsiteUsers({
   const params = {
     p: pagination.pageIndex + 1,
     page_size: pagination.pageSize,
-    username,
   }
   const list = useQuery({
-    queryKey: subsiteKeys.users(siteId, params),
-    queryFn: ({ signal }) => subsites.users(siteId, params, signal),
-    placeholderData: keepPreviousData,
+    queryKey: admin
+      ? subsiteKeys.adminUsers(siteId, { ...params, keyword: username })
+      : subsiteKeys.users(siteId, { ...params, username }),
+    queryFn: ({ signal }) =>
+      admin
+        ? subsites.adminUsers(siteId, { ...params, keyword: username }, signal)
+        : subsites.users(siteId, { ...params, username }, signal),
+    placeholderData: admin ? undefined : keepPreviousData,
   })
   const changeStatus = useMutation({
     mutationFn: async (target: SubsiteUser) => {
@@ -119,6 +125,7 @@ export function SubsiteUsers({
   })
   const statusLabel =
     statusTarget?.status === 1 ? t('Disable user') : t('Enable user')
+  const searchLabel = admin ? t('Search by exact user ID or username') : t('Username')
   const resetEmail = useMutation({
     mutationFn: async (target: SubsiteUser) => {
       const proof = await verification.authorize(
@@ -156,10 +163,11 @@ export function SubsiteUsers({
           }}
         >
           <Input
+            type={admin ? 'search' : 'text'}
             value={search}
             onChange={(event) => setSearch(event.currentTarget.value)}
-            placeholder={t('Username')}
-            aria-label={t('Username')}
+            placeholder={searchLabel}
+            aria-label={searchLabel}
           />
           <Button type='submit' variant='outline'>
             {t('Search')}
@@ -173,6 +181,7 @@ export function SubsiteUsers({
             pagination={pagination}
             onPaginationChange={setPagination}
             busy={list.isFetching}
+            emptyContent={admin ? t('No Users Found') : undefined}
             columns={[
               { id: 'id', header: t('User ID'), cell: (row) => row.id },
               {
@@ -275,7 +284,7 @@ export function SubsiteUsers({
                     >
                       {t('API Keys')}
                     </Button>
-                    {!readOnly && (
+                    {!admin && !readOnly && (
                       <Button
                         size='sm'
                         variant='outline'
@@ -285,7 +294,7 @@ export function SubsiteUsers({
                         {row.status === 1 ? t('Disable') : t('Enable')}
                       </Button>
                     )}
-                    {!readOnly && row.status === 1 && (
+                    {!admin && !readOnly && row.status === 1 && (
                       <Button
                         size='sm'
                         variant='outline'
@@ -315,7 +324,8 @@ export function SubsiteUsers({
             siteId={siteId}
             userId={manage.id}
             groups={groups}
-            readOnly={readOnly}
+            readOnly={admin || readOnly}
+            admin={admin}
           />
         )}
       </Dialog>
@@ -331,7 +341,8 @@ export function SubsiteUsers({
           <SubsiteUserKeys
             siteId={siteId}
             userId={keyUser.id}
-            readOnly={readOnly}
+            readOnly={admin || readOnly}
+            admin={admin}
           />
         )}
       </Dialog>
@@ -368,10 +379,12 @@ function SubsiteUserKeys({
   siteId,
   userId,
   readOnly,
+  admin,
 }: {
   siteId: number
   userId: number
   readOnly: boolean
+  admin: boolean
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -382,9 +395,9 @@ function SubsiteUserKeys({
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
   const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
   const list = useQuery({
-    queryKey: subsiteKeys.userKeys(siteId, userId, params),
-    queryFn: ({ signal }) => subsites.userKeys(siteId, userId, params, signal),
-    placeholderData: keepPreviousData,
+    queryKey: subsiteKeys.userKeys(siteId, userId, params, admin),
+    queryFn: ({ signal }) => subsites.userKeys(siteId, userId, params, signal, admin),
+    placeholderData: admin ? undefined : keepPreviousData,
   })
   const disable = useMutation({
     mutationFn: async (tokenId: number) => {
@@ -468,17 +481,19 @@ function UserGroupList({
   userId,
   groups,
   readOnly,
+  admin,
 }: {
   siteId: number
   userId: number
   groups: SubsiteGroup[]
   readOnly: boolean
+  admin: boolean
 }) {
   const { t, i18n } = useTranslation()
   const [search, setSearch] = useState('')
   const result = useQuery({
-    queryKey: subsiteKeys.userGroups(siteId, userId),
-    queryFn: ({ signal }) => subsites.userGroups(siteId, userId, signal),
+    queryKey: subsiteKeys.userGroups(siteId, userId, admin),
+    queryFn: ({ signal }) => subsites.userGroups(siteId, userId, signal, admin),
   })
   if (result.isPending) return <LoadingState />
   if (result.isError) {
@@ -660,7 +675,7 @@ function UserGroupForm({
   )
 }
 
-export function SubsiteOrders({ siteId }: { siteId: number }) {
+export function SubsiteOrders({ siteId, admin = false }: { siteId: number; admin?: boolean }) {
   const { t, i18n } = useTranslation()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
   const [filters, setFilters] = useState({
@@ -681,9 +696,9 @@ export function SubsiteOrders({ siteId }: { siteId: number }) {
     refunded: t('Refunded'),
   }
   const list = useQuery({
-    queryKey: subsiteKeys.orders(siteId, params),
-    queryFn: ({ signal }) => subsites.orders(siteId, params, signal),
-    placeholderData: keepPreviousData,
+    queryKey: subsiteKeys.orders(siteId, params, admin),
+    queryFn: ({ signal }) => subsites.orders(siteId, params, signal, admin),
+    placeholderData: admin ? undefined : keepPreviousData,
   })
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (

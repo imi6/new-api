@@ -31,6 +31,7 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { BulletinDialog } from '@/features/bulletins/components/bulletin-dialog'
 import { BulletinFormDialog } from '@/features/bulletins/components/bulletin-form-dialog'
 import {
   BULLETIN_NOTIFY_LABEL_KEYS,
@@ -44,23 +45,28 @@ import { SubsiteTable } from './subsite-table'
 
 export function SubsiteAnnouncements({
   siteId,
-  readOnly,
+  readOnly: siteReadOnly,
+  admin = false,
 }: {
   siteId: number
   readOnly: boolean
+  admin?: boolean
 }) {
   const { t } = useTranslation()
+  const readOnly = siteReadOnly || admin
   const client = useQueryClient()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
   const [editing, setEditing] = useState<{
     item: ManagedBulletin | null
   } | null>(null)
   const [deleting, setDeleting] = useState<ManagedBulletin | null>(null)
+  const [viewing, setViewing] = useState<ManagedBulletin | null>(null)
   const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
   const list = useQuery({
-    queryKey: subsiteKeys.announcements(siteId, params),
-    queryFn: ({ signal }) => subsites.announcements(siteId, params, signal),
-    placeholderData: keepPreviousData,
+    queryKey: subsiteKeys.announcements(siteId, params, admin),
+    queryFn: ({ signal }) =>
+      subsites.announcements(siteId, params, signal, admin),
+    placeholderData: admin ? undefined : keepPreviousData,
   })
   const remove = useMutation({
     mutationFn: (id: number) => subsites.removeAnnouncement(siteId, id),
@@ -113,7 +119,16 @@ export function SubsiteAnnouncements({
                 id: 'actions',
                 header: t('Actions'),
                 cell: (row) =>
-                  !readOnly && (
+                  readOnly ? (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      disabled={list.isPlaceholderData}
+                      onClick={() => setViewing(row)}
+                    >
+                      {t('View')}
+                    </Button>
+                  ) : (
                     <div className='flex flex-wrap gap-1'>
                       <Button
                         size='sm'
@@ -138,6 +153,34 @@ export function SubsiteAnnouncements({
           />
         )}
       </CardContent>
+      {viewing && (
+        <BulletinDialog
+          open
+          item={{
+            title: viewing.title,
+            content: viewing.content,
+            shownAt: viewing.published_at,
+          }}
+          onDismiss={() => setViewing(null)}
+          onConfirm={() => setViewing(null)}
+          confirmLabel={t('Close')}
+        >
+          <dl className='grid gap-2 text-sm sm:grid-cols-3'>
+            <div>
+              <dt>{t('Pinned')}</dt>
+              <dd>{viewing.pinned ? t('Yes') : t('No')}</dd>
+            </div>
+            <div>
+              <dt>{t('Start time')}</dt>
+              <dd>{viewing.starts_at ? formatTimestamp(viewing.starts_at) : '—'}</dd>
+            </div>
+            <div>
+              <dt>{t('End time')}</dt>
+              <dd>{viewing.ends_at ? formatTimestamp(viewing.ends_at) : '—'}</dd>
+            </div>
+          </dl>
+        </BulletinDialog>
+      )}
       {editing && (
         <BulletinFormDialog
           open

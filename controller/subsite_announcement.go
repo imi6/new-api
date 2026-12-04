@@ -13,6 +13,18 @@ func ListOwnedSubsiteAnnouncements(c *gin.Context) {
 	}
 }
 
+func AdminListSubsiteAnnouncements(c *gin.Context) {
+	if siteID := subsiteParam(c, "id"); siteID > 0 {
+		listSubsiteRows[model.Announcement](c, model.DB.Where("site_id = ?", siteID))
+	}
+}
+
+func AdminListSubsiteNotices(c *gin.Context) {
+	if siteID := subsiteParam(c, "id"); siteID > 0 {
+		listSubsiteRows[model.SubsiteNotice](c, model.DB.Where("site_id = ?", siteID))
+	}
+}
+
 func SaveOwnedSubsiteAnnouncement(c *gin.Context) {
 	siteID := subsiteParam(c, "id")
 	if siteID == 0 {

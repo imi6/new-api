@@ -517,6 +517,36 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, 1, quota)
 			}
 			require.NoError(t, RevokeSubsiteRedeemCode(site.ID, owner.Id, codes[1].ID))
+			t.Run("owner-code-list", func(t *testing.T) {
+				page := &common.PageInfo{Page: 1, PageSize: 1}
+				for i, status := range []string{"revoked", "used"} {
+					page.Page = i + 1
+					rows, total, err := ListOwnedSubsiteRedeemCodes(t.Context(), site.ID, owner.Id, "standard", page)
+					require.NoError(t, err)
+					require.EqualValues(t, 2, total)
+					require.Len(t, rows, 1)
+					assert.Equal(t, codes[1-i].Code, rows[0].Code)
+					assert.Equal(t, status, rows[0].Status)
+					assert.Equal(t, owner.Id, rows[0].OwnerID)
+					assert.Equal(t, "platform", rows[0].Source)
+					assert.Positive(t, rows[0].CreatedAt)
+				}
+				page.Page = 1
+				rows, total, err := ListOwnedSubsiteRedeemCodes(t.Context(), site.ID, member.Id, "standard", page)
+				require.NoError(t, err)
+				assert.Zero(t, total)
+				assert.Empty(t, rows)
+
+				// 历史随机码无法由批次重建时仍返回详情，避免给站长显示错误原码。
+				record := db.Model(&SubsiteRedeemCode{}).Where("id = ?", codes[1].ID)
+				require.NoError(t, record.Update("code_hash", strings.Repeat("0", 64)).Error)
+				rows, _, err = ListOwnedSubsiteRedeemCodes(t.Context(), site.ID, owner.Id, "standard", page)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				assert.Empty(t, rows[0].Code)
+				assert.Equal(t, "customer reward", rows[0].Remark)
+				require.NoError(t, record.Update("code_hash", codes[1].CodeHash).Error)
+			})
 			require.NoError(t, db.First(&owner, owner.Id).Error)
 			assert.Equal(t, 30, owner.Quota)
 			expiresAt := common.GetTimestamp() + 3600

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -82,14 +83,15 @@ type Log struct {
 
 // don't use iota, avoid change log type value
 const (
-	LogTypeUnknown = 0
-	LogTypeTopup   = 1
-	LogTypeConsume = 2
-	LogTypeManage  = 3
-	LogTypeSystem  = 4
-	LogTypeError   = 5
-	LogTypeRefund  = 6
-	LogTypeLogin   = 7
+	LogTypeUnknown             = 0
+	LogTypeTopup               = 1
+	LogTypeConsume             = 2
+	LogTypeManage              = 3
+	LogTypeSystem              = 4
+	LogTypeError               = 5
+	LogTypeRefund              = 6
+	LogTypeLogin               = 7
+	LogTypeSubsiteCodeIssuance = 8
 )
 
 func ensureLogRequestId(log *Log) {
@@ -563,19 +565,7 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 }
 
 func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB)
-	if err != nil {
-		return nil, 0, err
-	}
-	err = tx.Model(&Log{}).Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
-	order := "logs.created_at desc, logs.id desc"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = clickHouseLogOrder("logs.")
-	}
-	err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
+	logs, total, err = usageLogPage(filter, 0, startIdx, num)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -632,21 +622,15 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 const logSearchCountLimit = 10000
 
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
-	if err != nil {
-		return nil, 0, err
+	if userId <= 0 {
+		return []*Log{}, 0, nil
 	}
-	err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
+	logs, total, err = usageLogPage(filter, userId, startIdx, num)
 	if err != nil {
-		common.SysError(common.LogText("failed to count user logs: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to query logs")
-	}
-	order := "logs.id desc"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = clickHouseLogOrder("logs.")
-	}
-	err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
-	if err != nil {
+		var message *common.Message
+		if errors.As(err, &message) {
+			return nil, 0, message
+		}
 		common.SysError(common.LogText("failed to search user logs: %s", err.Error()))
 		return nil, 0, common.NewMessage("Failed to query logs")
 	}
@@ -658,20 +642,14 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 	return logs, total, err
 }
 
-// StreamAllLogs calls fn with each log matching filter, newest first, as an
-// administrator with role sees it. Rows are read one at a time, so an export
-// never holds the whole result in memory.
+// StreamAllLogs 按管理员可见范围分批导出日志。
 func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log) error) error {
-	tx, err := filter.apply(LOG_DB.WithContext(ctx))
-	if err != nil {
-		return err
-	}
 	visibility := logOtherVisibilityAdmin
 	if role >= common.RoleRootUser {
 		visibility = logOtherVisibilityRoot
 	}
 	channelNames := make(map[int]string)
-	return streamLogs(tx, true, filter.SiteID == nil || *filter.SiteID > 0, func(log *Log) error {
+	return streamUsageLogs(ctx, 0, filter, true, func(log *Log) error {
 		if log.ChannelId != 0 {
 			name, ok := channelNames[log.ChannelId]
 			if !ok {
@@ -690,18 +668,83 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 // StreamUserLogs is StreamAllLogs for one user's own logs, shaped like the
 // user log list.
 func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*Log) error) error {
-	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ?", userId))
-	if err != nil {
-		return err
-	}
 	count := 0
-	return streamLogs(tx, false, filter.SiteID == nil || *filter.SiteID > 0, func(log *Log) error {
+	return streamUsageLogs(ctx, userId, filter, false, func(log *Log) error {
 		count++
 		log.Id = count
 		log.ChannelName = ""
 		log.Other = formatLogOtherJSON(log.Other, logOtherVisibilityUser)
 		return fn(log)
 	})
+}
+
+// streamUsageLogs 按时间合并日志库记录与主库发码批次，同一秒内优先输出日志库记录。
+func streamUsageLogs(ctx context.Context, userID int, filter LogFilter, admin bool, fn func(*Log) error) error {
+	tx := LOG_DB.WithContext(ctx)
+	if !admin {
+		tx = tx.Where("logs.user_id = ?", userID)
+	}
+	tx, err := filter.apply(tx)
+	if err != nil {
+		return err
+	}
+	var codeQuery *gorm.DB
+	if admin || userID > 0 {
+		codeQuery, err = subsiteCodeUsageQuery(ctx, userID, filter)
+		if err != nil {
+			return err
+		}
+	}
+	const batchSize = 256
+	var codes []*Log
+	if codeQuery != nil {
+		codes, err = readSubsiteCodeUsageLogs(codeQuery.Session(&gorm.Session{}), 0, batchSize)
+		if err != nil {
+			return err
+		}
+	}
+	reconcile := filter.SiteID == nil || *filter.SiteID > 0
+	if len(codes) == 0 {
+		if filter.Type == LogTypeSubsiteCodeIssuance {
+			return nil
+		}
+		return streamLogs(tx, admin, reconcile, fn)
+	}
+
+	more := len(codes) == batchSize
+	emitCodesBefore := func(native *Log) error {
+		for len(codes) > 0 && (native == nil || codes[0].CreatedAt > native.CreatedAt) {
+			code := codes[0]
+			codes = codes[1:]
+			// 用户视图会重新编号，写出前保存原始批次游标。
+			createdAt, batchID := code.CreatedAt, -code.Id
+			if err := fn(code); err != nil {
+				return err
+			}
+			if len(codes) == 0 && more {
+				nextPage := codeQuery.Session(&gorm.Session{}).Where(
+					"(op.created_at < ? OR (op.created_at = ? AND op.id < ?))", createdAt, createdAt, batchID)
+				codes, err = readSubsiteCodeUsageLogs(nextPage, 0, batchSize)
+				if err != nil {
+					return err
+				}
+				more = len(codes) == batchSize
+			}
+		}
+		return nil
+	}
+	if filter.Type != LogTypeSubsiteCodeIssuance {
+		err = streamLogs(tx, true, reconcile, func(log *Log) error {
+			if err := emitCodesBefore(log); err != nil {
+				return err
+			}
+			return fn(log)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return emitCodesBefore(nil)
 }
 
 func streamLogs(tx *gorm.DB, byTime, reconcile bool, fn func(*Log) error) error {
@@ -713,8 +756,8 @@ func streamLogs(tx *gorm.DB, byTime, reconcile bool, fn func(*Log) error) error 
 	} else if byTime {
 		order = "logs.created_at desc, logs.id desc"
 	}
-	if reconcile && !clickHouse {
-		// 同库部署可仅使用一个连接。每页读取后归还连接，再查结算账本。
+	if (reconcile || byTime) && !clickHouse {
+		// 同库部署可仅使用一个连接。先归还连接，再查结算账本或下一页发码记录。
 		var last *Log
 		for {
 			page := tx.Session(&gorm.Session{}).Model(&Log{}).Order(order).Limit(batchSize)
@@ -733,8 +776,10 @@ func streamLogs(tx *gorm.DB, byTime, reconcile bool, fn func(*Log) error) error 
 				cursor := *logs[len(logs)-1]
 				last = &cursor
 			}
-			if err := refreshSubsiteLogSettlements(logs); err != nil {
-				return err
+			if reconcile {
+				if err := refreshSubsiteLogSettlements(logs); err != nil {
+					return err
+				}
 			}
 			for _, log := range logs {
 				if err := fn(log); err != nil {
@@ -798,6 +843,9 @@ type UserLogScope struct {
 }
 
 func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, scope ...UserLogScope) (stat Stat, err error) {
+	if logType == LogTypeSubsiteCodeIssuance {
+		return stat, nil
+	}
 	tx := LOG_DB.Table("logs")
 
 	// 为rpm和tpm创建单独的查询

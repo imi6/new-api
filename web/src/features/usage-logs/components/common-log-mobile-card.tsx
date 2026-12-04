@@ -33,7 +33,12 @@ import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
 import { getLogCacheWriteTokens } from '../lib/cache-hit-rate'
-import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
+import {
+  formatModelName,
+  formatSubsiteCodeIssuance,
+  logTokenName,
+  parseLogOther,
+} from '../lib/format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -69,6 +74,7 @@ export function CommonLogMobileCard<TData>(props: {
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
   const other = parseLogOther(log.other)
+  const issuance = formatSubsiteCodeIssuance(log, other, t)
   const displayable = isDisplayableLogType(log.type)
   const timing = isTimingLogType(log.type)
   const model = formatModelName(log)
@@ -86,8 +92,8 @@ export function CommonLogMobileCard<TData>(props: {
     },
     cost: {
       label: t('Cost'),
-      value: formatLogQuota(log.quota),
-      visible: displayable && props.cells.has('quota'),
+      value: issuance?.debit ?? formatLogQuota(log.quota),
+      visible: (displayable || !!issuance) && props.cells.has('quota'),
     },
     time: {
       label: t('Time'),
