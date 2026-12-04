@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,6 +17,87 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGetGroupHealthModelsUsesVisibleEnabledRoutes(t *testing.T) {
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	previousRedis, previousUsable := common.RedisEnabled, setting.UserUsableGroups2JSONString()
+	previousRatios := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.RedisEnabled = previousRedis
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsable))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousRatios))
+	})
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","auto":"Auto","down":"Down","unlisted":"Unlisted","other-site":"Other site"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"other-site":1}`))
+	channels := []model.Channel{
+		{Name: "first", Group: "default", Status: common.ChannelStatusEnabled, Models: "model-z,model-a"},
+		{Name: "second", Group: "default", Status: common.ChannelStatusEnabled, Models: "model-z"},
+		{Name: "down", Group: "default,down", Status: common.ChannelStatusAutoDisabled, Models: "disabled-model"},
+		{Name: "unlisted", Group: "unlisted", Status: common.ChannelStatusManuallyDisabled, Models: "unlisted-model"},
+		{Name: "hidden", Group: "hidden,auto", Status: common.ChannelStatusEnabled, Models: "hidden-model"},
+		{Name: "other site", Group: "other-site", Status: common.ChannelStatusEnabled, Models: "other-site-model"},
+	}
+	for i := range channels {
+		channel := &channels[i]
+		require.NoError(t, db.Create(channel).Error)
+		require.NoError(t, channel.AddAbilities(db))
+	}
+	// 渠道已经停用但能力表尚未更新时，模型也不能出现在列表中。
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", channels[2].Id).Update("enabled", true).Error)
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteGroup{}, &model.SubsiteSupplyGroup{}, &model.SubsiteSupplyAccount{}, &model.SubsiteSupplyMembership{}))
+	sites := []model.Subsite{
+		{OwnerID: 1, Slug: "first", Name: "First", Status: model.SubsiteActive},
+		{OwnerID: 2, Slug: "second", Name: "Second", Status: model.SubsiteActive},
+	}
+	require.NoError(t, db.Create(&sites).Error)
+	offers := []model.SubsiteGroup{
+		{SiteID: sites[0].ID, GroupName: "default", Enabled: true, Authorized: true, BaseRatio: 1, RetailRatio: 1},
+		{SiteID: sites[1].ID, GroupName: "other-site", Enabled: true, Authorized: true, BaseRatio: 1, RetailRatio: 1},
+	}
+	require.NoError(t, db.Create(&offers).Error)
+
+	for _, tc := range []struct {
+		name  string
+		site  *model.Subsite
+		group string
+		want  []string
+	}{
+		{name: "public", group: "default", want: []string{"model-a", "model-z"}},
+		{name: "automatically disabled", group: "down", want: []string{}},
+		{name: "manually disabled", group: "unlisted"},
+		{name: "hidden", group: "hidden"},
+		{name: "auto", group: "auto"},
+		{name: "missing"},
+		{name: "authorized subsite group", site: &sites[0], group: "default", want: []string{"model-a", "model-z"}},
+		{name: "group authorized for another subsite", site: &sites[0], group: "other-site"},
+		{name: "same group on its own subsite", site: &sites[1], group: "other-site", want: []string{"other-site-model"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(response)
+			query := url.Values{"group": {tc.group}}
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/api/group-health/models?"+query.Encode(), nil)
+			if tc.site != nil {
+				ctx.Request = ctx.Request.WithContext(model.WithSubsiteRequest(ctx.Request.Context(), model.SubsiteRequest{Site: tc.site}))
+			}
+			GetGroupHealthModels(ctx)
+			result := decodeAPIResponse(t, response)
+			if tc.want == nil {
+				assert.False(t, result.Success)
+				assert.Equal(t, "Invalid parameters", result.Message)
+				return
+			}
+			require.True(t, result.Success, result.Message)
+			var names []string
+			require.NoError(t, common.Unmarshal(result.Data, &names))
+			assert.Equal(t, tc.want, names)
+		})
+	}
+}
 
 func TestUserGroupHealthPermissionsAndCachedSummary(t *testing.T) {
 	previousDB, previousLogDB := model.DB, model.LOG_DB
