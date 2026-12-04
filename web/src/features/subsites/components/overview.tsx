@@ -67,7 +67,7 @@ export function SubsiteOverviewPanel(props: {
   )
 }
 
-function SubsiteUsageOverview({
+export function SubsiteUsageOverview({
   summary,
 }: {
   summary: Awaited<ReturnType<typeof subsites.ownerOverview>>
