@@ -69,6 +69,7 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		apiRouter.GET("/rankings", middleware.HeaderNavModuleAuth("rankings"), controller.GetRankings)
 		apiRouter.GET("/group-health", middleware.HeaderNavModuleAuth(middleware.HeaderNavModuleGroupHealth), controller.GetGroupHealth)
+		apiRouter.GET("/group-health/models", middleware.DisableCache(), middleware.HeaderNavModuleAuth(middleware.HeaderNavModuleGroupHealth), controller.GetGroupHealthModels)
 		// 主站可按导航设置接收访客申请，分站申请必须归属本站的已登录用户。
 		partnerRoute := apiRouter.Group("/partner")
 		{

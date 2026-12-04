@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   GroupHealthRange,
@@ -30,6 +31,17 @@ export async function getGroupHealth(
 ): Promise<GroupHealthResponse> {
   const res = await api.get('/api/group-health', { params: { range } })
   return res.data
+}
+
+export async function getGroupHealthModels(
+  group: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const res = await api.get<{ success: boolean; data: string[] }>(
+    '/api/group-health/models',
+    { params: { group }, signal, disableDuplicate: true }
+  )
+  return requireServerSuccess(res.data).data
 }
 
 export async function getUserGroupHealth(): Promise<UserGroupHealthResponse> {
