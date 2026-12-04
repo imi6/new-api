@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -132,13 +133,13 @@ func checkSubsiteGroupRevision(proposal, stored SubsiteGroup) error {
 	return nil
 }
 
-// EnsureSubsitePlatformGroupsTx 为已验证域名补齐平台分组。调用方持有分站锁，已有记录保留人工设置。
+// EnsureSubsitePlatformGroupsTx 为已验证域名补齐平台可选分组。调用方持有分站锁，已有记录保留人工设置。
 func EnsureSubsitePlatformGroupsTx(tx *gorm.DB, site *Subsite) error {
 	aliases, err := lockGroupRenameAliases(tx)
 	if err != nil {
 		return err
 	}
-	options, err := loadGroupRenameOptionValues(tx, "GroupRatio", "group_ratio_setting.group_ratio")
+	options, err := loadGroupRenameOptionValues(tx, "GroupRatio", "group_ratio_setting.group_ratio", "UserUsableGroups")
 	if err != nil {
 		return err
 	}
@@ -150,6 +151,18 @@ func EnsureSubsitePlatformGroupsTx(tx *gorm.DB, site *Subsite) error {
 	} else {
 		ratios = ratio_setting.GetGroupRatioCopy()
 	}
+	var usableGroups map[string]string
+	if raw := options["UserUsableGroups"]; raw != "" {
+		if err := common.UnmarshalJsonStr(raw, &usableGroups); err != nil {
+			return err
+		}
+	} else {
+		usableGroups = setting.GetUserUsableGroupsCopy()
+	}
+	selectable := make(map[string]struct{}, len(usableGroups))
+	for name := range usableGroups {
+		selectable[aliases.LiveNameOf(name)] = struct{}{}
+	}
 	var existing []string
 	if err := tx.Model(&SubsiteGroup{}).Where("site_id = ?", site.ID).Pluck("group_name", &existing).Error; err != nil {
 		return err
@@ -160,7 +173,7 @@ func EnsureSubsitePlatformGroupsTx(tx *gorm.DB, site *Subsite) error {
 	var groups []SubsiteGroup
 	for _, name := range slices.Sorted(maps.Keys(ratios)) {
 		ratio := ratios[name]
-		if name == "" || name == "auto" || aliases.ReservesName(name) || !validSubsiteRatio(ratio) ||
+		if _, ok := selectable[name]; !ok || name == "" || name == "auto" || aliases.ReservesName(name) || !validSubsiteRatio(ratio) ||
 			utf8.RuneCountInString(name) > 191 || strings.ContainsRune(name, 0) {
 			continue
 		}

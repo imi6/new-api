@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -560,10 +561,14 @@ func TestSubsiteBrandModelPlazaDescription(t *testing.T) {
 
 func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
 	ready := service.SubsiteDomainReadiness{DNSVerified: true, CNAMEReady: true, HTTPSReady: true, RoutingReady: true}
-	const groupRatios = `{"default":1,"pro":0.4,"auto":1}`
+	const groupRatios = `{"default":1,"pro":0.4,"auto":1,"internal":2}`
+	const usableGroups = `{"default":"Default","pro":"Pro","auto":"Auto"}`
 	previousRatios := ratio_setting.GroupRatio2JSONString()
+	previousUsable := setting.UserUsableGroups2JSONString()
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(groupRatios))
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousRatios)) })
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(usableGroups))
+	t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsable)) })
 	dialects := []struct {
 		name, env string
 		typ       common.DatabaseType
@@ -590,6 +595,7 @@ func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
 			require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteGroup{}, &model.SubsiteAudit{}, &model.Option{},
 				&model.SubsiteSupplyGroup{}, &model.SubsiteSupplyAccount{}, &model.SubsiteSupplyMembership{}))
 			require.NoError(t, db.Save(&model.Option{Key: "GroupRatio", Value: groupRatios}).Error)
+			require.NoError(t, db.Save(&model.Option{Key: "UserUsableGroups", Value: usableGroups}).Error)
 			versionQuery := "SELECT version()"
 			if dialect.typ == common.DatabaseTypeSQLite {
 				versionQuery = "SELECT sqlite_version()"
@@ -613,7 +619,7 @@ func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
 				{name: "active site activates verified domain", siteStatus: model.SubsiteActive, domainStatus: model.SubsitePending, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsiteActive, autoActivated: true},
 				{name: "DNS setup check leaves activation and retry schedule untouched", siteStatus: model.SubsiteActive, domainStatus: model.SubsitePending, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsitePending, dnsOnly: true},
 				{name: "failed routing schedules a bounded activation retry", siteStatus: model.SubsiteActive, domainStatus: model.SubsitePending, probeNotReady: true, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsitePending, retryActivation: true},
-				{name: "first verified domain opens pending site and lists all priced groups", siteStatus: model.SubsitePending, domainStatus: model.SubsitePending, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsiteActive, autoActivated: true, opensSite: true},
+				{name: "first verified domain opens pending site and lists selectable priced groups", siteStatus: model.SubsitePending, domainStatus: model.SubsitePending, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsiteActive, autoActivated: true, opensSite: true},
 				{name: "verified active domain opens a pending site on manual recheck", siteStatus: model.SubsitePending, domainStatus: model.SubsiteActive, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsiteActive, opensSite: true},
 				{name: "pending site retries first certificate before opening", siteStatus: model.SubsitePending, domainStatus: model.SubsitePending, probeNotReady: true, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsitePending, retryActivation: true},
 				{name: "DNS check alone cannot open a pending site", siteStatus: model.SubsitePending, domainStatus: model.SubsitePending, wantHTTP: http.StatusOK, wantDomainStatus: model.SubsitePending, dnsOnly: true},
