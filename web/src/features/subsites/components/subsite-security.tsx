@@ -133,13 +133,15 @@ const oauthFields = {
 export function SubsiteSecurityPanel({
   siteId,
   readOnly,
+  admin = false,
 }: {
   siteId: number
   readOnly: boolean
+  admin?: boolean
 }) {
   const security = useQuery({
-    queryKey: subsiteKeys.security(siteId),
-    queryFn: ({ signal }) => subsites.ownerSecurity(siteId, signal),
+    queryKey: subsiteKeys.security(siteId, admin),
+    queryFn: ({ signal }) => subsites.security(siteId, signal, admin),
   })
   if (security.isPending) return <LoadingState />
   if (security.isError) {
@@ -148,7 +150,7 @@ export function SubsiteSecurityPanel({
   return (
     <SubsiteSecurityForm
       siteId={siteId}
-      readOnly={readOnly}
+      readOnly={readOnly || admin}
       config={security.data}
     />
   )
@@ -259,7 +261,11 @@ function SubsiteSecurityForm({
   return (
     <>
       <Form {...form}>
-        <form onSubmit={form.handleSubmit(() => save.mutate())}>
+        <form
+          onSubmit={form.handleSubmit(() => {
+            if (!readOnly) save.mutate()
+          })}
+        >
           <fieldset className='grid min-w-0 gap-4' disabled={disabled}>
             <Card role='region' aria-labelledby={`${sectionId}-captcha`}>
               <CardHeader>
@@ -535,7 +541,7 @@ function SubsiteSecurityForm({
                   </div>
                 )}
               </CardContent>
-              {config.mail_mode !== 'off' && (
+              {!readOnly && config.mail_mode !== 'off' && (
                 <CardFooter>
                   <Button
                     type='button'
@@ -548,11 +554,13 @@ function SubsiteSecurityForm({
                 </CardFooter>
               )}
             </Card>
-            <div>
-              <Button type='submit' disabled={!form.formState.isDirty}>
-                {t('Save changes')}
-              </Button>
-            </div>
+            {!readOnly && (
+              <div>
+                <Button type='submit' disabled={!form.formState.isDirty}>
+                  {t('Save changes')}
+                </Button>
+              </div>
+            )}
           </fieldset>
         </form>
       </Form>

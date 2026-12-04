@@ -65,6 +65,27 @@ const withdrawalConfig: AffiliateCashConfig = {
 
 afterEach(() => vi.restoreAllMocks())
 
+it('shows effective withdrawal rules to the administrator without a withdrawal form', async () => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data: path === '/api/admin/subsites/7/withdrawals/config'
+        ? { ...withdrawalConfig, fee_mode: 'percent', fee_percent: '0.5' }
+        : { items: [], total: 0, page: 1, page_size: 20 },
+    },
+  }))
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SubsiteWithdrawals site={site} admin />
+    </QueryClientProvider>
+  )
+  expect(await screen.findByText('Ethereum')).toBeVisible()
+  expect(screen.getByText('0.5%')).toBeVisible()
+  expect(screen.getByText('1 U')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Review withdrawal' })).toBeNull()
+  expect(get.mock.calls.every(([url]) => url.startsWith('/api/admin/subsites/7/'))).toBe(true)
+})
+
 it.each([
   ['suspended', true],
   ['closed', true],

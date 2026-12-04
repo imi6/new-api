@@ -78,6 +78,7 @@ import type { UsageLog } from '../../data/schema'
 import { getLogCacheWriteTokens } from '../../lib/cache-hit-rate'
 import {
   parseLogOther,
+  formatSubsiteCodeIssuance,
   getParamOverrideActionLabel,
   parseAuditLine,
   decodeBillingExprB64,
@@ -541,6 +542,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
+  const issuance = formatSubsiteCodeIssuance(props.log, other, t)
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -819,6 +821,18 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
         </div>
+
+        {issuance && (
+          <DetailSection label={t('Subsite code issuance')}>
+            {issuance.fields.map((field) => (
+              <DetailRow
+                key={field.label}
+                label={field.label}
+                value={field.value}
+              />
+            ))}
+          </DetailSection>
+        )}
 
         {/* Request conversion (admin only, not for refund) */}
         {showConversion && (
@@ -1467,7 +1481,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Content */}
-        {details && (
+        {details && !issuance && (
           <div className='space-y-1.5'>
             <Label className='text-xs font-semibold'>{t('Content')}</Label>
             <div className='bg-muted/30 relative min-w-0 overflow-hidden rounded-md border p-2.5'>

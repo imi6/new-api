@@ -235,6 +235,20 @@ func subsiteParam(c *gin.Context, name string) int {
 	return id
 }
 
+// 管理员读站长数据时从数据库取站长归属，保留实际登录人的会话身份。
+func adminSubsiteReadOwner(c *gin.Context, siteID int) (int, bool) {
+	var site model.Subsite
+	if err := model.DB.WithContext(c.Request.Context()).Select("owner_id").Where("id = ?", siteID).Take(&site).Error; err != nil {
+		subsiteError(c, err)
+		return 0, false
+	}
+	if site.OwnerID <= 0 {
+		subsiteError(c, model.ErrSubsiteInvalid)
+		return 0, false
+	}
+	return site.OwnerID, true
+}
+
 func AdminReviewSubsiteApplication(c *gin.Context) {
 	id := subsiteParam(c, "id")
 	if id == 0 {

@@ -25,7 +25,7 @@ import { api } from '@/lib/api'
 import type { SubsiteSecurity } from '../api'
 import { SubsiteSecurityPanel } from '../components/subsite-security'
 
-it('groups the loaded security controls into three named sections', async () => {
+it.each([false, true])('shows the security settings with admin view %s', async (admin) => {
   const config: SubsiteSecurity = {
     turnstile_mode: 'off',
     turnstile_site_key: '',
@@ -38,13 +38,13 @@ it('groups the loaded security controls into three named sections', async () => 
     mail_account: '',
     mail_password_configured: false,
   }
-  vi.spyOn(api, 'get').mockResolvedValue({
+  const request = vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: config },
   })
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <SubsiteSecurityPanel siteId={7} readOnly={false} />
+      <SubsiteSecurityPanel siteId={7} readOnly={false} admin={admin} />
     </QueryClientProvider>
   )
 
@@ -65,8 +65,14 @@ it('groups the loaded security controls into three named sections', async () => 
   expect(
     within(smtp).getByRole('combobox', { name: 'SMTP' })
   ).toHaveTextContent('Inherit platform settings')
-  expect(
-    within(smtp).getByRole('button', { name: 'Send test email' })
-  ).toBeEnabled()
-  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  if (admin) {
+    expect(request).toHaveBeenCalledWith('/api/admin/subsites/7/security', expect.anything())
+    expect(within(smtp).getByRole('combobox', { name: 'SMTP' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Send test email' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+  } else {
+    expect(request).toHaveBeenCalledWith('/api/subsites/7/owner/security', expect.anything())
+    expect(within(smtp).getByRole('button', { name: 'Send test email' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  }
 })

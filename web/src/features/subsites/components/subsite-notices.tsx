@@ -21,24 +21,38 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { formatTimestamp } from '@/lib/format'
 
 import { subsiteKeys, subsites } from '../api'
 import { SubsiteTable } from './subsite-table'
 
-export function SubsiteNoticePanel({ userId }: { userId: number }) {
+export function SubsiteNoticePanel(
+  props: { userId: number } | { siteId: number }
+) {
   const { t } = useTranslation()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 })
   const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
   const notices = useQuery({
-    queryKey: subsiteKeys.notices(userId, params),
-    queryFn: ({ signal }) => subsites.notices(params, signal),
-    placeholderData: keepPreviousData,
+    queryKey:
+      'siteId' in props
+        ? subsiteKeys.adminNotices(props.siteId, params)
+        : subsiteKeys.notices(props.userId, params),
+    queryFn: ({ signal }) =>
+      subsites.notices(
+        params,
+        signal,
+        'siteId' in props ? props.siteId : undefined
+      ),
+    placeholderData: 'siteId' in props ? undefined : keepPreviousData,
     refetchOnWindowFocus: true,
     meta: { errorToast: false, errorRedirect: false },
   })
-  if (notices.isPending || (notices.isSuccess && !notices.data.total)) {
+  if (
+    'userId' in props &&
+    (notices.isPending || (notices.isSuccess && !notices.data.total))
+  ) {
     return null
   }
 
@@ -63,6 +77,7 @@ export function SubsiteNoticePanel({ userId }: { userId: number }) {
         <CardTitle>{t('Subsite notifications')}</CardTitle>
       </CardHeader>
       <CardContent>
+        {notices.isPending && <LoadingState />}
         {notices.isError && (
           <ErrorState onRetry={() => void notices.refetch()} />
         )}

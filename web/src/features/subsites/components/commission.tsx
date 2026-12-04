@@ -34,6 +34,10 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { formatTimestamp } from '@/lib/format'
 
+import {
+  adminOperatingReports,
+  type CommissionEntry,
+} from '../admin-operating-api'
 import { subsites, subsiteKeys, type Subsite } from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
 import { SubsiteTable } from './subsite-table'
@@ -50,7 +54,13 @@ const transferSchema = z.object({
     ),
 })
 
-export function SubsiteCommissionPanel({ site }: { site: Subsite }) {
+export function SubsiteCommissionPanel({
+  site,
+  admin = false,
+}: {
+  site: Subsite
+  admin?: boolean
+}) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const verification = useSubsiteVerification()
@@ -60,16 +70,25 @@ export function SubsiteCommissionPanel({ site }: { site: Subsite }) {
   })
   const retry = useRef<{ amount_units: number; reference: string } | null>(null)
   const commission = useQuery({
-    queryKey: subsiteKeys.commission(site.id),
-    queryFn: ({ signal }) => subsites.ownerCommission(site.id, signal),
+    queryKey: admin
+      ? adminOperatingReports.key(site.id, 'commission')
+      : subsiteKeys.commission(site.id),
+    queryFn: ({ signal }) =>
+      admin
+        ? adminOperatingReports.commission(site.id, signal)
+        : subsites.ownerCommission(site.id, signal),
   })
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
   const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
   const entries = useQuery({
-    queryKey: subsiteKeys.commissionEntries(site.id, params),
+    queryKey: admin
+      ? adminOperatingReports.key(site.id, 'commission/entries', params)
+      : subsiteKeys.commissionEntries(site.id, params),
     queryFn: ({ signal }) =>
-      subsites.commissionEntries(site.id, params, signal),
-    enabled: commission.isSuccess,
+      admin
+        ? adminOperatingReports.commissionEntries(site.id, params, signal)
+        : subsites.commissionEntries(site.id, params, signal),
+    enabled: admin || commission.isSuccess,
   })
   const transfer = useMutation({
     mutationFn: async ({ amount }: z.infer<typeof transferSchema>) => {
@@ -130,6 +149,11 @@ export function SubsiteCommissionPanel({ site }: { site: Subsite }) {
         )}
         {summary && (
           <>
+            {admin && (
+              <p className='text-muted-foreground text-sm'>
+                {t('Current owner ID')} · {site.owner_id}
+              </p>
+            )}
             <dl className='grid grid-cols-2 gap-4 sm:grid-cols-5'>
               {[
                 [t('Available commission'), summary.available_units],
@@ -146,30 +170,32 @@ export function SubsiteCommissionPanel({ site }: { site: Subsite }) {
                 </div>
               ))}
             </dl>
-            {site.status === 'active' && summary.available_units > 0 && (
-              <Form {...form}>
-                <form
-                  className='flex flex-wrap items-end gap-3'
-                  onSubmit={form.handleSubmit((input) =>
-                    transfer.mutate(input)
-                  )}
-                >
-                  <TextField
-                    control={form.control}
-                    name='amount'
-                    label={t('Amount in USD')}
-                    disabled={transfer.isPending}
-                    required
-                  />
-                  <Button type='submit' disabled={transfer.isPending}>
-                    {t('Transfer to platform balance')}
-                  </Button>
-                </form>
-              </Form>
-            )}
+            {!admin &&
+              site.status === 'active' &&
+              summary.available_units > 0 && (
+                <Form {...form}>
+                  <form
+                    className='flex flex-wrap items-end gap-3'
+                    onSubmit={form.handleSubmit((input) =>
+                      transfer.mutate(input)
+                    )}
+                  >
+                    <TextField
+                      control={form.control}
+                      name='amount'
+                      label={t('Amount in USD')}
+                      disabled={transfer.isPending}
+                      required
+                    />
+                    <Button type='submit' disabled={transfer.isPending}>
+                      {t('Transfer to platform balance')}
+                    </Button>
+                  </form>
+                </Form>
+              )}
           </>
         )}
-        {summary && (
+        {(admin || summary) && (
           <section className='grid min-w-0 gap-3'>
             <h4 className='font-semibold'>{t('Commission entries')}</h4>
             {entries.isPending && <LoadingState />}
@@ -177,12 +203,22 @@ export function SubsiteCommissionPanel({ site }: { site: Subsite }) {
               <ErrorState onRetry={() => void entries.refetch()} />
             )}
             {entries.isSuccess && (
-              <SubsiteTable
+              <SubsiteTable<CommissionEntry>
                 page={entries.data}
                 pagination={pagination}
                 onPaginationChange={setPagination}
                 busy={entries.isFetching}
                 columns={[
+                  ...(admin
+                    ? [
+                        {
+                          id: 'owner',
+                          header: t('Owner user ID'),
+                          cell: (row: { owner_id?: number; id: number }) =>
+                            row.owner_id || '—',
+                        },
+                      ]
+                    : []),
                   {
                     id: 'reference',
                     header: t('Reference'),

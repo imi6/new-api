@@ -78,7 +78,9 @@ export function SubsiteBrandForm(props: { site: Subsite; readOnly: boolean }) {
         <Form {...form}>
           <form
             className='grid gap-4'
-            onSubmit={form.handleSubmit((input) => update.mutate(input))}
+            onSubmit={form.handleSubmit((input) => {
+              if (!props.readOnly) update.mutate(input)
+            })}
           >
             <fieldset
               disabled={props.readOnly || update.isPending}
@@ -118,16 +120,18 @@ export function SubsiteBrandForm(props: { site: Subsite; readOnly: boolean }) {
                 name='model_plaza_description'
                 render={({ field }) => (
                   <FormItem>
-                    <Tabs defaultValue='edit'>
+                    <Tabs defaultValue={props.readOnly ? 'preview' : 'edit'}>
                       <FormLabel>
                         {t('Model Square pricing description')}
                       </FormLabel>
-                      <TabsList>
-                        <TabsTrigger value='edit'>{t('Edit')}</TabsTrigger>
-                        <TabsTrigger value='preview'>
-                          {t('Preview')}
-                        </TabsTrigger>
-                      </TabsList>
+                      {!props.readOnly && (
+                        <TabsList>
+                          <TabsTrigger value='edit'>{t('Edit')}</TabsTrigger>
+                          <TabsTrigger value='preview'>
+                            {t('Preview')}
+                          </TabsTrigger>
+                        </TabsList>
+                      )}
                       <TabsContent value='edit'>
                         <FormControl>
                           <Textarea
@@ -171,11 +175,13 @@ export function SubsiteBrandForm(props: { site: Subsite; readOnly: boolean }) {
                   </FormItem>
                 )}
               />
-              <div>
-                <Button type='submit' disabled={!form.formState.isDirty}>
-                  {t('Save changes')}
-                </Button>
-              </div>
+              {!props.readOnly && (
+                <div>
+                  <Button type='submit' disabled={!form.formState.isDirty}>
+                    {t('Save changes')}
+                  </Button>
+                </div>
+              )}
             </fieldset>
           </form>
         </Form>
