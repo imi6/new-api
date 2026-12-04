@@ -281,6 +281,15 @@ export function DataTableRowActions<TData>({
             <ArrowRightLeft size={16} />
           </DropdownMenuShortcut>
         </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={isRealKeyLoading}
+          onClick={() => openResolvedKeyDialog(apiKey, 'magpie-import')}
+        >
+          {t('Import to Magpie')}
+          <DropdownMenuShortcut>
+            <ExternalLink size={16} />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
         {showIntelligenceTest && (
           <DropdownMenuItem
             onClick={() => intelligenceTest.openDialog(apiKey.id)}
