@@ -67,7 +67,7 @@ func readSubsiteApplicationFeeSettings(tx *gorm.DB) (SubsiteApplicationFeeSettin
 		settings.AutomaticApproval = new(true)
 	}
 	if settings.DefaultMixedRebates == nil {
-		settings.DefaultMixedRebates = new(false)
+		settings.DefaultMixedRebates = new(true)
 	}
 	if settings.Version == nil {
 		settings.Version = new(int64)

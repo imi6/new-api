@@ -731,7 +731,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			defaultSettings, err := GetSubsiteApplicationFeeSettings(ctx)
 			require.NoError(t, err)
 			require.NotNil(t, defaultSettings.DefaultMixedRebates)
-			assert.False(t, *defaultSettings.DefaultMixedRebates)
+			assert.True(t, *defaultSettings.DefaultMixedRebates)
 			applicant := createRebateTestUser(t, "applicant", User{Quota: 15, UnpaidQuotaBalance: 2})
 			// 历史支付本金和兑换码到账同时计入门槛，赠送额度不计入。
 			require.NoError(t, db.Model(historical).Update("user_id", applicant.Id).Error)
@@ -863,6 +863,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			applicationPolicy, err := GetSubsiteApplicationFeeSettings(ctx)
 			require.NoError(t, err)
 			applicationPolicy.ApplicationEnabled = new(false)
+			applicationPolicy.DefaultMixedRebates = new(false)
 			applicationPolicy.FeeQuota = 6
 			require.NoError(t, SaveSubsiteApplicationFeeSettings(ctx, owner.Id, applicationPolicy))
 			stalePolicy := applicationPolicy
@@ -2104,6 +2105,7 @@ func verifySubsitePlatformRebates(t *testing.T, db *gorm.DB) {
 	for scenarioIndex, scenario := range []struct {
 		name            string
 		rate            *int
+		totalBudget     int
 		ownerQuota      int
 		unpaidQuota     int
 		confirmedUnits  int64
@@ -2114,8 +2116,9 @@ func verifySubsitePlatformRebates(t *testing.T, db *gorm.DB) {
 		expectFallback  bool
 		verifyRefund    bool
 	}{
-		{name: "inherits the main rate without a sale margin", grantQuota: 100},
+		{name: "inherits the main rate without a budget or procurement multiplier", grantQuota: 100},
 		{name: "a lower site rate is fully platform funded", rate: new(800), grantQuota: 80},
+		{name: "an optional total budget still limits grants", rate: new(1000), totalBudget: 60, grantQuota: 60},
 		{name: "uses commission first and restores both sources on refund", rate: new(1100), ownerQuota: 7, unpaidQuota: 1,
 			confirmedUnits: 4 * SubsiteMoneyScale, grantQuota: 110, platformDebit: 6, commissionDebit: 4 * SubsiteMoneyScale, verifyRefund: true},
 		{name: "insufficient available funds fall back without a partial debit", rate: new(1100), ownerQuota: 5, unpaidQuota: 1,
@@ -2135,18 +2138,36 @@ func verifySubsitePlatformRebates(t *testing.T, db *gorm.DB) {
 			require.NoError(t, db.Create(&site).Error)
 			suffix := fmt.Sprint(site.ID)
 			inviter := createRebateTestUser(t, "rebate-inviter-"+suffix, User{HomeSiteID: site.ID})
-			invitee := createRebateTestUser(t, "rebate-invitee-"+suffix, User{HomeSiteID: site.ID, InviterId: inviter.Id})
-			require.NoError(t, SaveSubsiteRewardPolicy(site.ID, owner.Id, SubsiteRewardPolicy{
-				ConsumeRebateDailyLimit: 200, ConsumeRebateTotalLimit: 200,
+			if scenario.totalBudget > 0 {
+				require.NoError(t, SaveSubsiteRewardPolicy(site.ID, owner.Id, SubsiteRewardPolicy{
+					ConsumeRebateTotalLimit: scenario.totalBudget,
+				}))
+			}
+			var inviterID int
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				locked, err := LockSubsite(tx, site.ID)
+				if err != nil {
+					return err
+				}
+				inviterID, err = resolveSubsiteInviterTx(tx, locked, inviter.AffCode)
+				return err
 			}))
+			require.Equal(t, inviter.Id, inviterID)
+			invitee := createRebateTestUser(t, "rebate-invitee-"+suffix, User{HomeSiteID: site.ID, InviterId: inviterID})
 			settings, err := GetOwnedSubsiteReferralSettings(ctx, site.ID, owner.Id)
 			require.NoError(t, err)
+			assert.True(t, settings.Authorized)
 			assert.True(t, settings.Enabled)
 			assert.Equal(t, 1000, settings.BaseRateBPS)
+			if scenario.totalBudget == 0 {
+				assert.Zero(t, settings.Version)
+			}
 			if scenario.rate != nil {
-				require.NoError(t, UpdateOwnedSubsiteReferral(ctx, site.ID, owner.Id, 0, SubsiteReferralUpdate{
+				update := SubsiteReferralUpdate{
 					Enabled: new(true), RateBPS: scenario.rate, Version: settings.Version,
-				}))
+				}
+				require.NoError(t, UpdateOwnedSubsiteReferral(ctx, site.ID, owner.Id, 0, update))
+				require.ErrorIs(t, UpdateOwnedSubsiteReferral(ctx, site.ID, owner.Id, 0, update), ErrSubsiteConflict)
 			}
 			if scenario.confirmedUnits > 0 {
 				require.NoError(t, db.Create(&SubsiteCommissionEntry{
@@ -2183,10 +2204,15 @@ func verifySubsitePlatformRebates(t *testing.T, db *gorm.DB) {
 				require.NoError(t, err)
 				assert.Equal(t, 1200, benefits.EffectiveRateBPS)
 			}
-			require.NoError(t, SettleSubsiteQuota(SubsiteUsageSettlement{
+			usage := SubsiteUsageSettlement{
 				SiteID: site.ID, UserID: invitee.Id, Reference: reference, Quota: paidQuota, GroupName: "default",
-				FloorUnits: paidQuota * SubsiteMoneyScale, ProcurementUnits: paidQuota * SubsiteMoneyScale, CommissionEligible: true,
-			}))
+				FloorUnits: paidQuota * SubsiteMoneyScale,
+			}
+			if scenario.rate != nil {
+				usage.ProcurementUnits = paidQuota * SubsiteMoneyScale
+				usage.CommissionEligible = true
+			}
+			require.NoError(t, SettleSubsiteQuota(usage))
 			if payment.ClearedAt == 0 {
 				_, err := GetSubsiteCommissionSummary(site.ID, owner.Id)
 				require.NoError(t, err)
@@ -2214,6 +2240,14 @@ func verifySubsitePlatformRebates(t *testing.T, db *gorm.DB) {
 				assert.EqualValues(t, 1, fallbacks)
 			} else {
 				assert.Zero(t, fallbacks)
+			}
+			if scenario.rate == nil {
+				require.NoError(t, CorrectSubsiteUsage(ctx, site.ID, owner.Id, SubsiteUsageCorrection{
+					Reference: reference, Evidence: "partial-platform-rebate-reversal", RemainingQuota: paidQuota / 2,
+				}))
+				wallet, err := GetSubsiteWallet(site.ID, inviter.Id)
+				require.NoError(t, err)
+				assert.Equal(t, scenario.grantQuota/2, wallet.Available)
 			}
 			if !scenario.verifyRefund {
 				return
