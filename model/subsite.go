@@ -556,8 +556,8 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 			return description, ok
 		})
 		group.PlatformDisabled = groupName == "auto" || !selectable || !ratio_setting.ContainsGroupRatio(groupName)
-		available := site.Status == SubsiteActive && subsiteGroupHasPublicPrice(*group) && group.ProcurementRate != nil
-		group.CommissionEligible = available && site.CommissionBPS > 0
+		available := site.Status == SubsiteActive && subsiteGroupHasPublicPrice(*group)
+		group.CommissionEligible = available && group.ProcurementRate != nil && site.CommissionBPS > 0
 		group.RebateEligible = available && referralsEnabled &&
 			matchesRebateGroup(groupName, referralRequirements.RebateGroups)
 	}
