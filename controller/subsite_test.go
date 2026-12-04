@@ -315,6 +315,55 @@ func TestClosedSubsiteWithdrawalSwitchCanChangeIndependently(t *testing.T) {
 	}
 }
 
+func TestStatusHidesPlatformDocumentationOnSubsites(t *testing.T) {
+	const docsLink = "https://docs.platform.example/guide"
+	const navConfig = `{"docs":true,"pricing":{"enabled":false,"requireAuth":true}}`
+	settings := operation_setting.GetGeneralSetting()
+	previousDocs, previousOptions := settings.DocsLink, common.OptionMap
+	t.Cleanup(func() {
+		settings.DocsLink = previousDocs
+		common.OptionMap = previousOptions
+	})
+	settings.DocsLink = docsLink
+	common.OptionMap = map[string]string{"HeaderNavModules": navConfig}
+
+	for _, tt := range []struct {
+		name string
+		site *model.Subsite
+	}{
+		{name: "主站使用已配置文档", site: nil},
+		{name: "分站隐藏文档", site: &model.Subsite{ID: 1, Status: model.SubsiteActive}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+			if tt.site != nil {
+				c.Request = c.Request.WithContext(model.WithSubsiteRequest(c.Request.Context(), model.SubsiteRequest{
+					Site: tt.site, Host: "subsite.example",
+				}))
+			}
+			GetStatus(c)
+			require.Equal(t, http.StatusOK, response.Code)
+			var payload struct {
+				Data map[string]any `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
+			if tt.site == nil {
+				assert.Equal(t, docsLink, payload.Data["docs_link"])
+				assert.Equal(t, navConfig, payload.Data["HeaderNavModules"])
+				return
+			}
+			assert.NotContains(t, payload.Data, "docs_link")
+			assert.NotContains(t, response.Body.String(), docsLink)
+			assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+			nav, ok := payload.Data["HeaderNavModules"].(string)
+			require.True(t, ok)
+			assert.JSONEq(t, `{"docs":false,"pricing":{"enabled":false,"requireAuth":true}}`, nav)
+		})
+	}
+}
+
 func TestAdminSubsiteInvoicePolicyControlsPublicAvailability(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	previousDB := model.DB
