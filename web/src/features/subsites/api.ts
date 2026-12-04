@@ -207,6 +207,7 @@ export type SubsiteDetail = {
   opening_application_id?: number
   domains: SubsiteDomain[]
   groups: SubsiteGroup[]
+  platform_group_ratios?: Record<string, number>
   platform_funding_enabled: boolean
   cname_target?: string
   cname_claim_enabled?: boolean
