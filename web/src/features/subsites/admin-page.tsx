@@ -249,7 +249,7 @@ export function SubsiteManagement() {
             void sites.refetch()
           }}
           title={selectedSite?.name}
-          contentClassName='sm:max-w-3xl'
+          contentClassName='sm:max-w-6xl'
         >
           {selectedSite && (
             <AdminSiteDetail

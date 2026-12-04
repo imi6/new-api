@@ -18,8 +18,10 @@ import { SubsiteTicketManagement } from '..'
 const ticketPath = '/api/subsites/7/owner/tickets'
 const client = new QueryClient()
 
-function renderWorkspace(active: boolean) {
-  useAuthStore.getState().auth.setUser({ id: 11, username: 'owner', role: 1 })
+function renderWorkspace(active: boolean, inspection = false) {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 11, username: 'viewer', role: inspection ? 100 : 1 })
   const root = createRootRoute()
   const router = createRouter({
     routeTree: root.addChildren([
@@ -30,7 +32,11 @@ function renderWorkspace(active: boolean) {
   return render(
     <QueryClientProvider client={client}>
       <RouterContextProvider router={router}>
-        <SubsiteTicketManagement siteId={7} active={active} />
+        <SubsiteTicketManagement
+          siteId={7}
+          active={active}
+          inspection={inspection}
+        />
       </RouterContextProvider>
     </QueryClientProvider>
   )
@@ -79,4 +85,52 @@ it('工单接口返回 404 时立即显示原因，再次获取成功时显示�
   allowed = true
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('No support tickets yet')).toBeInTheDocument()
+})
+
+it('总管理员在分站详情中只读查看该站工单和消息', async () => {
+  const ticket = {
+    id: 3,
+    site_id: 7,
+    user_id: 21,
+    status: 'open',
+    category: 'other',
+    created_at: 1700000000,
+  }
+  const base = '/api/support/admin/tickets'
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const data =
+      url === `${base}/3`
+        ? {
+            ticket,
+            messages: [
+              {
+                id: 4,
+                author_id: 21,
+                content: 'Site-specific message',
+                created_at: 1700000000,
+                attachments: [],
+              },
+            ],
+          }
+        : { items: [ticket], total: 1 }
+    return { data: { success: true, data } }
+  })
+  const post = vi.spyOn(api, 'post')
+  renderWorkspace(true, true)
+  await userEvent.click(await screen.findByRole('button', { name: 'View' }))
+  expect(await screen.findByText('Site-specific message')).toBeVisible()
+  expect(get).toHaveBeenCalledWith(
+    base,
+    expect.objectContaining({
+      params: expect.objectContaining({ site_id: '7' }),
+    })
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Close ticket' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Contact platform support' })
+  ).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+  post.mockRestore()
 })

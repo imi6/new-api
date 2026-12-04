@@ -95,6 +95,7 @@ const logTypeIcons: Record<string, typeof FilterHorizontalIcon> = {
   [LOG_TYPE_ENUM.ERROR]: Alert02Icon,
   [LOG_TYPE_ENUM.REFUND]: Undo02Icon,
   [LOG_TYPE_ENUM.LOGIN]: Login01Icon,
+  [LOG_TYPE_ENUM.SUBSITE_CODE_ISSUANCE]: Invoice01Icon,
 }
 
 type CommonLogDraft = {
@@ -352,7 +353,11 @@ export function CommonLogsFilterBar<TData>(
     'Only used to find historical logs. New records are available in Audit Logs.'
   )
 
-  const statsBar = <CommonLogsStats />
+  const statsBar =
+    searchState.logType ===
+    String(LOG_TYPE_ENUM.SUBSITE_CODE_ISSUANCE) ? null : (
+      <CommonLogsStats />
+    )
   const sensitiveToggle = (
     <Tooltip>
       <TooltipTrigger
