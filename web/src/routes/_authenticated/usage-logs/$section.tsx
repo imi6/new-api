@@ -26,7 +26,7 @@ import {
 } from '@/features/usage-logs/section-registry'
 import { statusQueryOptions } from '@/lib/status-query'
 
-const logTypeValues = ['0', '1', '2', '3', '4', '5', '6', '7'] as const
+const logTypeValues = ['0', '1', '2', '3', '4', '5', '6', '7', '8'] as const
 const logTypeSearchSchema = z
   .preprocess(
     (value) => {
