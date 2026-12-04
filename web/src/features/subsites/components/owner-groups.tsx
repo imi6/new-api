@@ -103,7 +103,7 @@ export function OwnerGroups(props: {
   const source = useMemo(
     () =>
       props.groups
-        .filter((group) => group.authorized)
+        .filter((group) => group.authorized && !group.platform_disabled)
         .map((group) => ({
           group,
           platform: apiKeyGroupPlatform(group.group_name, {
