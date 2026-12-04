@@ -52,6 +52,7 @@ interface TicketDetailDialogProps {
   userId: number
   admin: boolean
   siteId?: number
+  inspectionSiteId?: number
   onClose: () => void
 }
 
@@ -102,23 +103,28 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
         source.message_key === 'Support ticket not found' ||
         source.message === 'Support ticket not found'
     )
-  const detail = unavailable ? undefined : query.data
+  const inspecting = props.inspectionSiteId !== undefined
+  const wrongSite =
+    inspecting &&
+    query.data &&
+    query.data.ticket.site_id !== props.inspectionSiteId
+  const detail = unavailable || wrongSite ? undefined : query.data
   useVisibleTicketRead({
     userId: props.userId,
     ticketId: props.id,
-    enabled: !query.isError && !closeConfirm && !escalateConfirm,
+    enabled: !inspecting && !query.isError && !closeConfirm && !escalateConfirm,
     admin: props.admin,
     siteId: props.siteId,
     detail,
     container: messageLog,
   })
   useEffect(() => {
-    if (unavailable) {
+    if (unavailable && !inspecting) {
       void client.invalidateQueries({
         queryKey: ticketReminderKey(props.userId, props.admin, props.siteId),
       })
     }
-  }, [client, props.admin, props.siteId, props.userId, unavailable])
+  }, [client, props.admin, props.siteId, props.userId, unavailable, inspecting])
 
   return (
     <>
@@ -132,7 +138,7 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
         showCloseButton={!busy}
       >
         {query.isLoading && <LoadingState />}
-        {query.isError && !detail && (
+        {(query.isError || wrongSite) && !detail && (
           <ErrorState
             description={t('Failed to load')}
             onRetry={() => void query.refetch()}
@@ -158,42 +164,44 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
                   </span>
                 )}
               </div>
-              <div className='flex flex-wrap items-center gap-2'>
-                {props.siteId !== undefined &&
-                  detail.ticket.status !== 'closed' && (
+              {!inspecting && (
+                <div className='flex flex-wrap items-center gap-2'>
+                  {props.siteId !== undefined &&
+                    detail.ticket.status !== 'closed' && (
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        disabled={busy}
+                        onClick={() => setEscalateConfirm(true)}
+                      >
+                        {t('Transfer to platform support')}
+                      </Button>
+                    )}
+                  {detail.ticket.status !== 'closed' && (
                     <Button
                       type='button'
                       variant='outline'
                       size='sm'
                       disabled={busy}
-                      onClick={() => setEscalateConfirm(true)}
+                      onClick={() => setCloseConfirm(true)}
                     >
-                      {t('Transfer to platform support')}
+                      {t('Close ticket')}
                     </Button>
                   )}
-                {detail.ticket.status !== 'closed' && (
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    disabled={busy}
-                    onClick={() => setCloseConfirm(true)}
-                  >
-                    {t('Close ticket')}
-                  </Button>
-                )}
-                {props.admin && detail.ticket.status === 'closed' && (
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    disabled={busy}
-                    onClick={() => statusMutation.mutate('open')}
-                  >
-                    {t('Reopen ticket')}
-                  </Button>
-                )}
-              </div>
+                  {props.admin && detail.ticket.status === 'closed' && (
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      disabled={busy}
+                      onClick={() => statusMutation.mutate('open')}
+                    >
+                      {t('Reopen ticket')}
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
             <div
               ref={messageLog}
@@ -260,31 +268,33 @@ export function TicketDetailDialog(props: TicketDetailDialogProps) {
                 )
               })}
             </div>
-            {detail.ticket.status === 'closed' && (
+            {!inspecting && detail.ticket.status === 'closed' && (
               <p className='text-muted-foreground bg-muted/50 rounded-lg p-3 text-sm'>
                 {t(
                   'You cannot reply to a closed ticket. Support can reopen it if needed.'
                 )}
               </p>
             )}
-            <TicketComposer
-              allowImageOnly={props.siteId !== undefined}
-              disabled={
-                detail.ticket.status === 'closed' ||
-                statusMutation.isPending ||
-                escalate.isPending
-              }
-              submit={(payload) =>
-                props.siteId === undefined
-                  ? replyToTicket(props.admin, props.id, payload)
-                  : replyToTicket(true, props.id, payload, props.siteId)
-              }
-              onBusyChange={setReplyBusy}
-              onSuccess={async () => {
-                await client.invalidateQueries({ queryKey: rootKey })
-                toast.success(t('Reply sent'))
-              }}
-            />
+            {!inspecting && (
+              <TicketComposer
+                allowImageOnly={props.siteId !== undefined}
+                disabled={
+                  detail.ticket.status === 'closed' ||
+                  statusMutation.isPending ||
+                  escalate.isPending
+                }
+                submit={(payload) =>
+                  props.siteId === undefined
+                    ? replyToTicket(props.admin, props.id, payload)
+                    : replyToTicket(true, props.id, payload, props.siteId)
+                }
+                onBusyChange={setReplyBusy}
+                onSuccess={async () => {
+                  await client.invalidateQueries({ queryKey: rootKey })
+                  toast.success(t('Reply sent'))
+                }}
+              />
+            )}
           </div>
         )}
       </Dialog>

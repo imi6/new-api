@@ -1,10 +1,13 @@
 package model
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,8 +17,9 @@ import (
 )
 
 const (
-	SubsiteRedeemKindBonus = "bonus"
-	subsiteBonusCodePrefix = "bonus-"
+	SubsiteRedeemKindBonus  = "bonus"
+	subsiteBonusCodePrefix  = "bonus-"
+	maxSubsiteCodesPerBatch = 300
 )
 
 type SubsiteOperatingCredit struct {
@@ -47,6 +51,77 @@ type SubsiteRedeemCode struct {
 	UsedBy      int    `json:"used_by"`
 	UsedAt      int64  `json:"used_at,omitempty" gorm:"type:bigint;not null;default:0"`
 	Remark      string `json:"remark,omitempty" gorm:"size:200"`
+}
+
+type OwnedSubsiteRedeemCode struct {
+	SubsiteRedeemCode
+	OwnerID   int    `json:"owner_id,omitempty" gorm:"-"`
+	Source    string `json:"source,omitempty" gorm:"-"`
+	CreatedAt int64  `json:"created_at,omitempty" gorm:"-"`
+}
+
+func ListOwnedSubsiteRedeemCodes(ctx context.Context, siteID, ownerID int, kind string, page *common.PageInfo) ([]OwnedSubsiteRedeemCode, int64, error) {
+	if siteID <= 0 || ownerID <= 0 || page == nil || page.Page < 1 || page.Page > 1000000 || page.PageSize < 1 || page.PageSize > 100 {
+		return nil, 0, ErrSubsiteInvalid
+	}
+	db := DB.WithContext(ctx)
+	ownedSite := db.Model(&Subsite{}).Select("id").Where("id = ? AND owner_id = ?", siteID, ownerID)
+	query := db.Model(&SubsiteRedeemCode{}).Where("site_id IN (?)", ownedSite)
+	switch kind {
+	case "", "standard":
+		query = query.Where("(kind IS NULL OR kind = '')")
+	case SubsiteRedeemKindBonus:
+		query = query.Where("kind = ?", kind)
+	default:
+		return nil, 0, ErrSubsiteInvalid
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	rows := []OwnedSubsiteRedeemCode{}
+	if err := query.Order("id DESC").Offset(page.GetStartIdx()).Limit(page.GetPageSize()).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	if len(rows) == 0 || kind == SubsiteRedeemKindBonus {
+		return rows, total, nil
+	}
+
+	batches := make(map[int64]map[string]*OwnedSubsiteRedeemCode)
+	for i := range rows {
+		row := &rows[i]
+		if batches[row.OperationID] == nil {
+			batches[row.OperationID] = make(map[string]*OwnedSubsiteRedeemCode)
+		}
+		batches[row.OperationID][row.CodeHash] = row
+	}
+	var operations []SubsiteOperatingCredit
+	if err := db.Where("site_id IN (?) AND id IN ?", ownedSite, slices.Collect(maps.Keys(batches))).Find(&operations).Error; err != nil {
+		return nil, 0, err
+	}
+	for _, operation := range operations {
+		batch := batches[operation.ID]
+		for _, row := range batch {
+			row.OwnerID, row.Source, row.CreatedAt = operation.OwnerID, operation.Source, operation.CreatedAt
+		}
+		if operation.OwnerID != ownerID || operation.Count < 1 || operation.Count > maxSubsiteCodesPerBatch {
+			continue
+		}
+		// 批次可能跨页，按原始序号重建并核对哈希。历史记录缺少必要信息时保留空码。
+		for index := range operation.Count {
+			value := subsiteRedeemCodeValue(&operation, index)
+			hash := sha256.Sum256([]byte(value))
+			key := hex.EncodeToString(hash[:])
+			if row := batch[key]; row != nil {
+				row.Code = value
+				delete(batch, key)
+				if len(batch) == 0 {
+					break
+				}
+			}
+		}
+	}
+	return rows, total, nil
 }
 
 func (code *SubsiteRedeemCode) setCode(value string) {
@@ -111,7 +186,7 @@ func subsitePlatformQuotaDebitTx(tx *gorm.DB, userID, quota int) error {
 }
 
 func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteRedeemCode, error) {
-	if operation.SiteID <= 0 || operation.OwnerID <= 0 || operation.Count < 1 || operation.Count > 300 ||
+	if operation.SiteID <= 0 || operation.OwnerID <= 0 || operation.Count < 1 || operation.Count > maxSubsiteCodesPerBatch ||
 		operation.Quota <= 0 || operation.Quota > common.MaxWalletQuota/operation.Count || !validSubsiteFinancialReference(operation.Reference) {
 		return nil, ErrSubsiteInvalidFinance
 	}

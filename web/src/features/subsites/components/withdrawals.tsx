@@ -32,7 +32,10 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { formatUAmount } from '@/features/affiliate-cash/lib/amount'
-import type { AffiliateWithdrawal } from '@/features/affiliate-cash/types'
+import type {
+  AffiliateCashConfig,
+  AffiliateWithdrawal,
+} from '@/features/affiliate-cash/types'
 import {
   withdrawalActions,
   type AffiliateWithdrawalActionName,
@@ -68,9 +71,8 @@ export function SubsiteWithdrawals({
   } | null>(null)
   const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
   const config = useQuery({
-    queryKey: subsiteKeys.withdrawalConfig(site.id),
-    queryFn: ({ signal }) => subsites.withdrawalConfig(site.id, signal),
-    enabled: !admin,
+    queryKey: subsiteKeys.withdrawalConfig(site.id, admin),
+    queryFn: ({ signal }) => subsites.withdrawalConfig(site.id, signal, admin),
   })
   const list = useQuery({
     queryKey: subsiteKeys.withdrawals(site.id, admin, params),
@@ -114,37 +116,26 @@ export function SubsiteWithdrawals({
   }
   return (
     <div className='grid gap-4'>
-      {!admin && (
-        <>
-          {config.isPending && <LoadingState />}
-          {config.isError && (
-            <ErrorState onRetry={() => void config.refetch()} />
-          )}
-          {config.isSuccess && (
-            <AffiliateWithdrawalCard
-              summary={{
-                config: config.data,
-                can_withdraw: config.data.withdrawal_enabled,
-                withdrawal_reason: '',
-              }}
-              previewWithdrawal={(input) =>
-                subsites.previewWithdrawal(site.id, input)
-              }
-              submitWithdrawal={async (input) => {
-                const proof = await verification.authorize(
-                  site.id,
-                  'withdrawal_create',
-                  input
-                )
-                if (!proof) return false
-                await subsites.createWithdrawal(site.id, proof)
-                return true
-              }}
-              verificationActive={verification.isActive}
-              onChanged={refresh}
-            />
-          )}
-        </>
+      {config.isPending && <LoadingState />}
+      {config.isError && <ErrorState onRetry={() => void config.refetch()} />}
+      {config.isSuccess && admin && <WithdrawalRules config={config.data} />}
+      {config.isSuccess && !admin && (
+        <AffiliateWithdrawalCard
+          summary={{
+            config: config.data,
+            can_withdraw: config.data.withdrawal_enabled,
+            withdrawal_reason: '',
+          }}
+          previewWithdrawal={(input) => subsites.previewWithdrawal(site.id, input)}
+          submitWithdrawal={async (input) => {
+            const proof = await verification.authorize(site.id, 'withdrawal_create', input)
+            if (!proof) return false
+            await subsites.createWithdrawal(site.id, proof)
+            return true
+          }}
+          verificationActive={verification.isActive}
+          onChanged={refresh}
+        />
       )}
       <Card>
         <CardHeader>
@@ -277,5 +268,65 @@ export function SubsiteWithdrawals({
       />
       <SecureVerificationDialog {...verification.dialogProps} />
     </div>
+  )
+}
+
+function WithdrawalRules({ config }: { config: AffiliateCashConfig }) {
+  const { t } = useTranslation()
+  const feeModes = {
+    '': '—',
+    fixed: t('Fixed fee'),
+    percent: t('Percentage fee'),
+    both: t('Fixed fee plus percentage'),
+  }
+  const minimumBases = {
+    '': '—',
+    requested: t('Requested amount'),
+    net: t('Net payout amount'),
+  }
+  const feePolicies = {
+    '': '—',
+    refund: t('Refund the full reserved amount'),
+    retain: t('Retain the quoted fee'),
+  }
+  const networks = config.networks.filter((network) => network.enabled)
+  const rows = [
+    [t('Minimum withdrawal'), formatUAmount(config.minimum_withdrawal)],
+    [t('Minimum withdrawal basis'), minimumBases[config.minimum_basis]],
+    [t('Withdrawal fee mode'), feeModes[config.fee_mode]],
+    [t('Receiving network'), networks.map((network) => network.name).join(', ') || '—'],
+    [t('Fee policy for user cancellation'), feePolicies[config.cancel_fee_policy]],
+    [t('Fee policy after confirmed payment failure'), feePolicies[config.failed_fee_policy]],
+  ]
+  if (config.fee_mode === 'fixed' || config.fee_mode === 'both') {
+    rows.push([t('Fixed fee'), formatUAmount(config.fee_fixed)])
+  }
+  if (config.fee_mode === 'percent' || config.fee_mode === 'both') {
+    rows.push([t('Percentage fee'), `${config.fee_percent}%`])
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('Allow commission withdrawals')}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <dl className='grid gap-3 text-sm sm:grid-cols-2'>
+          <div>
+            <dt className='text-muted-foreground'>{t('Status')}</dt>
+            <dd>
+              {config.withdrawal_enabled && networks.length > 0
+                ? t('Enabled')
+                : t('Disabled')}
+            </dd>
+          </div>
+          {rows.map(([label, value]) => (
+            <div key={label}>
+              <dt className='text-muted-foreground'>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
   )
 }

@@ -46,7 +46,18 @@ it('shows the selected subsite’s registered users and searches from page one',
       }
       return { data: { success: true, data: { site } } }
     }
-    if (url !== '/api/admin/subsites/19/users') {
+    if (url === '/api/admin/subsites/19/users/42/tokens') {
+      return {
+        data: {
+          success: true,
+          data: {
+            page: 1, page_size: 20, total: 1,
+            items: [{ id: 12, name: 'Member key', key: 'masked…1234', status: 1 }],
+          },
+        },
+      }
+    }
+    if (url !== '/api/admin/subsites/19/users' || config?.params?.details !== 1) {
       throw new Error('Section data unavailable')
     }
     const { p, page_size, keyword } = config?.params ?? {}
@@ -56,6 +67,14 @@ it('shows the selected subsite’s registered users and searches from page one',
       display_name: 'Registered member',
       status: 1,
       created_at: 0,
+      key_count: 1,
+      paid_top_up_quota: 80000,
+      wallet: {
+        available_quota: 36000,
+        spent_quota: 44000,
+        settled_requests: 27,
+        last_settled_at: 1700000000,
+      },
     }
     const items = !keyword || keyword === String(member.id) ? [member] : []
     const total = keyword ? items.length : 21
@@ -76,6 +95,12 @@ it('shows the selected subsite’s registered users and searches from page one',
     expect(within(row).getByText('Registered member')).toBeVisible()
     expect(within(row).getByText('Active')).toBeVisible()
     expect(within(row).getByText('—')).toBeVisible()
+    expect(within(row).getByText('27')).toBeVisible()
+    expect(within(row).queryByRole('button', { name: 'Disable' })).toBeNull()
+    await user.click(within(row).getByRole('button', { name: 'API Keys' }))
+    expect(await screen.findByText('masked…1234')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull()
+    await user.keyboard('{Escape}')
     await user.click(screen.getByRole('button', { name: 'Go to next page' }))
     expect(await screen.findByText('older-member')).toBeVisible()
     const search = screen.getByRole('searchbox')

@@ -107,7 +107,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 				mainType = common.DatabaseTypeSQLite
 			}
 			useLogExportDatabases(t, mainDB, db, mainType, tc.typ)
-			require.NoError(t, mainDB.AutoMigrate(&model.Channel{}))
+			require.NoError(t, mainDB.AutoMigrate(&model.Channel{}, &model.User{}, &model.SubsiteOperatingCredit{}, &model.SubsiteCommissionTransfer{}))
 			if tc.kind == "clickhouse" {
 				t.Setenv("LOG_SQL_DSN", isolatedDSN)
 				require.NoError(t, model.InitLogDB())
@@ -146,6 +146,42 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, "primary", all[2]["channel_name"])
 			assert.Contains(t, all[2]["other"], "admin_info")
 			assert.Equal(t, true, all[3]["success"])
+
+			// 同一秒内的模型调用和发码批次在列表和导出使用相同顺序。
+			require.NoError(t, mainDB.Create(&model.User{Id: 1, Username: "alice"}).Error)
+			funding := model.SubsiteCommissionTransfer{SiteID: 7, OwnerID: 1, Purpose: "operating", Reference: "batch-funding", AmountUnits: 12500}
+			require.NoError(t, mainDB.Create(&funding).Error)
+			batches := []model.SubsiteOperatingCredit{
+				{SiteID: 7, OwnerID: 1, TransferID: funding.ID, Count: 2, Quota: 3000, Source: "commission", Reference: "funded", CreatedAt: now - 3600},
+				{SiteID: 7, OwnerID: 1, Count: 2, Quota: 3000, Source: "bonus", Reference: "bonus", CreatedAt: now - 60},
+				{SiteID: 7, OwnerID: 1, UserID: 4, Count: 1, Quota: 90, Source: "platform", Reference: "transfer", CreatedAt: now - 60},
+				{SiteID: 8, OwnerID: 2, Count: 1, Quota: 90, Source: "platform", Reference: "other-owner", CreatedAt: now - 60},
+			}
+			require.NoError(t, mainDB.Create(&batches).Error)
+			batchRef := fmt.Sprintf("subsite-code-%d", batches[0].ID)
+			consumeQuery := query + "&type=2"
+			export := callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, consumeQuery)
+			require.Equal(t, []any{"a-1", batchRef}, exportedRequestIds(export))
+			assert.EqualValues(t, model.LogTypeSubsiteCodeIssuance, export[1]["type"])
+			assert.EqualValues(t, 6000, export[1]["quota"])
+			var other struct {
+				Issuance struct {
+					BatchID         int64 `json:"batch_id"`
+					CommissionUnits int64 `json:"commission_units"`
+				} `json:"subsite_code_issuance"`
+			}
+			require.NoError(t, common.UnmarshalJsonStr(export[1]["other"].(string), &other))
+			assert.Equal(t, batches[0].ID, other.Issuance.BatchID)
+			assert.Equal(t, funding.AmountUnits, other.Issuance.CommissionUnits)
+			listed = callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, consumeQuery+"&p=2&page_size=1")[0]
+			require.Equal(t, true, listed["success"])
+			page := listed["data"].(map[string]any)
+			require.EqualValues(t, 2, page["total"])
+			items := page["items"].([]any)
+			require.Len(t, items, 1)
+			assert.Equal(t, batchRef, items[0].(map[string]any)["request_id"])
+			adminRows := callLogHandler(t, ExportAllLogs, 3, common.RoleAdminUser, query+"&type=8&username=alice")
+			assert.Equal(t, []any{batchRef}, exportedRequestIds(adminRows))
 		})
 	}
 }
@@ -154,7 +190,7 @@ func TestLogExportRules(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}, &model.QuotaData{}))
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}, &model.QuotaData{}, &model.User{}, &model.SubsiteOperatingCredit{}, &model.SubsiteCommissionTransfer{}))
 	now := time.Now().Unix()
 	seedExportLogs(t, db, db, now)
 	logSetting := operation_setting.GetLogSetting()

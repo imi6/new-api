@@ -28,8 +28,14 @@ import {
   getCachePriceLabels,
   getTierCachePricingMode,
 } from '@/features/pricing/lib/cache-pricing'
+import {
+  formatBillingCurrencyFromUSD,
+  formatQuotaWithCurrency,
+} from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 
+import { LOG_TYPE_ENUM } from '../constants'
 import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
@@ -600,6 +606,44 @@ export function renderLogContent(
   const parts = other?.content_parts
   if (!Array.isArray(parts) || parts.length === 0) return null
   return parts.map((part) => t(part.key, part.params)).join(', ')
+}
+
+// 余额按额度计量，分润按百万分之一美元计量，对账时取发码时记录的实扣金额。
+export function formatSubsiteCodeIssuance(
+  log: Pick<UsageLog, 'type' | 'quota'>,
+  other: LogOtherData | null,
+  t: (key: string) => string
+) {
+  const issuance = other?.subsite_code_issuance
+  if (log.type !== LOG_TYPE_ENUM.SUBSITE_CODE_ISSUANCE || !issuance) return null
+  const options = { digitsLarge: 6, digitsSmall: 6, abbreviate: false }
+  const unit = formatQuotaWithCurrency(issuance.unit_quota, options)
+  const total = formatQuotaWithCurrency(log.quota, options)
+  const count = formatNumber(issuance.count)
+  const source =
+    issuance.source === 'commission'
+      ? t('Available commission')
+      : t('Platform balance')
+  let debit = total
+  if (issuance.source === 'commission') {
+    debit =
+      issuance.commission_units == null
+        ? t('Not recorded')
+        : formatBillingCurrencyFromUSD(
+            issuance.commission_units / 1_000_000,
+            options
+          )
+  }
+  const fields = [
+    { label: t('Subsite'), value: String(issuance.site_id) },
+    { label: t('Issuance batch ID'), value: String(issuance.batch_id) },
+    { label: t('Quantity'), value: count },
+    { label: t('Face value per code'), value: unit },
+    { label: t('Total face value'), value: total },
+    { label: t('Source'), value: source },
+    { label: t('Amount debited'), value: debit },
+  ]
+  return { debit, summary: `${count} × ${unit} · ${source}`, fields }
 }
 
 /**

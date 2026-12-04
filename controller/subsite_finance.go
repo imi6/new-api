@@ -34,18 +34,15 @@ func ListSubsiteRedeemCodes(c *gin.Context) {
 	if siteID == 0 {
 		return
 	}
-	query := model.DB.Where("site_id = ? AND site_id IN (?)", siteID,
-		model.DB.Model(&model.Subsite{}).Select("id").Where("owner_id = ?", c.GetInt("id")))
-	switch c.Query("kind") {
-	case "", "standard":
-		query = query.Where("(kind IS NULL OR kind = '')")
-	case model.SubsiteRedeemKindBonus:
-		query = query.Where("kind = ?", model.SubsiteRedeemKindBonus)
-	default:
-		subsiteError(c, model.ErrSubsiteInvalid)
+	page := affiliateCashPage(c)
+	rows, total, err := model.ListOwnedSubsiteRedeemCodes(c.Request.Context(), siteID, c.GetInt("id"), c.Query("kind"), page)
+	if err != nil {
+		subsiteError(c, err)
 		return
 	}
-	listSubsiteRows[model.SubsiteRedeemCode](c, query)
+	page.SetTotal(int(total))
+	page.SetItems(rows)
+	common.ApiSuccess(c, page)
 }
 
 func CreateSubsiteRedeemCodes(c *gin.Context) {
@@ -136,12 +133,24 @@ func PreviewSubsiteWithdrawal(c *gin.Context) {
 }
 
 func GetSubsiteWithdrawalConfig(c *gin.Context) {
+	getSubsiteWithdrawalConfig(c, false)
+}
+
+func AdminGetSubsiteWithdrawalConfig(c *gin.Context) {
+	getSubsiteWithdrawalConfig(c, true)
+}
+
+func getSubsiteWithdrawalConfig(c *gin.Context, admin bool) {
 	siteID := subsiteParam(c, "id")
 	if siteID == 0 {
 		return
 	}
 	var site model.Subsite
-	if err := model.DB.Select("id", "status", "withdrawals_enabled").Where("id = ? AND owner_id = ?", siteID, c.GetInt("id")).First(&site).Error; err != nil {
+	query := model.DB.WithContext(c.Request.Context()).Select("id", "status", "withdrawals_enabled").Where("id = ?", siteID)
+	if !admin {
+		query = query.Where("owner_id = ?", c.GetInt("id"))
+	}
+	if err := query.First(&site).Error; err != nil {
 		subsiteError(c, err)
 		return
 	}
