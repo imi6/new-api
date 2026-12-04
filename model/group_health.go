@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -152,9 +153,41 @@ func (c GroupHealthChannel) CheckModel() string {
 // GetGroupHealthChannels lists every channel that is not manually disabled.
 func GetGroupHealthChannels() ([]GroupHealthChannel, error) {
 	var rows []GroupHealthChannel
-	err := DB.Model(&Channel{}).
-		Select("id, "+commonGroupCol+" AS group_name, status, test_model, models").
-		Where("status <> ?", common.ChannelStatusManuallyDisabled).
+	err := groupHealthChannels(DB).
+		Select("id, " + commonGroupCol + " AS group_name, status, test_model, models").
 		Find(&rows).Error
 	return rows, err
+}
+
+func groupHealthChannels(db *gorm.DB) *gorm.DB {
+	return db.Model(&Channel{}).Where("status <> ?", common.ChannelStatusManuallyDisabled)
+}
+
+// HasGroupHealthChannel 按状态页的渠道范围查找分组，无需加载模型或探测统计。
+func HasGroupHealthChannel(ctx context.Context, group string) (bool, error) {
+	var groups []string
+	if err := groupHealthChannels(DB.WithContext(ctx)).Pluck("group", &groups).Error; err != nil {
+		return false, err
+	}
+	for _, channelGroups := range groups {
+		for name := range strings.SplitSeq(channelGroups, ",") {
+			if strings.TrimSpace(name) == group {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// GetGroupHealthModels 返回指定分组中由启用渠道提供的去重模型 ID。
+func GetGroupHealthModels(ctx context.Context, group string) ([]string, error) {
+	db := DB.WithContext(ctx)
+	enabledChannels := db.Model(&Channel{}).Select("id").Where("status = ?", common.ChannelStatusEnabled)
+	models := make([]string, 0)
+	err := db.Model(&Ability{}).
+		Where(commonGroupCol+" IN ? AND enabled = ?", abilityGroupNames(group), true).
+		Where("channel_id IN (?) AND model <> ?", enabledChannels, "").
+		Distinct("model").
+		Pluck("model", &models).Error
+	return models, err
 }
