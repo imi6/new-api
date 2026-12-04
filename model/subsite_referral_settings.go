@@ -114,12 +114,8 @@ func SubsitePlatformRebateBPS() int {
 	return int(math.Round(percent * 100))
 }
 
-func (policy SubsiteRewardPolicy) referralBudgetAuthorized() bool {
-	return policy.ConsumeRebateDailyLimit > 0 && policy.ConsumeRebateTotalLimit >= policy.ConsumeRebateDailyLimit
-}
-
 func (policy SubsiteRewardPolicy) referralsEnabled() bool {
-	return (policy.ReferralPaused == nil || !*policy.ReferralPaused) && policy.referralBudgetAuthorized()
+	return policy.ReferralPaused == nil || !*policy.ReferralPaused
 }
 
 func (policy SubsiteRewardPolicy) ReferralsEnabled(site *Subsite) bool {
@@ -190,7 +186,7 @@ func GetOwnedSubsiteReferralSettings(ctx context.Context, siteID, actorID int) (
 	if err != nil {
 		return nil, err
 	}
-	authorized := site.MixedRebates && policy.referralBudgetAuthorized() && common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false)
+	authorized := site.MixedRebates && common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false)
 	settings := &SubsiteReferralSettings{
 		Requirements: subsiteReferralRequirements(),
 		Authorized:   authorized,
@@ -265,7 +261,7 @@ func ListOwnedSubsiteReferralMembers(ctx context.Context, siteID, actorID int, u
 }
 
 func UpdateOwnedSubsiteReferral(ctx context.Context, siteID, actorID, userID int, input SubsiteReferralUpdate) error {
-	if siteID <= 0 || actorID <= 0 || userID < 0 || input.Version <= 0 || input.Version >= common.MaxWalletQuota ||
+	if siteID <= 0 || actorID <= 0 || userID < 0 || input.Version < 0 || input.Version >= common.MaxWalletQuota ||
 		(userID == 0) != (input.Enabled != nil) || input.RateBPS != nil && (*input.RateBPS < 0 || *input.RateBPS > maxSubsiteReferralRateBPS) {
 		return ErrSubsiteInvalidFinance
 	}
@@ -279,7 +275,7 @@ func UpdateOwnedSubsiteReferral(ctx context.Context, siteID, actorID, userID int
 			return err
 		}
 		if !site.MixedRebates || !common.GetEnvOrDefaultBool("SUBSITE_COMMERCE_ENABLED", false) || site.Status == SubsiteSuspended || site.Status == SubsiteClosed ||
-			!policy.referralBudgetAuthorized() || policy.Version != input.Version {
+			policy.Version != input.Version {
 			return ErrSubsiteConflict
 		}
 		changes := map[string]any{"version": policy.Version + 1}
@@ -303,6 +299,12 @@ func UpdateOwnedSubsiteReferral(ctx context.Context, siteID, actorID, userID int
 				}
 			}
 			audit.SubjectID, audit.Action = userID, "referral_user_rate"
+		}
+		if policy.Version == 0 {
+			// 尚未配置奖励策略的分站也可以保存返利设置。
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&SubsiteRewardPolicy{SiteID: siteID}).Error; err != nil {
+				return err
+			}
 		}
 		result := tx.Model(&SubsiteRewardPolicy{}).Where("site_id = ? AND version = ?", siteID, policy.Version).Updates(changes)
 		if result.Error != nil {
@@ -351,7 +353,7 @@ func GetSubsiteReferralSummary(ctx context.Context, site *Subsite, userID int, c
 	if err := db.Model(&User{}).Where("home_site_id = ? AND inviter_id = ?", site.ID, userID).Count(&summary.Invitees).Error; err != nil {
 		return nil, err
 	}
-	// 待清算与冻结的金额以提议额度展示，实际返利受预算和站长补贴资金约束。
+	// 待清算与冻结的金额以提议额度展示，实际返利受发放资格、可选预算和站长补贴资金约束。
 	var totals struct {
 		CreditedQuota, PendingQuota, FrozenQuota, UnrecoveredQuota int64
 	}
