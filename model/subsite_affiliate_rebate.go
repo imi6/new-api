@@ -232,11 +232,22 @@ func grantSubsiteRebateTx(tx *gorm.DB, entry *SubsiteCommissionEntry, availableU
 	var units int64
 	if ceiling > 0 && count == 1 {
 		var site Subsite
-		daily, total, err := subsiteRewardUsage(tx, row.SiteID, subsiteReferralReward, row.BusinessDate)
-		if err != nil {
-			return 0, false, err
+		var err error
+		quota = ceiling
+		// 兼容旧快照，现行返利的零预算表示未设限。
+		legacyBudget := row.RequestedBPS == 0 || row.DownstreamMinimum == nil
+		if legacyBudget || row.DailyLimit > 0 || row.TotalLimit > 0 {
+			daily, total, usageErr := subsiteRewardUsage(tx, row.SiteID, subsiteReferralReward, row.BusinessDate)
+			if usageErr != nil {
+				return 0, false, usageErr
+			}
+			if legacyBudget || row.DailyLimit > 0 {
+				quota = int(max(0, min(int64(quota), int64(row.DailyLimit)-daily)))
+			}
+			if legacyBudget || row.TotalLimit > 0 {
+				quota = int(max(0, min(int64(quota), int64(row.TotalLimit)-total)))
+			}
 		}
-		quota = int(max(0, min(int64(ceiling), int64(row.DailyLimit)-daily, int64(row.TotalLimit)-total)))
 		if quota > 0 && row.DownstreamMinimum != nil {
 			if err := tx.Select("status", "owner_id").First(&site, row.SiteID).Error; err != nil {
 				return 0, false, err
