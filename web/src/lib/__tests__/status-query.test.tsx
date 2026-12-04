@@ -22,6 +22,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 
 import { useStatus } from '@/hooks/use-status'
+import { useTopNavLinks } from '@/hooks/use-top-nav-links'
 import { api } from '@/lib/api'
 import {
   getModuleAccessForGuard,
@@ -205,6 +206,7 @@ describe('shared status query deduplication', () => {
 
 describe('public navigation module access', () => {
   const HeaderNavModules = {
+    docs: true,
     groupHealth: true,
     rankings: true,
     pricing: true,
@@ -213,6 +215,7 @@ describe('public navigation module access', () => {
 
   test('limits active subsite navigation to supported data and authentication', () => {
     const main = parseHeaderNavModulesFromStatus({ HeaderNavModules })
+    expect(main.docs).toBe(true)
     expect(main.rankings.enabled).toBe(true)
     expect(main.partner.requireAuth).toBe(false)
 
@@ -221,6 +224,7 @@ describe('public navigation module access', () => {
       subsite_id: 7,
       subsite_commerce_enabled: true,
     })
+    expect(active.docs).toBe(false)
     expect(active.rankings.enabled).toBe(false)
     expect(active.pricing.enabled).toBe(true)
     expect(active.groupHealth.enabled).toBe(true)
@@ -238,12 +242,38 @@ describe('public navigation module access', () => {
     expect(unavailable.partner.enabled).toBe(false)
   })
 
-  test('uses official documentation if there is no working local default', () => {
-    expect(getPublicDocsUrl(undefined)).toBe('https://docs.newapi.pro')
-    expect(getPublicDocsUrl('/docs/')).toBe('https://docs.newapi.pro')
-    expect(getPublicDocsUrl('https://docs.example.org')).toBe(
+  test('uses official documentation if the main site has no working local default', () => {
+    expect(getPublicDocsUrl({})).toBe('https://docs.newapi.pro')
+    expect(getPublicDocsUrl({ docs_link: '/docs/' })).toBe(
+      'https://docs.newapi.pro'
+    )
+    expect(getPublicDocsUrl({ docs_link: 'https://docs.example.org' })).toBe(
       'https://docs.example.org'
     )
+  })
+
+  test('does not expose documentation before site status loads', () => {
+    expect(getPublicDocsUrl(null)).toBeNull()
+  })
+
+  test('hides the docs link when a legacy subsite status includes main-site documentation', () => {
+    const status = {
+      HeaderNavModules,
+      docs_link: 'https://docs.example.org',
+      subsite_id: 7,
+      subsite_commerce_enabled: true,
+    }
+    const queryClient = createQueryClient()
+    queryClient.setQueryData(STATUS_QUERY_KEY, status)
+    const { result } = renderHook(useTopNavLinks, {
+      wrapper: wrapper(queryClient),
+    })
+
+    expect(getPublicDocsUrl(status)).toBeNull()
+    expect(getPublicDocsUrl({ subsite_id: 7 })).toBeNull()
+    const hrefs = result.current.map(({ href }) => href)
+    expect(hrefs).not.toContain('https://docs.example.org')
+    expect(hrefs).not.toContain('https://docs.newapi.pro')
   })
 })
 
