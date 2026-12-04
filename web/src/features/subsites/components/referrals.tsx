@@ -199,7 +199,7 @@ function ReferralSettings({
             {!settings.authorized ? (
               <p className='text-muted-foreground text-sm'>
                 {t(
-                  'The platform must enable referral rebates and set a budget for this subsite.'
+                  'Referral rebates are disabled for this subsite. Contact the platform administrator to enable them.'
                 )}
               </p>
             ) : (
