@@ -810,16 +810,22 @@ func applySubsiteHold(input SubsiteUsageSettlement, release, stageOnFailure bool
 				return err
 			}
 		}
-		if release || !input.CommissionEligible || paidQuota == 0 || hold.OwnerID == input.UserID ||
-			(hold.CommissionBPS == 0 && !hold.RebatePlatformFunded) {
+		if release || paidQuota == 0 || hold.OwnerID == input.UserID {
 			return nil
 		}
-		sales, err := SubsiteQuotaToMoneyUnits(input.Quota)
-		if err != nil {
-			return err
+		commissionEligible := input.CommissionEligible && hold.CommissionBPS > 0
+		if !commissionEligible && !hold.RebatePlatformFunded {
+			return nil
 		}
-		spread := subsiteProportion(max(0, sales-input.FloorUnits), int64(paidQuota), int64(input.Quota))
-		gross := subsiteProportion(spread, int64(hold.CommissionBPS), 10000)
+		var gross int64
+		if commissionEligible {
+			sales, err := SubsiteQuotaToMoneyUnits(input.Quota)
+			if err != nil {
+				return err
+			}
+			spread := subsiteProportion(max(0, sales-input.FloorUnits), int64(paidQuota), int64(input.Quota))
+			gross = subsiteProportion(spread, int64(hold.CommissionBPS), 10000)
+		}
 		var rebateQuota int
 		var downstreamMinimum int
 		if hold.RebateInviterID > 0 && hold.RebateBPS > 0 {
