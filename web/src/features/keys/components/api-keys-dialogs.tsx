@@ -24,6 +24,7 @@ import { ApiKeysDeleteDialog } from './api-keys-delete-dialog'
 import { useApiKeys } from './api-keys-provider'
 import { CCSwitchDialog } from './dialogs/cc-switch-dialog'
 import { CopyConnectionDialog } from './dialogs/copy-connection-dialog'
+import { MagpieImportDialog } from './dialogs/magpie-import-dialog'
 
 const route = getRouteApi('/_authenticated/keys/')
 
@@ -69,6 +70,15 @@ export function ApiKeysDialogs() {
         onOpenChange={(isOpen) => !isOpen && setOpen(null)}
         tokenKey={resolvedKey}
       />
+      {open === 'magpie-import' && currentRow && (
+        <MagpieImportDialog
+          key={currentRow.id}
+          tokenId={currentRow.id}
+          tokenName={currentRow.name}
+          tokenKey={resolvedKey}
+          onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        />
+      )}
     </>
   )
 }
