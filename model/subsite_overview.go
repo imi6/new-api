@@ -70,15 +70,18 @@ func GetOwnedSubsiteOverview(ctx context.Context, siteID, ownerID int) (*Subsite
 	if err := db.Select("id").Where("owner_id = ?", ownerID).First(&site, siteID).Error; err != nil {
 		return nil, err
 	}
+	enabledGroups, err := CountListedSubsiteGroups(db, siteID)
+	if err != nil {
+		return nil, err
+	}
 	common.OptionMapRWMutex.RLock()
-	result := SubsiteOverview{TokenLogsEnabled: common.LogConsumeEnabled}
+	result := SubsiteOverview{EnabledGroups: enabledGroups, TokenLogsEnabled: common.LogConsumeEnabled}
 	common.OptionMapRWMutex.RUnlock()
 	for _, entry := range []struct {
 		query *gorm.DB
 		count *int64
 	}{
 		{db.Model(&User{}).Where("home_site_id = ?", siteID), &result.Users},
-		{ListedSubsiteGroups(db, siteID), &result.EnabledGroups},
 		{supportTicketScope(db, ownerID, true, siteID).Where("status <> ?", SupportTicketClosed), &result.OpenTickets},
 		{db.Model(&SubsiteRefund{}).Where("site_id = ? AND status IN ?", siteID, subsiteUnresolvedRefundStatuses), &result.PendingRefunds},
 		{db.Model(&SubsiteRechargeBatch{}).Where("site_id = ? AND source = ? AND cleared_at = 0", siteID, "payment"), &result.UnsettledRecharges},
