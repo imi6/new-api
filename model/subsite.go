@@ -26,6 +26,7 @@ const (
 
 var (
 	ErrSubsiteConflict           = errors.New("subsite state conflict")
+	ErrSubsiteSlugInUse          = errors.New("subsite slug is already in use")
 	ErrSubsiteInvalid            = errors.New("invalid subsite settings")
 	ErrSubsiteApplicationsClosed = errors.New("subsite applications are closed")
 	subsiteDNSLabel              = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -363,6 +364,15 @@ func createSubsite(tx *gorm.DB, site *Subsite, actor int, platformHost string) e
 	if err := checkSubsiteOwnerAvailable(tx, site.OwnerID); err != nil {
 		return err
 	}
+	// 旧版本软删除的站点可能仍占用标识，需要按数据库唯一索引的范围检查。
+	var existing Subsite
+	err := tx.Unscoped().Select("id").Where("slug = ?", site.Slug).Take(&existing).Error
+	if err == nil {
+		return ErrSubsiteSlugInUse
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
 	settings, _, err := readSubsiteApplicationFeeSettings(tx)
 	if err != nil {
 		return err
@@ -374,7 +384,7 @@ func createSubsite(tx *gorm.DB, site *Subsite, actor int, platformHost string) e
 	site.WithdrawalsEnabled = true
 	site.MaxMarkup = 3
 	if err := tx.Create(site).Error; err != nil {
-		return err
+		return subsiteCreationError(tx, err)
 	}
 	if platformHost != "" {
 		host, ok := NormalizeSubsiteHost(site.Slug + "." + platformHost)
@@ -383,10 +393,18 @@ func createSubsite(tx *gorm.DB, site *Subsite, actor int, platformHost string) e
 		}
 		domain := SubsiteDomain{SiteID: site.ID, Host: host, Status: SubsitePending, Platform: true}
 		if err := AddSubsiteDomainTx(tx, &domain, time.Now()); err != nil {
-			return err
+			return subsiteCreationError(tx, err)
 		}
 	}
 	return tx.Create(&SubsiteAudit{SiteID: site.ID, ActorID: actor, Action: "site_create", SubjectID: site.ID}).Error
+}
+
+func subsiteCreationError(tx *gorm.DB, err error) error {
+	// 并发建站和历史唯一键冲突以数据库结果为准。
+	if translator, ok := tx.Dialector.(gorm.ErrorTranslator); ok && errors.Is(translator.Translate(err), gorm.ErrDuplicatedKey) {
+		return ErrSubsiteConflict
+	}
+	return err
 }
 
 func CreateSubsite(ctx context.Context, site *Subsite, actor int, platformHost string) error {
