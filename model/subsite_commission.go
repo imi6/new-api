@@ -231,40 +231,51 @@ func GetSubsiteCommissionSummary(siteID, ownerID int) (*SubsiteCommissionSummary
 		if err := refreshSubsiteCommissions(tx, siteID, ownerID, common.GetTimestamp(), walletChanges); err != nil {
 			return err
 		}
-		if err := tx.Model(&SubsiteCommissionEntry{}).Where("site_id = ? AND owner_id = ?", siteID, ownerID).
-			Select(`COALESCE(SUM(CASE WHEN confirmed_at > 0 AND (frozen_at = 0 OR confirmed_units - reversed_units < spent_units) THEN confirmed_units - reversed_units - spent_units ELSE 0 END), 0) AS available_units,
-				COALESCE(SUM(CASE WHEN frozen_at = 0 AND confirmed_at = 0 THEN gross_units ELSE 0 END), 0) AS pending_units,
-				COALESCE(SUM(CASE WHEN frozen_at <> 0 AND confirmed_at > 0 AND confirmed_units - reversed_units > spent_units THEN confirmed_units - reversed_units - spent_units WHEN frozen_at <> 0 AND confirmed_at = 0 THEN gross_units ELSE 0 END), 0) AS frozen_units`).Scan(&summary).Error; err != nil {
-			return err
-		}
-		if summary.AvailableUnits < 0 {
-			summary.DebtUnits, summary.AvailableUnits = -summary.AvailableUnits, 0
-		}
-		if err := tx.Model(&SubsiteCommissionTransfer{}).Where("site_id = ? AND owner_id = ? AND purpose = ?", siteID, ownerID, "platform").
-			Select("COALESCE(SUM(amount_units), 0)").Scan(&summary.TransferredUnits).Error; err != nil {
-			return err
-		}
-		transferTable := tx.NamingStrategy.TableName("SubsiteCommissionTransfer")
-		allocationTable := tx.NamingStrategy.TableName("SubsiteCommissionTransferAllocation")
-		if err := tx.Table(allocationTable+" AS a").Joins("JOIN "+transferTable+" AS t ON t.id = a.transfer_id").
-			Where("t.site_id = ? AND t.owner_id = ? AND t.purpose = ?", siteID, ownerID, "operating").
-			Select("COALESCE(SUM(a.amount_units - a.restored_units), 0)").Scan(&summary.OperatingSpentUnits).Error; err != nil {
-			return err
-		}
-		var withdrawals struct {
-			WithdrawalFrozenUnits int64
-			WithdrawalPaidUnits   int64
-		}
-		if err := tx.Model(&SubsiteWithdrawal{}).Where("site_id = ? AND user_id = ?", siteID, ownerID).
-			Select(`COALESCE(SUM(CASE WHEN status IN ('pending', 'approved', 'paying') THEN commission_debit_units ELSE 0 END), 0) AS withdrawal_frozen_units,
-				COALESCE(SUM(CASE WHEN status = 'completed' THEN net_units ELSE 0 END), 0) AS withdrawal_paid_units`).Scan(&withdrawals).Error; err != nil {
-			return err
-		}
-		summary.WithdrawalFrozenUnits = withdrawals.WithdrawalFrozenUnits
-		summary.WithdrawalPaidUnits = withdrawals.WithdrawalPaidUnits
-		return nil
+		return readSubsiteCommissionSummary(tx, siteID, ownerID, &summary)
 	})
 	return &summary, err
+}
+
+// 已入账的佣金快照供管理员查账，打开页面不会触发结算。
+func ReadSubsiteCommissionSummary(ctx context.Context, siteID, ownerID int) (*SubsiteCommissionSummary, error) {
+	var summary SubsiteCommissionSummary
+	err := readSubsiteCommissionSummary(DB.WithContext(ctx), siteID, ownerID, &summary)
+	return &summary, err
+}
+
+func readSubsiteCommissionSummary(tx *gorm.DB, siteID, ownerID int, summary *SubsiteCommissionSummary) error {
+	if err := tx.Model(&SubsiteCommissionEntry{}).Where("site_id = ? AND owner_id = ?", siteID, ownerID).
+		Select(`COALESCE(SUM(CASE WHEN confirmed_at > 0 AND (frozen_at = 0 OR confirmed_units - reversed_units < spent_units) THEN confirmed_units - reversed_units - spent_units ELSE 0 END), 0) AS available_units,
+			COALESCE(SUM(CASE WHEN frozen_at = 0 AND confirmed_at = 0 THEN gross_units ELSE 0 END), 0) AS pending_units,
+			COALESCE(SUM(CASE WHEN frozen_at <> 0 AND confirmed_at > 0 AND confirmed_units - reversed_units > spent_units THEN confirmed_units - reversed_units - spent_units WHEN frozen_at <> 0 AND confirmed_at = 0 THEN gross_units ELSE 0 END), 0) AS frozen_units`).Scan(summary).Error; err != nil {
+		return err
+	}
+	if summary.AvailableUnits < 0 {
+		summary.DebtUnits, summary.AvailableUnits = -summary.AvailableUnits, 0
+	}
+	if err := tx.Model(&SubsiteCommissionTransfer{}).Where("site_id = ? AND owner_id = ? AND purpose = ?", siteID, ownerID, "platform").
+		Select("COALESCE(SUM(amount_units), 0)").Scan(&summary.TransferredUnits).Error; err != nil {
+		return err
+	}
+	transferTable := tx.NamingStrategy.TableName("SubsiteCommissionTransfer")
+	allocationTable := tx.NamingStrategy.TableName("SubsiteCommissionTransferAllocation")
+	if err := tx.Table(allocationTable+" AS a").Joins("JOIN "+transferTable+" AS t ON t.id = a.transfer_id").
+		Where("t.site_id = ? AND t.owner_id = ? AND t.purpose = ?", siteID, ownerID, "operating").
+		Select("COALESCE(SUM(a.amount_units - a.restored_units), 0)").Scan(&summary.OperatingSpentUnits).Error; err != nil {
+		return err
+	}
+	var withdrawals struct {
+		WithdrawalFrozenUnits int64
+		WithdrawalPaidUnits   int64
+	}
+	if err := tx.Model(&SubsiteWithdrawal{}).Where("site_id = ? AND user_id = ?", siteID, ownerID).
+		Select(`COALESCE(SUM(CASE WHEN status IN ('pending', 'approved', 'paying') THEN commission_debit_units ELSE 0 END), 0) AS withdrawal_frozen_units,
+			COALESCE(SUM(CASE WHEN status = 'completed' THEN net_units ELSE 0 END), 0) AS withdrawal_paid_units`).Scan(&withdrawals).Error; err != nil {
+		return err
+	}
+	summary.WithdrawalFrozenUnits = withdrawals.WithdrawalFrozenUnits
+	summary.WithdrawalPaidUnits = withdrawals.WithdrawalPaidUnits
+	return nil
 }
 
 func TransferSubsiteCommissionToPlatform(siteID, ownerID int, reference string, amountUnits int64) error {

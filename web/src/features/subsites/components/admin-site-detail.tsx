@@ -39,6 +39,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
+import { SubsiteTicketManagement } from '@/features/support-tickets'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 
@@ -53,12 +54,20 @@ import { subsitePolicySchema } from '../lib/schemas'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
 import { AdminSubsiteFinance } from './admin-finance'
 import { AdminSubsiteGroups } from './admin-groups'
-import { AdminSubsiteUsers } from './admin-users'
+import {
+  AdminSubsiteOperations,
+  AdminSubsiteRedeemCodes,
+} from './admin-operating-data'
+import { SubsiteAnnouncements } from './announcements'
+import { SubsiteBrandForm } from './brand-form'
 import { SubsiteClosurePanel, SubsiteClosureSummary } from './closure'
 import { SubsiteDomains } from './domains'
+import { SubsiteOrders, SubsiteUsers } from './operations'
+import { OwnerGroups } from './owner-groups'
 import { SubsiteOwnerTransferPanel } from './owner-transfer'
 import { SubsitePaymentDisputes } from './payment-disputes'
 import { SubsiteRecoveryPanel } from './recovery'
+import { SubsiteReferrals } from './referrals'
 import { SubsiteRewardPanel } from './rewards'
 import { SubsiteSelfOperated } from './self-operated'
 import { SubsiteStatusBadge } from './status-badge'
@@ -66,7 +75,8 @@ import { SubsiteSubscriptionOfferPanel } from './subscription-offers'
 import { SubsiteSubscriptionOrdersPanel } from './subscription-orders'
 import { SubsiteSubscriptionSettlements } from './subscription-settlements'
 import { SubsiteAuditPanel } from './subsite-audit'
-import { ResetSubsiteSecurity } from './subsite-security'
+import { SubsiteNoticePanel } from './subsite-notices'
+import { ResetSubsiteSecurity, SubsiteSecurityPanel } from './subsite-security'
 import { TextField } from './text-field'
 import { SubsiteUsageCorrections } from './usage-corrections'
 import { SubsiteWalletHolds } from './wallet-holds'
@@ -90,11 +100,20 @@ export function AdminSiteDetail(props: { id: number; onRemoved: () => void }) {
   const { site } = detail
   return (
     <Tabs key={site.id} defaultValue='settings'>
-      <TabsList className='max-w-full justify-start overflow-x-auto'>
+      <TabsList className='w-full flex-wrap justify-start gap-y-1 group-data-horizontal/tabs:h-auto'>
         <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
+        <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
+        <TabsTrigger value='codes'>{t('Redeem codes')}</TabsTrigger>
         <TabsTrigger value='users'>{t('Registered users')}</TabsTrigger>
+        <TabsTrigger value='orders'>{t('Recharge orders')}</TabsTrigger>
+        <TabsTrigger value='referrals'>{t('Referral rebates')}</TabsTrigger>
+        <TabsTrigger value='groups'>{t('Group pricing')}</TabsTrigger>
         <TabsTrigger value='supply'>{t('Self-operated channels')}</TabsTrigger>
         <TabsTrigger value='finance'>{t('Finance')}</TabsTrigger>
+        <TabsTrigger value='tickets'>{t('Support tickets')}</TabsTrigger>
+        <TabsTrigger value='announcements'>{t('Announcements')}</TabsTrigger>
+        <TabsTrigger value='brand'>{t('Branding')}</TabsTrigger>
+        <TabsTrigger value='security'>{t('Security')}</TabsTrigger>
         <TabsTrigger value='closure'>{t('Closure reconciliation')}</TabsTrigger>
         <TabsTrigger value='audit'>{t('Audit Logs')}</TabsTrigger>
       </TabsList>
@@ -115,8 +134,41 @@ export function AdminSiteDetail(props: { id: number; onRemoved: () => void }) {
         <SubsiteRecoveryPanel siteId={site.id} />
         <SubsiteRewardPanel site={site} />
       </TabsContent>
+      <TabsContent value='overview'>
+        <AdminSubsiteOperations site={site} />
+      </TabsContent>
+      <TabsContent value='codes'>
+        <AdminSubsiteRedeemCodes site={site} />
+      </TabsContent>
       <TabsContent value='users'>
-        <AdminSubsiteUsers siteId={site.id} />
+        <SubsiteUsers
+          siteId={site.id}
+          groups={detail.groups ?? []}
+          readOnly
+          admin
+        />
+      </TabsContent>
+      <TabsContent value='orders'>
+        <SubsiteOrders siteId={site.id} admin />
+      </TabsContent>
+      <TabsContent value='referrals'>
+        <SubsiteReferrals site={site} readOnly admin />
+      </TabsContent>
+      <TabsContent value='groups'>
+        <OwnerGroups site={site} groups={detail.groups ?? []} readOnly />
+      </TabsContent>
+      <TabsContent value='tickets'>
+        <SubsiteTicketManagement siteId={site.id} active inspection />
+      </TabsContent>
+      <TabsContent value='announcements' className='grid gap-4'>
+        <SubsiteAnnouncements siteId={site.id} readOnly admin />
+        <SubsiteNoticePanel siteId={site.id} />
+      </TabsContent>
+      <TabsContent value='brand'>
+        <SubsiteBrandForm site={site} readOnly />
+      </TabsContent>
+      <TabsContent value='security'>
+        <SubsiteSecurityPanel siteId={site.id} readOnly admin />
       </TabsContent>
       <TabsContent value='supply'>
         <SubsiteSelfOperated
