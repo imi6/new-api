@@ -26,6 +26,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { RiskAcknowledgementDialog } from '@/components/risk-acknowledgement-dialog'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useStatus } from '@/hooks/use-status'
@@ -92,6 +93,15 @@ function InvoiceWorkspace(
   const refresh = useRefreshInvoices()
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [refreshing, setRefreshing] = useState(false)
+  const [entryAcknowledged, setEntryAcknowledged] = useState(
+    props.pay === 'return'
+  )
+
+  const showEntryNotice =
+    !historyOnly &&
+    !entryAcknowledged &&
+    config.data?.enabled &&
+    (config.data.normal_enabled || config.data.special_enabled)
 
   const orderList = orders.data ?? []
   const maxOrders = config.data?.max_orders ?? 0
@@ -201,14 +211,16 @@ function InvoiceWorkspace(
             />
             <MyInvoiceList onChanged={refresh} paymentSiteId={props.siteId} />
           </div>
-          <div className='lg:sticky lg:top-4'>
-            <InvoiceForm
-              config={config.data}
-              orders={selectedOrders}
-              defaultEmail={email}
-              onSubmitted={handleSubmitted}
-            />
-          </div>
+          {!showEntryNotice && (
+            <div className='lg:sticky lg:top-4'>
+              <InvoiceForm
+                config={config.data}
+                orders={selectedOrders}
+                defaultEmail={email}
+                onSubmitted={handleSubmitted}
+              />
+            </div>
+          )}
         </div>
       </div>
     )
@@ -233,6 +245,29 @@ function InvoiceWorkspace(
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='mx-auto w-full max-w-7xl'>{renderContent()}</div>
+        {showEntryNotice && (
+          <RiskAcknowledgementDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) void navigate({ to: '/dashboard', replace: true })
+            }}
+            title={t('Invoicing notice')}
+            description={t(
+              'Please read and acknowledge the following before applying for an invoice.'
+            )}
+            checklist={[
+              t(
+                'I understand that invoices must match the underlying transactions.'
+              ),
+              t(
+                'I understand that incorrect invoice details may delay or prevent issuance.'
+              ),
+            ]}
+            confirmText={t('Continue')}
+            destructive={false}
+            onConfirm={() => setEntryAcknowledged(true)}
+          />
+        )}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

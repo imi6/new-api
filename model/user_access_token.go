@@ -15,6 +15,7 @@ import (
 
 const (
 	AccessTokenPrefix                = "nap_"
+	accessTokenSubsiteScopePrefix    = "site:"
 	AccessTokenSessionPrefix         = "pat:"
 	AccessTokenSessionVersion        = 1
 	legacyAccessTokenRetireAtKey     = "LegacyAccessTokenRetireAt"
@@ -55,13 +56,39 @@ func (UserAccessToken) TableName() string {
 	return "user_access_tokens"
 }
 
+func AccessTokenPrefixForSite(siteID int) string {
+	if siteID == 0 {
+		return AccessTokenPrefix
+	}
+	return AccessTokenPrefix + strconv.Itoa(siteID) + "_"
+}
+
+func accessTokenSiteScopePrefix(siteID int) string {
+	return accessTokenSubsiteScopePrefix + strconv.Itoa(siteID) + ":"
+}
+
+// IssuedForSite 核对创建令牌时绑定的站点。
+func (token *UserAccessToken) IssuedForSite(siteID int) bool {
+	if token == nil {
+		return false
+	}
+	if siteID == 0 {
+		return !strings.HasPrefix(token.Scopes, accessTokenSubsiteScopePrefix)
+	}
+	return strings.HasPrefix(token.Scopes, accessTokenSiteScopePrefix(siteID))
+}
+
 // GetScopes returns the stored scope list; a malformed value grants nothing.
 func (token *UserAccessToken) GetScopes() []string {
 	if token == nil || token.Scopes == "" {
 		return nil
 	}
+	data := token.Scopes
+	if siteScope, ok := strings.CutPrefix(data, accessTokenSubsiteScopePrefix); ok {
+		_, data, _ = strings.Cut(siteScope, ":")
+	}
 	var scopes []string
-	if err := common.UnmarshalJsonStr(token.Scopes, &scopes); err != nil {
+	if err := common.UnmarshalJsonStr(data, &scopes); err != nil {
 		common.SysError(common.LogText("invalid access token scopes: %s", err.Error()))
 		return nil
 	}
@@ -69,11 +96,18 @@ func (token *UserAccessToken) GetScopes() []string {
 }
 
 func (token *UserAccessToken) SetScopes(scopes []string) error {
+	return token.SetSiteScopes(0, scopes)
+}
+
+func (token *UserAccessToken) SetSiteScopes(siteID int, scopes []string) error {
 	data, err := common.Marshal(scopes)
 	if err != nil {
 		return err
 	}
 	token.Scopes = string(data)
+	if siteID > 0 {
+		token.Scopes = accessTokenSiteScopePrefix(siteID) + token.Scopes
+	}
 	return nil
 }
 
@@ -97,9 +131,17 @@ func FindUserAccessTokenByHash(hash string) (*UserAccessToken, error) {
 	return &token, nil
 }
 
-func GetUserAccessToken(userID, id int) (*UserAccessToken, error) {
+func userAccessTokens(tx *gorm.DB, userID, siteID int) *gorm.DB {
+	query := tx.Model(&UserAccessToken{}).Where("user_id = ?", userID)
+	if siteID == 0 {
+		return query.Where("(scopes IS NULL OR scopes NOT LIKE ?)", accessTokenSubsiteScopePrefix+"%")
+	}
+	return query.Where("scopes LIKE ?", accessTokenSiteScopePrefix(siteID)+"%")
+}
+
+func GetUserAccessToken(userID, id, siteID int) (*UserAccessToken, error) {
 	var token UserAccessToken
-	err := DB.Where("id = ? AND user_id = ?", id, userID).First(&token).Error
+	err := userAccessTokens(DB, userID, siteID).Where("id = ?", id).First(&token).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrAccessTokenNotFound
 	}
@@ -109,16 +151,16 @@ func GetUserAccessToken(userID, id int) (*UserAccessToken, error) {
 	return &token, nil
 }
 
-func ListUserAccessTokens(userID int) ([]UserAccessToken, error) {
+func ListUserAccessTokens(userID, siteID int) ([]UserAccessToken, error) {
 	tokens := make([]UserAccessToken, 0)
-	err := DB.Where("user_id = ?", userID).Order("created_at DESC").Order("id DESC").Find(&tokens).Error
+	err := userAccessTokens(DB, userID, siteID).Order("created_at DESC").Order("id DESC").Find(&tokens).Error
 	return tokens, err
 }
 
 // CreateUserAccessToken inserts a token while holding the owner's users row, so
 // concurrent creates cannot exceed limit. Expired rows awaiting cleanup count.
-func CreateUserAccessToken(userID int, token *UserAccessToken, limit int) error {
-	if userID <= 0 || token == nil || token.TokenHash == "" {
+func CreateUserAccessToken(userID int, token *UserAccessToken, limit, siteID int) error {
+	if userID <= 0 || !token.IssuedForSite(siteID) || token.TokenHash == "" {
 		return ErrAccessTokenNotFound
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
@@ -127,7 +169,7 @@ func CreateUserAccessToken(userID int, token *UserAccessToken, limit int) error 
 			return err
 		}
 		var count int64
-		if err := tx.Model(&UserAccessToken{}).Where("user_id = ?", userID).Count(&count).Error; err != nil {
+		if err := userAccessTokens(tx, userID, siteID).Count(&count).Error; err != nil {
 			return err
 		}
 		if count >= int64(limit) {
@@ -144,20 +186,20 @@ func CreateUserAccessToken(userID int, token *UserAccessToken, limit int) error 
 
 // UpdateUserAccessToken renames one token owned by userID and, when scopes is
 // not nil, replaces its grant.
-func UpdateUserAccessToken(userID, id int, name string, scopes []string) (*UserAccessToken, error) {
+func UpdateUserAccessToken(userID, id, siteID int, name string, scopes []string) (*UserAccessToken, error) {
 	updates := map[string]any{"name": name}
 	if scopes != nil {
 		var grant UserAccessToken
-		if err := grant.SetScopes(scopes); err != nil {
+		if err := grant.SetSiteScopes(siteID, scopes); err != nil {
 			return nil, err
 		}
 		updates["scopes"] = grant.Scopes
 	}
-	result := DB.Model(&UserAccessToken{}).Where("id = ? AND user_id = ?", id, userID).Updates(updates)
+	result := userAccessTokens(DB, userID, siteID).Where("id = ?", id).Updates(updates)
 	if result.Error != nil {
 		return nil, result.Error
 	}
-	token, err := GetUserAccessToken(userID, id)
+	token, err := GetUserAccessToken(userID, id, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -166,16 +208,16 @@ func UpdateUserAccessToken(userID, id int, name string, scopes []string) (*UserA
 
 // DeleteUserAccessToken hard-deletes one token owned by userID and returns the
 // deleted row for auditing.
-func DeleteUserAccessToken(userID, id int) (*UserAccessToken, error) {
+func DeleteUserAccessToken(userID, id, siteID int) (*UserAccessToken, error) {
 	var token UserAccessToken
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", id, userID).First(&token).Error; err != nil {
+		if err := userAccessTokens(lockForUpdate(tx), userID, siteID).Where("id = ?", id).First(&token).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAccessTokenNotFound
 			}
 			return err
 		}
-		return tx.Where("id = ? AND user_id = ?", id, userID).Delete(&UserAccessToken{}).Error
+		return userAccessTokens(tx, userID, siteID).Where("id = ?", id).Delete(&UserAccessToken{}).Error
 	})
 	if err != nil {
 		return nil, err

@@ -23,6 +23,7 @@ import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { RiskAcknowledgementDialog } from '@/components/risk-acknowledgement-dialog'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -79,6 +80,7 @@ import {
 import type {
   InvoiceConfig,
   InvoiceOrder,
+  InvoiceOrderRef,
   InvoiceTitleType,
   InvoiceType,
 } from '../types'
@@ -88,6 +90,16 @@ interface InvoiceFormProps {
   orders: InvoiceOrder[]
   defaultEmail: string
   onSubmitted: () => void
+}
+
+interface PendingInvoiceApplication {
+  values: InvoiceFormValues
+  orders: InvoiceOrderRef[]
+  paymentMethod: string
+  gateway: string
+  invoiceCents: number
+  taxCents: number
+  paymentName?: string
 }
 
 type TextFieldName =
@@ -128,6 +140,7 @@ const SPECIAL_FIELDS: SpecialField[] = [
 export function InvoiceForm(props: InvoiceFormProps) {
   const { t } = useTranslation()
   const [submitting, setSubmitting] = useState(false)
+  const [pending, setPending] = useState<PendingInvoiceApplication | null>(null)
   // Balance comes first: it has no gateway fee.
   const [payKey, setPayKey] = useState(BALANCE_PAY_KEY)
   const walletQuota = useInvoiceWalletQuota()
@@ -175,6 +188,7 @@ export function InvoiceForm(props: InvoiceFormProps) {
   const canSubmit =
     props.orders.length > 0 &&
     !submitting &&
+    !pending &&
     !noPayMethod &&
     !(needsTax && balanceShort)
 
@@ -188,19 +202,32 @@ export function InvoiceForm(props: InvoiceFormProps) {
     if (next === 'special') form.setValue('title_type', 'company')
   }
 
-  async function onSubmit(values: InvoiceFormValues) {
+  function onSubmit(values: InvoiceFormValues) {
     if (props.orders.length === 0) {
       toast.error(t('Select at least one order'))
       return
     }
+    if (!canSubmit) return
+    setPending({
+      values,
+      orders: props.orders.map(toOrderRef),
+      paymentMethod: paymentMethodValue,
+      gateway: needsTax && !payWithBalance ? (payMethod?.gateway ?? '') : '',
+      invoiceCents: preview.invoiceCents,
+      taxCents: preview.taxCents,
+      paymentName: payWithBalance ? t('Balance') : payMethod?.name,
+    })
+  }
+
+  async function submitConfirmed() {
+    if (!pending || submitting) return
     setSubmitting(true)
     try {
       const res = await createInvoice({
-        ...values,
-        orders: props.orders.map(toOrderRef),
-        payment_method: paymentMethodValue,
-        gateway:
-          needsTax && !payWithBalance ? (payMethod?.gateway ?? '') : '',
+        ...pending.values,
+        orders: pending.orders,
+        payment_method: pending.paymentMethod,
+        gateway: pending.gateway,
       })
       if (!res.success) {
         handleServerError(
@@ -217,12 +244,13 @@ export function InvoiceForm(props: InvoiceFormProps) {
       } else {
         toast.success(t('Application submitted for review'))
       }
-      form.reset({ ...values })
+      form.reset(pending.values)
       props.onSubmitted()
     } catch (error) {
       handleServerError(error, t('Failed to submit the application'))
     } finally {
       setSubmitting(false)
+      setPending(null)
     }
   }
 
@@ -416,9 +444,7 @@ export function InvoiceForm(props: InvoiceFormProps) {
 
             <dl className='flex flex-col gap-1.5 text-sm'>
               <div className='flex justify-between'>
-                <dt className='text-muted-foreground'>
-                  {t('Invoice amount')}
-                </dt>
+                <dt className='text-muted-foreground'>{t('Invoice amount')}</dt>
                 <dd className='tabular-nums'>
                   ¥{formatCents(preview.invoiceCents)}
                 </dd>
@@ -510,6 +536,72 @@ export function InvoiceForm(props: InvoiceFormProps) {
           </form>
         </Form>
       </CardContent>
+      {pending && (
+        <RiskAcknowledgementDialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !submitting) setPending(null)
+          }}
+          title={t('Confirm invoice application')}
+          description={
+            <div className='space-y-2'>
+              <p>{t('Review your invoice details before submitting.')}</p>
+              <dl className='grid grid-cols-[minmax(0,0.75fr)_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-lg border p-3'>
+                <dt>{t('Invoice title')}</dt>
+                <dd className='text-foreground wrap-anywhere'>
+                  {pending.values.title}
+                </dd>
+                {(pending.values.title_type === 'company' ||
+                  pending.values.invoice_type === 'special') && (
+                  <>
+                    <dt>{t('Taxpayer identification number')}</dt>
+                    <dd className='text-foreground wrap-anywhere'>
+                      {pending.values.tax_no}
+                    </dd>
+                  </>
+                )}
+                <dt>{t('Email for the invoice')}</dt>
+                <dd className='text-foreground wrap-anywhere'>
+                  {pending.values.email}
+                </dd>
+                <dt>{t('Invoice amount')}</dt>
+                <dd className='text-foreground tabular-nums'>
+                  ¥{formatCents(pending.invoiceCents)}
+                </dd>
+                <dt>{t('Estimated tax')}</dt>
+                <dd className='text-foreground tabular-nums'>
+                  ¥{formatCents(pending.taxCents)}
+                </dd>
+                {pending.taxCents > 0 && (
+                  <>
+                    <dt>{t('Pay the tax with')}</dt>
+                    <dd className='text-foreground wrap-anywhere'>
+                      {pending.paymentName}
+                    </dd>
+                  </>
+                )}
+              </dl>
+              <p>
+                {t('{{count}} orders selected', {
+                  count: pending.orders.length,
+                })}
+              </p>
+            </div>
+          }
+          checklist={[
+            t(
+              'I confirm that the invoice title, applicable tax information, and recipient email are correct.'
+            ),
+            t(
+              'I confirm the selected orders and the invoice and tax amounts shown above.'
+            ),
+          ]}
+          confirmText={t('Confirm and submit')}
+          destructive={false}
+          isLoading={submitting}
+          onConfirm={() => void submitConfirmed()}
+        />
+      )}
     </Card>
   )
 }
