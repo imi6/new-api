@@ -122,7 +122,20 @@ func AccessTokenScopeOf(permission authz.Permission) string {
 // AccessTokenCatalog lists the scopes this user may grant right now, grouped
 // for display. Resources without a grantable action and empty groups are
 // omitted.
-func AccessTokenCatalog(userID, role int) []AccessTokenCatalogGroup {
+func AccessTokenCatalog(userID, role, siteID int) []AccessTokenCatalogGroup {
+	if siteID > 0 {
+		return []AccessTokenCatalogGroup{{
+			Group: AccessTokenGroupPersonal,
+			Resources: []AccessTokenResource{
+				{Resource: "profile", LabelKey: "Profile", Actions: []authz.ActionDefinition{
+					accessTokenView("View the groups and models available to you on this site."),
+				}},
+				{Resource: "usage", LabelKey: "Usage", Actions: []authz.ActionDefinition{
+					accessTokenView("View your usage logs and statistics on this site."),
+				}},
+			},
+		}}
+	}
 	resources := map[string][]AccessTokenResource{}
 	for _, resource := range accessTokenStaticResources {
 		if role < resource.minRole {
@@ -171,13 +184,13 @@ func AccessTokenScopeDictionary() []AccessTokenResource {
 
 // NormalizeAccessTokenScopes validates a requested grant against the catalog
 // the user sees and returns it trimmed, de-duplicated and sorted.
-func NormalizeAccessTokenScopes(userID, role int, scopes []string) ([]string, error) {
+func NormalizeAccessTokenScopes(userID, role, siteID int, scopes []string) ([]string, error) {
 	normalized, ok := NormalizeAccessTokenScopeList(scopes)
 	if !ok {
 		return nil, ErrAccessTokenScopeInvalid
 	}
 	grantable := make(map[string]bool)
-	for _, group := range AccessTokenCatalog(userID, role) {
+	for _, group := range AccessTokenCatalog(userID, role, siteID) {
 		for _, resource := range group.Resources {
 			for _, action := range resource.Actions {
 				grantable[resource.Resource+accessTokenScopeSeparator+action.Action] = true
@@ -264,7 +277,7 @@ func requireAccessTokenVerificationScope(identity AuthIdentity, verificationScop
 	if required == "" {
 		return ErrVerificationForbidden
 	}
-	token, err := model.GetUserAccessToken(identity.UserID, tokenID)
+	token, err := model.GetUserAccessToken(identity.UserID, tokenID, 0)
 	if errors.Is(err, model.ErrAccessTokenNotFound) {
 		return ErrAuthTokenInvalid
 	}
