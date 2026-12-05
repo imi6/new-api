@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -564,6 +565,53 @@ func TestSubsiteBrandModelPlazaDescription(t *testing.T) {
 			require.Equal(t, test.status, response.Code, response.Body.String())
 			require.NoError(t, db.First(&site, site.ID).Error)
 			assert.Equal(t, test.want, site.ModelPlazaDescription)
+		})
+	}
+}
+
+func TestSubsiteBrandLogoURL(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB, previousDomains := model.DB, constant.TrustedRedirectDomains
+	model.DB, constant.TrustedRedirectDomains = db, []string{"checkout.example.com"}
+	t.Cleanup(func() {
+		model.DB, constant.TrustedRedirectDomains = previousDB, previousDomains
+	})
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteAudit{}))
+	site := model.Subsite{OwnerID: 12, Name: "Example", Slug: "example", Status: model.SubsiteActive}
+	require.NoError(t, db.Create(&site).Error)
+	router := gin.New()
+	router.PUT("/:id", func(c *gin.Context) { c.Set("id", site.OwnerID) }, UpdateSubsiteBrand)
+	path := fmt.Sprintf("/%d", site.ID)
+
+	const ossLogo = "https://fixture-bucket.oss-cn-beijing.aliyuncs.com/logo.jpg?signature=fixture%2Fvalue"
+	for _, test := range []struct {
+		name   string
+		input  string
+		status int
+		want   string
+	}{
+		{"OSS logo outside the payment allowlist", " " + ossLogo + " ", http.StatusOK, ossLogo},
+		{"reject HTTP", "http://cdn.example.com/logo.jpg", http.StatusBadRequest, ossLogo},
+		{"reject credentials", "https://user:secret@cdn.example.com/logo.jpg", http.StatusBadRequest, ossLogo},
+		{"reject local address", "https://127.0.0.1/logo.jpg", http.StatusBadRequest, ossLogo},
+		{"reject internal domain", "https://assets.local/logo.jpg", http.StatusBadRequest, ossLogo},
+		{"reject invalid port", "https://cdn.example.com:65536/logo.jpg", http.StatusBadRequest, ossLogo},
+		{"clear the logo", "", http.StatusOK, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body, err := common.Marshal(gin.H{"name": site.Name, "logo_url": test.input})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(string(body)))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, test.status, rec.Code, rec.Body.String())
+			if test.status == http.StatusBadRequest {
+				assert.Contains(t, rec.Body.String(), "Enter a valid HTTPS URL.")
+			}
+			var saved model.Subsite
+			require.NoError(t, db.First(&saved, site.ID).Error)
+			assert.Equal(t, test.want, saved.LogoURL)
 		})
 	}
 }
