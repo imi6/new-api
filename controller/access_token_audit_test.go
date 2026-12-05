@@ -72,15 +72,19 @@ func auditRequest(router http.Handler, method, path, token string) *httptest.Res
 
 // newAccessTokenTestRouter mirrors the production paths, so the access token
 // route rules keyed by gin full path apply unchanged.
-func newAccessTokenTestRouter() *gin.Engine {
+func newAccessTokenTestRouter(middlewares ...gin.HandlerFunc) *gin.Engine {
 	router := gin.New()
+	router.Use(middlewares...)
 	router.Use(middleware.RequestId(), middleware.AccessTokenAudit())
 	api := router.Group("/api")
 	api.GET("/verify/methods", middleware.UserAuth(), GetVerificationMethods)
 	api.POST("/verify", middleware.UserAuth(), UniversalVerify)
+	api.GET("/log/self", middleware.UserAuth(), GetUserLogs)
 	userRoute := api.Group("/user")
 	selfRoute := userRoute.Group("/", middleware.UserAuth())
 	selfRoute.GET("/self", func(c *gin.Context) { common.ApiSuccess(c, gin.H{"id": c.GetInt("id")}) })
+	selfRoute.GET("/self/groups", GetUserGroups)
+	selfRoute.GET("/topup/self", GetUserTopUps)
 	selfRoute.POST("/2fa/setup", Setup2FA)
 	selfRoute.POST("/2fa/disable", Disable2FA)
 	tokenRoute := selfRoute.Group("/access_tokens")
@@ -98,6 +102,9 @@ func newAccessTokenTestRouter() *gin.Engine {
 
 func accessTokenRequest(router http.Handler, method, path, credential, proof, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	if request.URL.IsAbs() {
+		request.Header.Set("Origin", request.URL.Scheme+"://"+request.Host)
+	}
 	request.Header.Set("Authorization", "Bearer "+credential)
 	request.Header.Set("Content-Type", "application/json")
 	if proof != "" {
@@ -116,7 +123,7 @@ func createScopedAccessToken(t *testing.T, userID int, expiresAt int64, scopes .
 	raw := model.AccessTokenPrefix + suffix
 	token := &model.UserAccessToken{Name: "test token", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw), ExpiresAt: expiresAt}
 	require.NoError(t, token.SetScopes(scopes))
-	require.NoError(t, model.CreateUserAccessToken(userID, token, service.AccessTokenMaxPerUser))
+	require.NoError(t, model.CreateUserAccessToken(userID, token, service.AccessTokenMaxPerUser, 0))
 	return raw, token
 }
 
@@ -179,6 +186,116 @@ type accessTokenListResponse struct {
 	} `json:"data"`
 }
 
+func TestSubsiteAccessTokenScopeAndIsolation(t *testing.T) {
+	user, legacy := setupAccessTokenAudit(t)
+	t.Setenv("SUBSITE_MAIN_HOSTS", "main.example.com")
+	t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")
+	previousSecure := common.SessionCookieSecure
+	common.SessionCookieSecure = true
+	t.Cleanup(func() { common.SessionCookieSecure = previousSecure })
+	require.NoError(t, model.DB.AutoMigrate(&model.Subsite{}, &model.SubsiteDomain{}, &model.SubsiteTakeover{}))
+
+	site := &model.Subsite{OwnerID: 11, Slug: "local", Name: "Local", Status: model.SubsiteActive}
+	other := &model.Subsite{OwnerID: 12, Slug: "other", Name: "Other", Status: model.SubsiteActive}
+	require.NoError(t, model.DB.Create(site).Error)
+	require.NoError(t, model.DB.Create(other).Error)
+	domain := &model.SubsiteDomain{SiteID: site.ID, Host: "local.example.com", Status: model.SubsiteActive}
+	require.NoError(t, model.DB.Create(domain).Error)
+	require.NoError(t, model.DB.Create(&model.SubsiteDomain{SiteID: other.ID, Host: "other.example.com", Status: model.SubsiteActive}).Error)
+	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"home_site_id": site.ID, "role": common.RoleCommonUser}).Error)
+	require.NoError(t, model.DB.Create(&model.SubsiteTakeover{UserID: user.Id, SiteID: site.ID, AcceptedAt: common.GetTimestamp()}).Error)
+	oldScoped, oldToken := createScopedAccessToken(t, user.Id, 0, "usage:read")
+
+	boundary, err := middleware.SubsiteBoundaryFromEnvironment()
+	require.NoError(t, err)
+	router := newAccessTokenTestRouter(boundary)
+	ctx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Site: site, Domain: domain, Host: domain.Host})
+	browser, err := service.CreateRequestLoginSession(ctx, user.Id, user.AuthVersion, "password", "", "")
+	require.NoError(t, err)
+	mainBrowser, err := service.CreateLoginSession(user.Id, "password", "", "")
+	require.NoError(t, err)
+	identity := service.AuthIdentity{UserID: user.Id, SessionID: browser.Session.SID, UserAuthVersion: user.AuthVersion, SessionVersion: 1}
+	const manage = "https://local.example.com/api/user/access_tokens"
+	const enabledScopes = `{"name":"local","scopes":["usage:read"]}`
+	catalog := accessTokenRequest(router, http.MethodGet, manage+"/catalog", browser.AccessToken, "", "")
+	require.Equal(t, http.StatusOK, catalog.Code)
+	assert.Contains(t, catalog.Body.String(), "View your usage logs and statistics on this site.")
+	assert.Contains(t, catalog.Body.String(), "View the groups and models available to you on this site.")
+	assert.NotContains(t, catalog.Body.String(), "Account security")
+
+	proof := issueAccessTokenGenerateProof(t, identity, 0, "usage:read")
+	withoutProof := accessTokenRequest(router, http.MethodPost, manage, browser.AccessToken, "", enabledScopes)
+	assert.Equal(t, http.StatusForbidden, withoutProof.Code)
+	assert.Contains(t, withoutProof.Body.String(), "SECURITY_PROOF_REQUIRED")
+	denied := accessTokenRequest(router, http.MethodPost, manage, browser.AccessToken, proof, `{"name":"local","scopes":["wallet:read"]}`)
+	assert.Equal(t, http.StatusBadRequest, denied.Code)
+	assert.Contains(t, denied.Body.String(), "ACCESS_TOKEN_SCOPE_FORBIDDEN")
+	created := accessTokenRequest(router, http.MethodPost, manage, browser.AccessToken, proof, enabledScopes)
+	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+	var response struct {
+		Data struct {
+			Token string `json:"token"`
+			Item  struct {
+				ID int `json:"id"`
+			} `json:"item"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &response))
+	raw := response.Data.Token
+	require.True(t, strings.HasPrefix(raw, model.AccessTokenPrefixForSite(site.ID)))
+	replay := accessTokenRequest(router, http.MethodPost, manage, browser.AccessToken, proof, enabledScopes)
+	assert.Equal(t, http.StatusForbidden, replay.Code)
+	assert.Contains(t, replay.Body.String(), "SECURITY_PROOF_CONSUMED")
+	update := accessTokenRequest(router, http.MethodPatch, fmt.Sprintf("%s/%d", manage, response.Data.Item.ID), browser.AccessToken, "",
+		`{"name":"local","scopes":["profile:write"]}`)
+	assert.Equal(t, http.StatusBadRequest, update.Code)
+	assert.Contains(t, update.Body.String(), "ACCESS_TOKEN_SCOPE_FORBIDDEN")
+	listed := accessTokenRequest(router, http.MethodGet, manage, browser.AccessToken, "", "")
+	require.Equal(t, http.StatusOK, listed.Code)
+	assert.Contains(t, listed.Body.String(), model.AccessTokenFingerprint(raw))
+	assert.NotContains(t, listed.Body.String(), oldToken.TokenHash)
+	assert.NotContains(t, listed.Body.String(), model.AccessTokenFingerprint(legacy))
+
+	oldPath := fmt.Sprintf("%s/%d", manage, oldToken.Id)
+	assert.Equal(t, http.StatusNotFound, accessTokenRequest(router, http.MethodPatch, oldPath, browser.AccessToken, "", `{"name":"renamed"}`).Code)
+	assert.Equal(t, http.StatusNotFound, accessTokenRequest(router, http.MethodDelete, oldPath, browser.AccessToken, "", "").Code)
+
+	now := common.GetTimestamp()
+	require.NoError(t, model.DB.Create(&[]model.Log{
+		{UserId: user.Id, SiteID: site.ID, CreatedAt: now, Type: model.LogTypeConsume, ModelName: "local-model"},
+		{UserId: user.Id, SiteID: other.ID, CreatedAt: now, Type: model.LogTypeConsume, ModelName: "other-site-model"},
+		{UserId: 999, SiteID: site.ID, CreatedAt: now, Type: model.LogTypeConsume, ModelName: "other-user-model"},
+	}).Error)
+	logs := accessTokenRequest(router, http.MethodGet, "https://local.example.com/api/log/self", raw, "", "")
+	require.Equal(t, http.StatusOK, logs.Code)
+	assert.Contains(t, logs.Body.String(), "local-model")
+	assert.NotContains(t, logs.Body.String(), "other-site-model")
+	assert.NotContains(t, logs.Body.String(), "other-user-model")
+
+	missingScope := accessTokenRequest(router, http.MethodGet, "https://local.example.com/api/user/self/groups", raw, "", "")
+	assert.Equal(t, http.StatusForbidden, missingScope.Code)
+	assert.Contains(t, missingScope.Body.String(), "ACCESS_TOKEN_SCOPE_DENIED")
+	for _, path := range []string{"/api/user/self", "/api/user/topup/self", "/api/verify/methods", "/api/user/access_tokens"} {
+		assert.Equal(t, http.StatusForbidden, accessTokenRequest(router, http.MethodGet, "https://local.example.com"+path, raw, "", "").Code, path)
+	}
+	for _, host := range []string{"other.example.com", "main.example.com"} {
+		assert.Equal(t, http.StatusForbidden, accessTokenRequest(router, http.MethodGet, "https://"+host+"/api/log/self", raw, "", "").Code, host)
+	}
+	assert.Equal(t, http.StatusForbidden, accessTokenRequest(router, http.MethodGet, "https://local.example.com/api/log/self", legacy, "", "").Code)
+	assert.Equal(t, http.StatusForbidden, accessTokenRequest(router, http.MethodGet, "https://local.example.com/api/log/self", oldScoped, "", "").Code)
+	assert.Equal(t, http.StatusForbidden, accessTokenRequest(router, http.MethodGet, "https://main.example.com/api/user/access_tokens", mainBrowser.AccessToken, "", "").Code)
+
+	tokenPath := fmt.Sprintf("%s/%d", manage, response.Data.Item.ID)
+	changeProof := issueAccessTokenUpdateProof(t, identity, response.Data.Item.ID, "profile:read", "usage:read")
+	regranted := accessTokenRequest(router, http.MethodPatch, tokenPath, browser.AccessToken, changeProof, `{"name":"local","scopes":["profile:read","usage:read"]}`)
+	require.Equal(t, http.StatusOK, regranted.Code, regranted.Body.String())
+	assert.Contains(t, accessTokenRequest(router, http.MethodGet, "https://local.example.com/api/log/self", raw, "", "").Body.String(), "local-model")
+	revokeProof := issueAccessTokenRevokeProof(t, identity, service.AccessTokenRevokeContext{TokenID: response.Data.Item.ID})
+	revoked := accessTokenRequest(router, http.MethodDelete, tokenPath, browser.AccessToken, revokeProof, "")
+	require.Equal(t, http.StatusOK, revoked.Code, revoked.Body.String())
+	assert.Equal(t, http.StatusUnauthorized, accessTokenRequest(router, http.MethodGet, "https://local.example.com/api/log/self", raw, "", "").Code)
+}
+
 func TestAccessTokenLifecycleAndLateRequests(t *testing.T) {
 	user, legacy := setupAccessTokenAudit(t)
 	router := newAccessTokenTestRouter()
@@ -195,7 +312,7 @@ func TestAccessTokenLifecycleAndLateRequests(t *testing.T) {
 			assert.Contains(t, response.Body.String(), `"code":"AUTH_SESSION_REQUIRED"`)
 		}
 	}
-	tokens, err := model.ListUserAccessTokens(user.Id)
+	tokens, err := model.ListUserAccessTokens(user.Id, 0)
 	require.NoError(t, err)
 	require.Len(t, tokens, 1)
 	assert.Equal(t, "test token", tokens[0].Name, "an access token cannot manage access tokens")
@@ -363,7 +480,7 @@ func TestAccessTokenCreationChecksGrantBeforeConsumingProof(t *testing.T) {
 			assert.Zero(t, consumed, "a rejected grant must not spend the verification")
 		})
 	}
-	tokens, err := model.ListUserAccessTokens(user.Id)
+	tokens, err := model.ListUserAccessTokens(user.Id, 0)
 	require.NoError(t, err)
 	assert.Empty(t, tokens)
 
@@ -434,7 +551,7 @@ func TestAccessTokenUpdateRenamesFreelyAndChangesGrantOnlyWithProof(t *testing.T
 
 	response := accessTokenRequest(router, "PATCH", tokenPath, browser, "", `{"name":" renamed "}`)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	stored, err := model.GetUserAccessToken(user.Id, token.Id)
+	stored, err := model.GetUserAccessToken(user.Id, token.Id, 0)
 	require.NoError(t, err)
 	assert.Equal(t, "renamed", stored.Name)
 	assert.Equal(t, []string{"profile:read"}, stored.GetScopes(), "a rename keeps the grant")
@@ -464,7 +581,7 @@ func TestAccessTokenUpdateRenamesFreelyAndChangesGrantOnlyWithProof(t *testing.T
 			assert.Zero(t, consumed, "a rejected change must not spend the verification")
 		})
 	}
-	stored, err = model.GetUserAccessToken(user.Id, token.Id)
+	stored, err = model.GetUserAccessToken(user.Id, token.Id, 0)
 	require.NoError(t, err)
 	assert.Equal(t, "renamed", stored.Name, "a rejected grant change does not apply the rename either")
 	assert.Equal(t, []string{"profile:read"}, stored.GetScopes())
@@ -474,7 +591,7 @@ func TestAccessTokenUpdateRenamesFreelyAndChangesGrantOnlyWithProof(t *testing.T
 	widenProof := issueAccessTokenUpdateProof(t, identity, token.Id, "usage:read", "profile:read", "profile:read")
 	response = accessTokenRequest(router, "PATCH", tokenPath, browser, widenProof, `{"name":"ci","scopes":["profile:read","usage:read"]}`)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	stored, err = model.GetUserAccessToken(user.Id, token.Id)
+	stored, err = model.GetUserAccessToken(user.Id, token.Id, 0)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"profile:read", "usage:read"}, stored.GetScopes())
 
@@ -1119,7 +1236,7 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 					byRef, _, err := model.GetAuditLogs(model.AuditLogFilter{UserId: 1, TokenRef: scopedToken.TokenHash}, 0, 10, common.RoleCommonUser)
 					require.NoError(t, err)
 					require.Len(t, byRef, 1, "audit rows of a scoped token are found by its token_ref")
-					_, err = model.DeleteUserAccessToken(1, scopedToken.Id)
+					_, err = model.DeleteUserAccessToken(1, scopedToken.Id, 0)
 					require.NoError(t, err)
 					require.NoError(t, model.LOG_DB.Where("token_ref = ?", scopedToken.TokenHash).Delete(&model.AuditLog{}).Error)
 					for _, timestamp := range []int64{101, 102, 103} {
