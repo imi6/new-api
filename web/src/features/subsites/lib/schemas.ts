@@ -83,7 +83,7 @@ function validLogoURL(value: string) {
 
 export const subsitePolicySchema = z.object({
   settlement_days: z.number().int().min(0).max(365),
-  commission_bps: z.number().int().min(0).max(10000),
+  commission_percent: z.number().min(0).max(100).multipleOf(0.01),
   withdrawals_enabled: z.boolean(),
   invoice_enabled: z.boolean(),
   mixed_rebates: z.boolean(),
