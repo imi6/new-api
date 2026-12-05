@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 	"gorm.io/gorm"
 )
@@ -420,6 +422,35 @@ type subsiteBrandRequest struct {
 	ModelPlazaDescription *string `json:"model_plaza_description" binding:"omitempty,max=10000"`
 }
 
+func validSubsiteLogoURL(value string) bool {
+	if value == "" {
+		return true
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil ||
+		strings.Contains(value, "\\") || strings.HasSuffix(parsed.Host, ":") {
+		return false
+	}
+	if port := parsed.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return false
+		}
+	}
+	ascii, err := idna.Lookup.ToASCII(parsed.Hostname())
+	if err != nil {
+		return false
+	}
+	host, ok := model.NormalizeSubsiteHost(ascii)
+	if !ok {
+		return false
+	}
+	// 徽标由浏览器加载。这里只校验公开域名格式，并保留原始查询参数。
+	tld := host[strings.LastIndexByte(host, '.')+1:]
+	_, public := publicsuffix.PublicSuffix(tld)
+	return public && tld != "arpa"
+}
+
 func UpdateSubsiteBrand(c *gin.Context) {
 	id := subsiteParam(c, "id")
 	if id == 0 {
@@ -435,8 +466,8 @@ func UpdateSubsiteBrand(c *gin.Context) {
 		return
 	}
 	req.LogoURL = strings.TrimSpace(req.LogoURL)
-	if req.LogoURL != "" && (!strings.HasPrefix(req.LogoURL, "https://") || common.ValidateRedirectURL(req.LogoURL) != nil) {
-		subsiteError(c, model.ErrSubsiteInvalid)
+	if !validSubsiteLogoURL(req.LogoURL) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Enter a valid HTTPS URL."))
 		return
 	}
 	err := model.MutateSubsite(c.Request.Context(), id, c.GetInt("id"), true, "brand_update", id, func(tx *gorm.DB, site *model.Subsite) error {
