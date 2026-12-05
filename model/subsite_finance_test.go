@@ -935,6 +935,8 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Where("owner_id = ?", otherApplicant.Id).Take(&approvedSite).Error)
 			assert.True(t, approvedSite.MixedRebates)
 			assert.True(t, approvedSite.WithdrawalsEnabled)
+			assert.Equal(t, 3, approvedSite.SettlementDays)
+			assert.Equal(t, 9600, approvedSite.CommissionBPS)
 			mixedOwner := createRebateTestUser(t, "mixed-direct-owner", User{})
 			mixedSite := Subsite{OwnerID: mixedOwner.Id, Name: "Direct mixed", Slug: "direct-mixed"}
 			require.NoError(t, CreateSubsite(ctx, &mixedSite, owner.Id, ""))
