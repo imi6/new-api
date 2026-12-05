@@ -380,8 +380,8 @@ func createSubsite(tx *gorm.DB, site *Subsite, actor int, platformHost string) e
 	}
 	site.MixedRebates = site.MixedRebates || *settings.DefaultMixedRebates
 	site.Status = SubsitePending
-	site.SettlementDays = 7
-	site.CommissionBPS = 10000
+	site.SettlementDays = 3
+	site.CommissionBPS = 9600
 	site.WithdrawalsEnabled = true
 	site.MaxMarkup = 3
 	if err := tx.Create(site).Error; err != nil {

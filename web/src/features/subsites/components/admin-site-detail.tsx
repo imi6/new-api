@@ -221,7 +221,7 @@ function SitePolicy(props: {
     resolver: zodResolver(subsitePolicySchema),
     defaultValues: {
       settlement_days: props.site.settlement_days,
-      commission_bps: props.site.commission_bps,
+      commission_percent: props.site.commission_bps / 100,
       withdrawals_enabled: props.site.withdrawals_enabled,
       invoice_enabled: props.site.invoice_enabled === true,
       mixed_rebates: props.site.mixed_rebates,
@@ -242,7 +242,14 @@ function SitePolicy(props: {
     },
     onSuccess: async (saved, body) => {
       if (!saved) return
-      if (!body.status) form.reset({ ...form.getValues(), ...body })
+      if (!body.status) {
+        const { commission_bps, ...policy } = body
+        const values = form.getValues()
+        if (commission_bps !== undefined) {
+          values.commission_percent = commission_bps / 100
+        }
+        form.reset({ ...values, ...policy })
+      }
       setAction(null)
       await queryClient.invalidateQueries({ queryKey: subsiteKeys.all })
       toast.success(t('Saved successfully'))
@@ -303,11 +310,14 @@ function SitePolicy(props: {
         </div>
         <Form {...form}>
           <form
-            onSubmit={form.handleSubmit((input) =>
+            onSubmit={form.handleSubmit(({ commission_percent, ...policy }) =>
               update.mutate(
                 closed
-                  ? { withdrawals_enabled: input.withdrawals_enabled }
-                  : input
+                  ? { withdrawals_enabled: policy.withdrawals_enabled }
+                  : {
+                      ...policy,
+                      commission_bps: Math.round(commission_percent * 100),
+                    }
               )
             )}
           >
@@ -323,9 +333,10 @@ function SitePolicy(props: {
                 />
                 <TextField
                   control={form.control}
-                  name='commission_bps'
-                  label={t('Commission (basis points)')}
+                  name='commission_percent'
+                  label={t('Commission rate (%)')}
                   type='number'
+                  step='0.01'
                   required
                   disabled={closed}
                 />
