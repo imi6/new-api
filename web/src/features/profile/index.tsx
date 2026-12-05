@@ -43,7 +43,6 @@ export function Profile() {
   const user = useAuthStore((s) => s.auth.user)
   const afterSalesOnly = user?.subsite_after_sales_only === true
   const siteStatus = isPlaceholderData || error ? null : status
-  const platformSettingsAvailable = Boolean(siteStatus && !siteStatus.subsite_id)
 
   const checkinEnabled =
     siteStatus?.checkin_enabled === true &&
@@ -83,7 +82,8 @@ export function Profile() {
                     </AlertDescription>
                   </Alert>
                 )}
-                {platformSettingsAvailable &&
+                {siteStatus &&
+                  !siteStatus.subsite_id &&
                   profile &&
                   (profile.home_site_id ?? 0) > 0 && (
                     <SubsiteTakeoverCard
@@ -91,11 +91,12 @@ export function Profile() {
                       onAccepted={() => void refreshProfile()}
                     />
                   )}
-                {!afterSalesOnly && platformSettingsAvailable && (
+                {!afterSalesOnly && siteStatus && (
                   <ProfileSettingsCard
                     profile={profile}
                     loading={loading}
                     onProfileUpdate={refreshProfile}
+                    emailOnly={Boolean(siteStatus.subsite_id)}
                     quotaRemindEnabled={quotaRemindEnabled}
                     quotaRemindThreshold={quotaRemindThreshold}
                   />

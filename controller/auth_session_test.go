@@ -123,6 +123,7 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 	router.GET("/api/oauth/wechat", WeChatAuth)
 	router.GET("/api/oauth/:provider", HandleOAuth)
 	router.GET("/api/user/self", middleware.UserAuth(), GetSelf)
+	router.PUT("/api/user/setting", middleware.UserAuth(), UpdateUserSetting)
 	router.GET("/api/audit/self", middleware.UserAuth(), GetAuditLogs)
 	router.GET("/api/audit", middleware.AdminAuth(), GetAuditLogs)
 	router.GET("/api/user/access_tokens/scopes", middleware.UserAuth(), GetAccessTokenScopes)
@@ -487,6 +488,22 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 		return "", nil
 	}
 	access, cookie := logIn("site.example.com", false)
+	t.Run("分站设置仅由本站会话从同源请求修改", func(t *testing.T) {
+		const path = "/api/user/setting"
+		const body = `{"notify_type":"email","quota_warning_threshold":5000,"record_ip_log":true}`
+		assert.Equal(t, http.StatusUnauthorized, request(http.MethodPut, "site.example.com", path, body, "", nil).Code)
+		assert.Equal(t, http.StatusUnauthorized, request(http.MethodPut, "alias.example.com", path, body, access, nil).Code)
+		assert.Equal(t, http.StatusForbidden, request(http.MethodPut, "site.example.com", path, body, access, func(req *http.Request) {
+			req.Header.Set("Origin", "https://main.example.com")
+		}).Code)
+		saved := request(http.MethodPut, "site.example.com", path, body, access, nil)
+		require.Equal(t, http.StatusOK, saved.Code)
+		require.True(t, gjson.GetBytes(saved.Body.Bytes(), "success").Bool(), saved.Body.String())
+		stored := request(http.MethodGet, "site.example.com", "/api/user/self", "", access, nil)
+		setting := gjson.GetBytes(stored.Body.Bytes(), "data.setting").String()
+		assert.True(t, gjson.Get(setting, "record_ip_log").Bool())
+		assert.EqualValues(t, 5000, gjson.Get(setting, "quota_warning_threshold").Int())
+	})
 	t.Run("subsite page reloads reach the web router without enabling blocked APIs", func(t *testing.T) {
 		for _, path := range []string{"/invoice/", "/usage-logs/common/", "/usage-logs/task/", "/dashboard/overview/", "/keys/", "/health/", "/channel-status/", "/rankings/", "/console/token", "/register/"} {
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
