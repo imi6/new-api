@@ -13,7 +13,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('saves the invoice switch independently of commission withdrawals', async () => {
+async function renderSitePolicy() {
   vi.stubGlobal('crypto', webcrypto)
   const user = userEvent.setup()
   const client = new QueryClient({
@@ -74,6 +74,11 @@ it('saves the invoice switch independently of commission withdrawals', async () 
   })
   const form = invoice.closest('form')
   if (!form) throw new Error('Missing policy form')
+  return { client, form, invoice, save, user }
+}
+
+it('saves the invoice switch independently of commission withdrawals', async () => {
+  const { client, form, invoice, save, user } = await renderSitePolicy()
   expect(invoice).not.toBeChecked()
   await user.click(invoice)
   expect(
@@ -91,7 +96,31 @@ it('saves the invoice switch independently of commission withdrawals', async () 
   expect(JSON.parse(String(body))).toMatchObject({
     invoice_enabled: true,
     withdrawals_enabled: true,
+    commission_bps: 10000,
   })
   expect(options?.headers?.['X-Security-Proof']).toBe('invoice-proof')
+  client.clear()
+})
+
+it('displays the stored commission as a percentage and submits changes as basis points', async () => {
+  const { client, form, save, user } = await renderSitePolicy()
+  const commission = within(form).getByRole('spinbutton', {
+    name: 'Commission rate (%)',
+  })
+  expect(commission).toHaveValue(100)
+  await user.clear(commission)
+  await user.type(commission, '96.03')
+  await user.click(within(form).getByRole('button', { name: 'Save changes' }))
+  await user.type(
+    await screen.findByLabelText('Password', { selector: 'input' }),
+    'test-password'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  await waitFor(() => expect(save).toHaveBeenCalledOnce())
+
+  const body = JSON.parse(String(save.mock.calls[0][1]))
+  expect(body).toMatchObject({ commission_bps: 9603 })
+  expect(body).not.toHaveProperty('commission_percent')
+  expect(commission).toHaveValue(96.03)
   client.clear()
 })
