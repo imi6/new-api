@@ -432,9 +432,20 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			assert.ErrorIs(t, ResizeSubsiteQuota(site.ID, member.Id, "usage", 200), ErrSubsiteInsufficientQuota)
 			settlement := SubsiteUsageSettlement{SiteID: site.ID, UserID: member.Id, Reference: "usage", Quota: 20,
 				FloorUnits: 14 * SubsiteMoneyScale, ProcurementUnits: 17 * SubsiteMoneyScale, CommissionEligible: true}
-			for range 2 {
-				require.NoError(t, SettleSubsiteQuota(settlement))
-			}
+			t.Run("普通余额提醒只接收首次提交的实际扣款", func(t *testing.T) {
+				previous := SubsiteBalanceCharged
+				t.Cleanup(func() { SubsiteBalanceCharged = previous })
+				var changes [][2]int64
+				SubsiteBalanceCharged = func(siteID, userID int, before, after int64) {
+					assert.Equal(t, site.ID, siteID)
+					assert.Equal(t, member.Id, userID)
+					changes = append(changes, [2]int64{before, after})
+				}
+				for range 2 {
+					require.NoError(t, SettleSubsiteQuota(settlement))
+				}
+				assert.Equal(t, [][2]int64{{100, 80}}, changes)
+			})
 			assert.ErrorIs(t, ReleaseSubsiteQuota(site.ID, member.Id, "usage"), ErrSubsiteFinanceConflict)
 			refund, err := ReserveSubsiteRefund(site.ID, member.Id, orderNo, "refund", 80)
 			require.NoError(t, err)
