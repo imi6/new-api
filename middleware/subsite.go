@@ -184,7 +184,7 @@ func subsiteCommerceAPIRoute(method, route string) bool {
 			return true
 		}
 	}
-	return subsiteCommerceDashboardRoute(method, route)
+	return subsiteCommerceDashboardRoute(method, route) || subsiteAccessTokenManagementRoute(method, route)
 }
 
 func subsiteCommerceDashboardRoute(method, route string) bool {
@@ -272,7 +272,11 @@ func subsitePublicOrSecurityRoute(method, route, path, status string) bool {
 			return true
 		}
 	}
-	return subsiteSecurityRoute(method, route) || subsiteAfterSalesRoute(method, route)
+	return subsiteSecurityRoute(method, route) || subsiteAccountPreferenceRoute(method, route) || subsiteAfterSalesRoute(method, route)
+}
+
+func subsiteAccountPreferenceRoute(method, route string) bool {
+	return method == http.MethodPut && route == "/api/user/setting"
 }
 
 func subsiteOAuthCallbackPath(path string) bool {
@@ -302,17 +306,57 @@ func subsiteSecurityRoute(method, route string) bool {
 	return false
 }
 
+func subsiteAccessTokenManagementRoute(method, route string) bool {
+	switch method {
+	case http.MethodGet:
+		return route == "/api/user/access_tokens" || route == "/api/user/access_tokens/catalog"
+	case http.MethodPost:
+		return route == "/api/user/access_tokens"
+	case http.MethodPatch:
+		return route == "/api/user/access_tokens/:id"
+	case http.MethodDelete:
+		return route == "/api/user/access_tokens/:id"
+	}
+	return false
+}
+
 func subsiteDashboardAllowed(c *gin.Context, user *model.UserBase, credential dashboardCredentialKind) bool {
 	siteID := CurrentSubsiteID(c)
+	if credential == dashboardCredentialPAT {
+		lookup := requestAccessTokenLookup(c)
+		if lookup == nil || (lookup.legacy && siteID != 0) || (!lookup.legacy && !lookup.token.IssuedForSite(siteID)) {
+			return false
+		}
+	}
 	if user.HomeSiteID == 0 {
 		return siteID == 0
 	}
-	if credential != dashboardCredentialInternal || user.Role != common.RoleCommonUser {
+	if user.Role != common.RoleCommonUser {
 		return false
 	}
 	method, route := c.Request.Method, c.FullPath()
+	if credential == dashboardCredentialPAT {
+		if siteID != user.HomeSiteID || method != http.MethodGet || !SubsiteCommerceAvailable(c) {
+			return false
+		}
+		// 分站令牌仅访问本站本人可用的分组、模型与消费记录。具体权限继续由令牌路由校验。
+		switch route {
+		case "/api/user/self/groups", "/api/user/models", "/api/log/self", "/api/log/self/stat":
+			return true
+		}
+		return false
+	}
+	if credential != dashboardCredentialInternal {
+		return false
+	}
+	if method == http.MethodDelete && route == "/api/user/access_tokens/legacy" {
+		return false
+	}
+	if subsiteAccessTokenManagementRoute(method, route) {
+		return siteID == user.HomeSiteID && SubsiteCommerceAvailable(c)
+	}
 	if siteID == user.HomeSiteID {
-		return subsiteSecurityRoute(method, route) || subsiteAfterSalesRoute(method, route) ||
+		return subsiteSecurityRoute(method, route) || subsiteAccountPreferenceRoute(method, route) || subsiteAfterSalesRoute(method, route) ||
 			(SubsiteCommerceAvailable(c) && subsiteCommerceDashboardRoute(method, route))
 	}
 	if siteID != 0 {
