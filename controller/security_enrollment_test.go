@@ -177,7 +177,7 @@ func accessTokenMutationEndpoints(tokenID int) []accessTokenEndpoint {
 // name and grant and that the legacy token still authenticates.
 func assertAccessTokensUnchanged(t *testing.T, userID int, scopedID int, legacy string) {
 	t.Helper()
-	tokens, err := model.ListUserAccessTokens(userID)
+	tokens, err := model.ListUserAccessTokens(userID, 0)
 	require.NoError(t, err)
 	require.Len(t, tokens, 1)
 	assert.Equal(t, scopedID, tokens[0].Id)
@@ -318,7 +318,7 @@ func TestSecurityEnrollmentAccessTokenLifecycleConsumesProofs(t *testing.T) {
 	legacyUser, err := model.ValidateAccessToken("previous-token")
 	require.NoError(t, err)
 	require.NotNil(t, legacyUser, "creating scoped tokens leaves the legacy token alone")
-	tokens, err := model.ListUserAccessTokens(user.Id)
+	tokens, err := model.ListUserAccessTokens(user.Id, 0)
 	require.NoError(t, err)
 	require.Len(t, tokens, 2)
 	first, second := tokens[0], tokens[1]
@@ -902,7 +902,7 @@ func TestSecurityEnrollmentAccessTokenStepUpBoundaries(t *testing.T) {
 		require.True(t, body.Success, body.Message)
 		var proof service.SecurityProof
 		require.NoError(t, common.Unmarshal(body.Data, &proof))
-		_, err := model.DeleteUserAccessToken(user.Id, token.Id)
+		_, err := model.DeleteUserAccessToken(user.Id, token.Id, 0)
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusUnauthorized, accessTokenRequest(router, http.MethodPost, "/api/user/2fa/setup", raw, proof.ProofToken, `{}`).Code)
 		// A request that authenticated just before the revocation cannot spend it either.

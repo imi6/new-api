@@ -294,7 +294,7 @@ func TestKeyUsageRoutes(t *testing.T) {
 					raw := model.AccessTokenPrefix + strings.Repeat(tc.fixture, 43)
 					token := model.UserAccessToken{Name: tc.scope, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
 					require.NoError(t, token.SetScopes([]string{tc.scope}))
-					require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+					require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser, 0))
 					for _, path := range []string{ownerPath, ownerPath + "/export"} {
 						response := keyUsageTestRequest(engine, path, "Bearer "+raw, "", "")
 						assert.Equal(t, tc.status, response.Code, response.Body.String())
