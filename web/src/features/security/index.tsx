@@ -52,6 +52,12 @@ export function Security() {
   )
   const showPlatformControls =
     Boolean(status && (status.subsite_id ?? 0) === 0) && !afterSalesOnly
+  const showAccessTokens =
+    !afterSalesOnly &&
+    (status?.subsite_id
+      ? status.subsite_commerce_enabled === true &&
+        status.subsite_id === profile?.home_site_id
+      : showPlatformControls && !profile?.home_site_id)
 
   let content: ReactNode
   if (loading) {
@@ -120,7 +126,7 @@ export function Security() {
               {t('Sessions & Access')}
             </h3>
             <LoginSessionsCard />
-            {showPlatformControls && <AccessTokensCard />}
+            {showAccessTokens && <AccessTokensCard />}
           </section>
           {showPlatformControls && (
             <section aria-labelledby='security-account' className='space-y-4'>
@@ -142,7 +148,7 @@ export function Security() {
             {showPlatformControls && <PasskeyCard loading={loading} />}
             <TwoFACard loading={loading} />
           </div>
-          {showPlatformControls && (
+          {!afterSalesOnly && (
             <section aria-labelledby='security-privacy' className='space-y-4'>
               <h3 id='security-privacy' className='text-sm font-semibold'>
                 {t('Privacy')}
