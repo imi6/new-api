@@ -22,6 +22,9 @@ var (
 	ErrSubsiteInvalidFinance    = errors.New("invalid subsite financial operation")
 )
 
+// SubsiteBalanceCharged 由服务层初始化时注册，在普通个人钱包扣费提交后接收余额变化。
+var SubsiteBalanceCharged func(siteID, userID int, before, after int64)
+
 type SubsiteWallet struct {
 	SiteID    int `json:"site_id" gorm:"primaryKey;autoIncrement:false"`
 	UserID    int `json:"user_id" gorm:"primaryKey;autoIncrement:false"`
@@ -655,6 +658,8 @@ func applySubsiteHold(input SubsiteUsageSettlement, release, stageOnFailure bool
 		return ErrSubsiteInvalidFinance
 	}
 	var tokenKey string
+	onBalanceCharged := SubsiteBalanceCharged
+	var balanceBefore, balanceAfter int64
 	settle := func(tx *gorm.DB) error {
 		input := input
 		wallet, hold, err := lockSubsiteUsage(tx, input.SiteID, input.UserID, input.Reference)
@@ -785,6 +790,11 @@ func applySubsiteHold(input SubsiteUsageSettlement, release, stageOnFailure bool
 				return err
 			}
 		} else {
+			if onBalanceCharged != nil && !release && hold.TeamID == 0 && input.Quota > 0 {
+				// 普通余额包含预扣冻结额度，预扣本身不产生余额提醒。
+				balanceBefore = int64(wallet.Available) + int64(wallet.Held)
+				balanceAfter = balanceBefore - int64(input.Quota)
+			}
 			paidQuota, disputedAt, err = finishSubsiteBatches(tx, wallet, hold, input.Quota)
 			if err != nil {
 				return err
@@ -866,6 +876,9 @@ func applySubsiteHold(input SubsiteUsageSettlement, release, stageOnFailure bool
 		return errors.Join(err, settleErr)
 	}
 	syncSubsiteTokenQuota(tokenKey)
+	if balanceBefore > balanceAfter {
+		onBalanceCharged(input.SiteID, input.UserID, balanceBefore, balanceAfter)
+	}
 	return nil
 }
 

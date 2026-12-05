@@ -61,7 +61,8 @@ func ListAccessTokens(c *gin.Context) {
 	if !ok {
 		return
 	}
-	tokens, err := model.ListUserAccessTokens(identity.UserID)
+	siteID := middleware.CurrentSubsiteID(c)
+	tokens, err := model.ListUserAccessTokens(identity.UserID, siteID)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -71,7 +72,7 @@ func ListAccessTokens(c *gin.Context) {
 		items = append(items, newAccessTokenItem(&tokens[i]))
 	}
 	var legacy gin.H
-	if !model.LegacyAccessTokensRetired(common.GetTimestamp()) {
+	if siteID == 0 && !model.LegacyAccessTokensRetired(common.GetTimestamp()) {
 		status, err := model.GetUserAccessTokenStatus(identity.UserID)
 		if err != nil {
 			writeSecurityOperationError(c, err)
@@ -97,7 +98,7 @@ func GetAccessTokenCatalog(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, gin.H{
-		"groups":              service.AccessTokenCatalog(identity.UserID, c.GetInt("role")),
+		"groups":              service.AccessTokenCatalog(identity.UserID, c.GetInt("role"), middleware.CurrentSubsiteID(c)),
 		"max_tokens":          service.AccessTokenMaxPerUser,
 		"default_expiry_days": service.AccessTokenDefaultExpiryDays,
 	})
@@ -134,7 +135,8 @@ func CreateAccessToken(c *gin.Context) {
 		writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_EXPIRY_INVALID", "Access token expiry must be at least one hour from now.")
 		return
 	}
-	scopes, err := service.NormalizeAccessTokenScopes(identity.UserID, c.GetInt("role"), req.Scopes)
+	siteID := middleware.CurrentSubsiteID(c)
+	scopes, err := service.NormalizeAccessTokenScopes(identity.UserID, c.GetInt("role"), siteID, req.Scopes)
 	switch {
 	case errors.Is(err, service.ErrAccessTokenScopeForbidden):
 		writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_SCOPE_FORBIDDEN", "You cannot grant one or more of these permissions.")
@@ -156,7 +158,7 @@ func CreateAccessToken(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	raw := model.AccessTokenPrefix + suffix
+	raw := model.AccessTokenPrefixForSite(siteID) + suffix
 	token := &model.UserAccessToken{
 		Name:      name,
 		TokenHash: model.AccessTokenFingerprint(raw),
@@ -164,11 +166,11 @@ func CreateAccessToken(c *gin.Context) {
 		ExpiresAt: req.ExpiresAt,
 		CreatedAt: now,
 	}
-	if err := token.SetScopes(scopes); err != nil {
+	if err := token.SetSiteScopes(siteID, scopes); err != nil {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	if err := model.CreateUserAccessToken(identity.UserID, token, service.AccessTokenMaxPerUser); err != nil {
+	if err := model.CreateUserAccessToken(identity.UserID, token, service.AccessTokenMaxPerUser, siteID); err != nil {
 		if errors.Is(err, model.ErrAccessTokenLimit) {
 			writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_LIMIT", "You can create at most {{count}} access tokens", map[string]any{"count": service.AccessTokenMaxPerUser})
 			return
@@ -210,8 +212,9 @@ func UpdateAccessToken(c *gin.Context) {
 	}
 	var scopes []string
 	var previous *model.UserAccessToken
+	siteID := middleware.CurrentSubsiteID(c)
 	if req.Scopes != nil {
-		previous, err = model.GetUserAccessToken(identity.UserID, id)
+		previous, err = model.GetUserAccessToken(identity.UserID, id, siteID)
 		if errors.Is(err, model.ErrAccessTokenNotFound) {
 			writeAccessTokenError(c, http.StatusNotFound, "ACCESS_TOKEN_NOT_FOUND", model.ErrAccessTokenNotFound.Error())
 			return
@@ -220,7 +223,7 @@ func UpdateAccessToken(c *gin.Context) {
 			writeSecurityOperationError(c, err)
 			return
 		}
-		scopes, err = service.NormalizeAccessTokenScopes(identity.UserID, c.GetInt("role"), req.Scopes)
+		scopes, err = service.NormalizeAccessTokenScopes(identity.UserID, c.GetInt("role"), siteID, req.Scopes)
 		switch {
 		case errors.Is(err, service.ErrAccessTokenScopeForbidden):
 			writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_SCOPE_FORBIDDEN", "You cannot grant one or more of these permissions.")
@@ -238,7 +241,7 @@ func UpdateAccessToken(c *gin.Context) {
 			return
 		}
 	}
-	token, err := model.UpdateUserAccessToken(identity.UserID, id, name, scopes)
+	token, err := model.UpdateUserAccessToken(identity.UserID, id, siteID, name, scopes)
 	if errors.Is(err, model.ErrAccessTokenNotFound) {
 		writeAccessTokenError(c, http.StatusNotFound, "ACCESS_TOKEN_NOT_FOUND", model.ErrAccessTokenNotFound.Error())
 		return
@@ -274,7 +277,8 @@ func DeleteAccessToken(c *gin.Context) {
 		writeAccessTokenError(c, http.StatusNotFound, "ACCESS_TOKEN_NOT_FOUND", model.ErrAccessTokenNotFound.Error())
 		return
 	}
-	if _, err := model.GetUserAccessToken(identity.UserID, id); err != nil {
+	siteID := middleware.CurrentSubsiteID(c)
+	if _, err := model.GetUserAccessToken(identity.UserID, id, siteID); err != nil {
 		if errors.Is(err, model.ErrAccessTokenNotFound) {
 			writeAccessTokenError(c, http.StatusNotFound, "ACCESS_TOKEN_NOT_FOUND", model.ErrAccessTokenNotFound.Error())
 			return
@@ -290,7 +294,7 @@ func DeleteAccessToken(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccessTokenRevoke, Context: proofContext}) == nil {
 		return
 	}
-	token, err := model.DeleteUserAccessToken(identity.UserID, id)
+	token, err := model.DeleteUserAccessToken(identity.UserID, id, siteID)
 	if errors.Is(err, model.ErrAccessTokenNotFound) {
 		writeAccessTokenError(c, http.StatusNotFound, "ACCESS_TOKEN_NOT_FOUND", model.ErrAccessTokenNotFound.Error())
 		return
