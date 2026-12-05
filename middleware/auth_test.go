@@ -423,7 +423,7 @@ func createMiddlewareScopedToken(t *testing.T, userID int, expiresAt int64, scop
 	raw := model.AccessTokenPrefix + suffix
 	token := &model.UserAccessToken{Name: "middleware token", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw), ExpiresAt: expiresAt}
 	require.NoError(t, token.SetScopes(scopes))
-	require.NoError(t, model.CreateUserAccessToken(userID, token, service.AccessTokenMaxPerUser))
+	require.NoError(t, model.CreateUserAccessToken(userID, token, service.AccessTokenMaxPerUser, 0))
 	return raw, token
 }
 

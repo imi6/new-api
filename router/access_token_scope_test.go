@@ -197,7 +197,7 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 				raw := model.AccessTokenPrefix + suffix
 				token := model.UserAccessToken{Name: tc.name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
 				require.NoError(t, token.SetScopes([]string{tc.scope}))
-				require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+				require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser, 0))
 				req.Header.Set("Authorization", "Bearer "+raw)
 			}
 			recorder := httptest.NewRecorder()
@@ -209,7 +209,7 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 }
 
 func TestAccessTokenCatalogCoversEveryPermission(t *testing.T) {
-	catalog := service.AccessTokenCatalog(1, common.RoleRootUser)
+	catalog := service.AccessTokenCatalog(1, common.RoleRootUser, 0)
 	scopes := map[string]bool{}
 	resources := map[string]int{}
 	for _, group := range catalog {
@@ -259,7 +259,7 @@ func TestTelegramTrialConfigRequiresAdministratorBrowserSession(t *testing.T) {
 	pat := model.AccessTokenPrefix + strings.Repeat("t", 43)
 	access := &model.UserAccessToken{Name: "trial-root-pat", TokenHash: model.AccessTokenFingerprint(pat), TokenHint: model.AccessTokenHint(pat)}
 	require.NoError(t, access.SetScopes([]string{"option:read", "option:write"}))
-	require.NoError(t, model.CreateUserAccessToken(rootID, access, service.AccessTokenMaxPerUser))
+	require.NoError(t, model.CreateUserAccessToken(rootID, access, service.AccessTokenMaxPerUser, 0))
 	engine := gin.New()
 	SetApiRouter(engine)
 	for _, tc := range []struct {
@@ -410,7 +410,7 @@ func TestAffiliateCashRoutesEnforceOwnershipAndRoles(t *testing.T) {
 		raw := model.AccessTokenPrefix + strings.Repeat("a", 43)
 		token := &model.UserAccessToken{Name: "cash-route-pat", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
 		require.NoError(t, token.SetScopes([]string{"wallet:read", "wallet:write", "billing:read", "billing:write", "option:read", "option:write"}))
-		require.NoError(t, model.CreateUserAccessToken(users[2].Id, token, service.AccessTokenMaxPerUser))
+		require.NoError(t, model.CreateUserAccessToken(users[2].Id, token, service.AccessTokenMaxPerUser, 0))
 		for _, route := range engine.Routes() {
 			if !strings.HasPrefix(route.Path, selfBase) && !strings.HasPrefix(route.Path, adminBase) {
 				continue
@@ -612,7 +612,7 @@ func TestInvoiceDeletionRouteAuthorizationAndFileCleanup(t *testing.T) {
 		raw := model.AccessTokenPrefix + common.GetRandomString(43)
 		token := model.UserAccessToken{Name: test.name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw), ExpiresAt: test.expiresAt}
 		require.NoError(t, token.SetScopes([]string{test.scope}))
-		require.NoError(t, model.CreateUserAccessToken(users[1].Id, &token, service.AccessTokenMaxPerUser))
+		require.NoError(t, model.CreateUserAccessToken(users[1].Id, &token, service.AccessTokenMaxPerUser, 0))
 		assert.Equal(t, test.status, request(http.MethodPost, path, raw, payload).Code, test.name)
 	}
 	// 拒绝的请求不能删除文件或申请；所有者在真正删除前仍能下载。
@@ -659,7 +659,7 @@ func TestInvoiceDeletionRouteAuthorizationAndFileCleanup(t *testing.T) {
 	raw := model.AccessTokenPrefix + common.GetRandomString(43)
 	writer := model.UserAccessToken{Name: "invoice writer", TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
 	require.NoError(t, writer.SetScopes([]string{"billing:write"}))
-	require.NoError(t, model.CreateUserAccessToken(users[1].Id, &writer, service.AccessTokenMaxPerUser))
+	require.NoError(t, model.CreateUserAccessToken(users[1].Id, &writer, service.AccessTokenMaxPerUser, 0))
 	response = request(http.MethodPost, fmt.Sprintf("/api/invoice/admin/%d/delete", second.Id), raw, payload)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
