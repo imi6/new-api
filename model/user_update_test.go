@@ -665,7 +665,7 @@ func createTestUserAccessToken(t *testing.T, userID int, raw string, expiresAt i
 	t.Helper()
 	token := UserAccessToken{Name: raw, TokenHash: AccessTokenFingerprint(raw), TokenHint: AccessTokenHint(raw), ExpiresAt: expiresAt}
 	require.NoError(t, token.SetScopes([]string{"profile:read"}))
-	require.NoError(t, CreateUserAccessToken(userID, &token, 20))
+	require.NoError(t, CreateUserAccessToken(userID, &token, 20, 0))
 	return token
 }
 
@@ -746,30 +746,30 @@ func TestUserAccessTokenLimitAndOwnership(t *testing.T) {
 		}
 	}
 	extra := UserAccessToken{TokenHash: AccessTokenFingerprint("nap_limit_extra")}
-	require.ErrorIs(t, CreateUserAccessToken(owner.Id, &extra, 20), ErrAccessTokenLimit)
+	require.ErrorIs(t, CreateUserAccessToken(owner.Id, &extra, 20, 0), ErrAccessTokenLimit)
 	var count int64
 	require.NoError(t, DB.Model(&UserAccessToken{}).Where("user_id = ?", owner.Id).Count(&count).Error)
 	assert.EqualValues(t, 20, count)
 
-	_, err := UpdateUserAccessToken(other.Id, first.Id, "stolen", []string{"profile:read"})
+	_, err := UpdateUserAccessToken(other.Id, first.Id, 0, "stolen", []string{"profile:read"})
 	require.ErrorIs(t, err, ErrAccessTokenNotFound)
-	_, err = DeleteUserAccessToken(other.Id, first.Id)
+	_, err = DeleteUserAccessToken(other.Id, first.Id, 0)
 	require.ErrorIs(t, err, ErrAccessTokenNotFound)
-	stored, err := GetUserAccessToken(owner.Id, first.Id)
+	stored, err := GetUserAccessToken(owner.Id, first.Id, 0)
 	require.NoError(t, err)
 	assert.Equal(t, first.Name, stored.Name)
 
 	assert.Equal(t, first.Scopes, stored.Scopes)
 
-	renamed, err := UpdateUserAccessToken(owner.Id, first.Id, "renamed", nil)
+	renamed, err := UpdateUserAccessToken(owner.Id, first.Id, 0, "renamed", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "renamed", renamed.Name)
 	assert.Equal(t, first.Scopes, renamed.Scopes, "a rename keeps the grant")
-	regranted, err := UpdateUserAccessToken(owner.Id, first.Id, "regranted", []string{"usage:read"})
+	regranted, err := UpdateUserAccessToken(owner.Id, first.Id, 0, "regranted", []string{"usage:read"})
 	require.NoError(t, err)
 	assert.Equal(t, "regranted", regranted.Name)
 	assert.Equal(t, []string{"usage:read"}, regranted.GetScopes())
-	deleted, err := DeleteUserAccessToken(owner.Id, first.Id)
+	deleted, err := DeleteUserAccessToken(owner.Id, first.Id, 0)
 	require.NoError(t, err)
 	assert.Equal(t, first.TokenHash, deleted.TokenHash)
 	found, err := FindUserAccessTokenByHash(first.TokenHash)
@@ -821,7 +821,7 @@ func TestValidateAuthSessionWithTxChecksAccessTokenIdentity(t *testing.T) {
 			require.NoError(t, DB.Model(token).Update("expires_at", now.Add(-time.Second).Unix()).Error)
 		}},
 		{name: "deleted token", wantErr: true, prepare: func(user *User, token *UserAccessToken, _ *AuthSessionIdentity) {
-			_, err := DeleteUserAccessToken(user.Id, token.Id)
+			_, err := DeleteUserAccessToken(user.Id, token.Id, 0)
 			require.NoError(t, err)
 		}},
 		{name: "another user's token", wantErr: true, prepare: func(_ *User, _ *UserAccessToken, identity *AuthSessionIdentity) {

@@ -34,6 +34,7 @@ interface ProfileSettingsCardProps {
   profile: UserProfile | null
   loading: boolean
   onProfileUpdate: () => void
+  emailOnly: boolean
   quotaRemindEnabled: boolean
   quotaRemindThreshold: number
 }
@@ -42,6 +43,7 @@ export function ProfileSettingsCard({
   profile,
   loading,
   onProfileUpdate,
+  emailOnly,
   quotaRemindEnabled,
   quotaRemindThreshold,
 }: ProfileSettingsCardProps) {
@@ -74,6 +76,7 @@ export function ProfileSettingsCard({
       <NotificationTab
         profile={profile}
         onUpdate={onProfileUpdate}
+        emailOnly={emailOnly}
         quotaRemindEnabled={quotaRemindEnabled}
         quotaRemindThreshold={quotaRemindThreshold}
       />

@@ -2,15 +2,21 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/bytedance/gopkg/util/gopool"
 )
 
 // NotifyChannelWatchers sends a channel notice (a channel disabled or enabled
@@ -65,7 +71,54 @@ func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSet
 	return sentCount
 }
 
+// NotifySubsiteWalletBalance 在结算提交后异步处理普通钱包的低余额提醒。
+func NotifySubsiteWalletBalance(siteID, userID int, before, after int64) {
+	if !common.QuotaRemindEnabled {
+		return
+	}
+	gopool.Go(func() {
+		user, err := model.GetUserCache(userID)
+		if err != nil || user.HomeSiteID != siteID || user.Status != common.UserStatusEnabled {
+			return
+		}
+		settings := user.GetSetting()
+		if !quotaReminderDue(settings, before, after) {
+			return
+		}
+		prompt := i18n.Translate(settings.Language, i18n.MsgNotifyQuotaLowTitle)
+		sendSubsiteQuotaReminder(siteID, userID, user.Email, settings, prompt, logger.FormatQuota(int(after)))
+	})
+}
+
+func sendSubsiteQuotaReminder(siteID, userID int, email string, settings dto.UserSetting, prompt, remaining string) {
+	// 给任意用户配置的网络地址发送请求会暴露出站 IP。分站提醒走已经配置的发信通道。
+	if settings.NotifyType != "" && settings.NotifyType != dto.NotifyTypeEmail {
+		return
+	}
+	var site model.Subsite
+	if err := model.DB.Where("status = ?", model.SubsiteActive).First(&site, siteID).Error; err != nil {
+		return
+	}
+	domain, err := model.PreferredSubsiteDomain(model.DB, &site)
+	if err != nil {
+		return
+	}
+	host, ok := model.NormalizeSubsiteHost(domain.Host)
+	if !ok {
+		return
+	}
+	topUpLink := (&url.URL{Scheme: "https", Host: host, Path: "/wallet"}).String()
+	content, values := quotaNotifyContent(settings.Language, dto.NotifyTypeEmail, prompt, remaining, topUpLink)
+	if err := notifyUser(userID, email, settings, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, values), &site); err != nil {
+		common.SysError(fmt.Sprintf("Failed to send a subsite quota reminder for user %d", userID))
+	}
+}
+
 func NotifyUser(userId int, userEmail string, userSetting dto.UserSetting, data dto.Notify) error {
+	return notifyUser(userId, userEmail, userSetting, data, nil)
+}
+
+func notifyUser(userId int, userEmail string, userSetting dto.UserSetting, data dto.Notify, site *model.Subsite) error {
 	notifyType := userSetting.NotifyType
 	if notifyType == "" {
 		notifyType = dto.NotifyTypeEmail
@@ -92,7 +145,7 @@ func NotifyUser(userId int, userEmail string, userSetting dto.UserSetting, data 
 			common.SysLog(common.LogText("user %d has no email, skip sending email", userId))
 			return nil
 		}
-		return sendEmailNotify(emailToUse, data)
+		return sendEmailNotify(emailToUse, data, site)
 	case dto.NotifyTypeWebhook:
 		webhookURLStr := userSetting.WebhookUrl
 		if webhookURLStr == "" {
@@ -122,14 +175,26 @@ func NotifyUser(userId int, userEmail string, userSetting dto.UserSetting, data 
 	return nil
 }
 
-func sendEmailNotify(userEmail string, data dto.Notify) error {
+func sendEmailNotify(userEmail string, data dto.Notify, site *model.Subsite) error {
 	// make email content
 	content := data.Content
 	// 处理占位符
 	for _, value := range data.Values {
 		content = strings.Replace(content, dto.ContentValueParam, fmt.Sprintf("%v", value), 1)
 	}
-	return common.SendEmail(data.Title, userEmail, content)
+	if site == nil {
+		return common.SendEmail(data.Title, userEmail, content)
+	}
+	address, err := mail.ParseAddress(userEmail)
+	if err != nil || address.Address != userEmail {
+		return model.ErrSubsiteInvalid
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if SubsiteSecurityMode(site.MailMode) == SubsiteSecurityInherit {
+		return common.SendEmailWithSenderName(ctx, data.Title, userEmail, content, site.Name)
+	}
+	return SendSubsiteEmail(ctx, site, data.Title, userEmail, content)
 }
 
 func sendBarkNotify(barkURL string, data dto.Notify) error {
