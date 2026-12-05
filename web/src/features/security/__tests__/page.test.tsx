@@ -192,6 +192,7 @@ describe('security page migration', () => {
         success: true,
         data: {
           subsite_id: 7,
+          subsite_commerce_enabled: true,
           github_oauth: true,
           subsite_telegram_security_url: 'https://platform.example.com/security',
         },
@@ -229,16 +230,16 @@ describe('security page migration', () => {
     expect(
       within(bindings).getByRole('link', { name: 'Bot settings' })
     ).toHaveAttribute('href', 'https://platform.example.com/security')
-    expect(screen.queryByText('Access tokens')).not.toBeInTheDocument()
+    expect(await screen.findByText('No access tokens')).toBeVisible()
     expect(screen.queryByText('Passkey Login')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Delete Account' })
     ).not.toBeInTheDocument()
     expect(
-      screen.queryByRole('switch', { name: 'Record IP Address' })
-    ).not.toBeInTheDocument()
+      screen.getByRole('switch', { name: 'Record IP Address' })
+    ).toBeVisible()
     const requests = get.mock.calls.map(([url]) => url)
-    expect(requests).not.toContain('/api/user/access_tokens')
+    expect(requests).toContain('/api/user/access_tokens')
     expect(requests).not.toContain('/api/user/passkey')
     expect(requests).not.toContain('/api/user/oauth/bindings')
     expect(requests).not.toContain('/api/user/self/telegram-bot')

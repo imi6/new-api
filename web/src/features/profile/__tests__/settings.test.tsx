@@ -60,7 +60,7 @@ const settings = {
 
 afterEach(() => vi.restoreAllMocks())
 
-it('shows language preferences but no unsupported notification settings on a subsite', async () => {
+it('saves a subsite member’s notification preferences through the shared settings API', async () => {
   const client = new QueryClient()
   client.setQueryData(['status'], {
     subsite_id: 7,
@@ -69,6 +69,9 @@ it('shows language preferences but no unsupported notification settings on a sub
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { ...profile, home_site_id: 7 } },
   })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
   render(
     <QueryClientProvider client={client}>
       <Profile />
@@ -77,7 +80,16 @@ it('shows language preferences but no unsupported notification settings on a sub
 
   expect(await screen.findByRole('heading', { name: 'Alice' })).toBeVisible()
   expect(screen.getByText('Language Preferences')).toBeVisible()
+  expect(screen.getByLabelText('Notification Email')).toBeVisible()
   expect(screen.queryByText('Notification Method')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('switch', { name: 'Low balance reminder' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/user/setting',
+      expect.objectContaining({ quota_warning_enabled: false })
+    )
+  )
   client.clear()
 })
 
