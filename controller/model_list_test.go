@@ -173,11 +173,14 @@ func pricingByModelName(pricings []model.Pricing) map[string]model.Pricing {
 	return byName
 }
 
-func modelSquareData[T any](t *testing.T, handler gin.HandlerFunc, path, userGroup string) T {
+func modelSquareData[T any](t *testing.T, handler gin.HandlerFunc, path, userGroup string, sites ...*model.Subsite) T {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodGet, path, nil)
+	if len(sites) > 0 {
+		ctx.Request = ctx.Request.WithContext(model.WithSubsiteRequest(ctx.Request.Context(), model.SubsiteRequest{Site: sites[0]}))
+	}
 	if userGroup != "" {
 		common.SetContextKey(ctx, constant.ContextKeyUserGroup, userGroup)
 	}
@@ -284,6 +287,30 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 			GetPricing(mainPricingContext)
 			assert.Equal(t, http.StatusOK, mainPricingRecorder.Code)
 			assert.NotContains(t, mainPricingRecorder.Body.String(), "model_plaza_description")
+
+			supply := model.SubsiteSupplyGroup{SiteID: site.ID, Name: "Store supply", NameKey: "store-supply",
+				Platform: "openai", BillingMode: "balance_only", Ratio: 1, Enabled: true, Version: 1}
+			require.NoError(t, db.Create(&supply).Error)
+			account := model.SubsiteSupplyAccount{SiteID: site.ID, Name: "Store upstream", NameKey: "store-upstream",
+				Platform: supply.Platform, BaseURL: "https://example.com", EncryptedKey: "fixture", HasAPIKey: true, Enabled: true, Version: 1}
+			require.NoError(t, db.Create(&account).Error)
+			require.NoError(t, db.Create(&model.SubsiteSupplyMembership{SiteID: site.ID, AccountID: account.ID, GroupID: supply.ID}).Error)
+			supplyGroup := fmt.Sprintf("subsite-supply:%d", supply.ID)
+			require.NoError(t, db.Create(&[]model.PerfMetric{
+				{SiteID: site.ID, ModelName: "store-model", Group: supplyGroup, BucketTs: ts,
+					RequestCount: 1, SuccessCount: 1, TotalLatencyMs: 500, OutputTokens: 20, GenerationMs: 500},
+				{SiteID: site.ID, ModelName: "store-model", Group: "blocked", BucketTs: ts, RequestCount: 1},
+			}).Error)
+			storeSummary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary,
+				"/api/perf-metrics/summary?recent_model=store-model", "", &site)
+			require.Len(t, storeSummary.Models, 1)
+			assert.Equal(t, "store-model", storeSummary.Models[0].ModelName)
+			assert.Equal(t, 100.0, storeSummary.Models[0].SuccessRate)
+			assert.EqualValues(t, 500, storeSummary.Models[0].AvgLatencyMs)
+			assert.Equal(t, 40.0, storeSummary.Models[0].AvgTps)
+			storeDetail := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, "/api/perf-metrics?model=store-model", "", &site)
+			require.Len(t, storeDetail.Groups, 1)
+			assert.Equal(t, supplyGroup, storeDetail.Groups[0].Group)
 
 			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{}`))
 			assert.Empty(t, modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
