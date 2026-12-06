@@ -185,7 +185,7 @@ func updateSubsiteSecurity(c *gin.Context, owner bool) {
 			address, addressErr := mail.ParseAddress(req.MailAddress)
 			account := strings.TrimSpace(req.MailAccount)
 			password := site.MailPassword
-			if !ok || !service.SubsiteSMTPHostAllowed(host) || (req.MailPort != 465 && req.MailPort != 587) ||
+			if !ok || (req.MailPort != 465 && req.MailPort != 587) ||
 				addressErr != nil || address.Address != req.MailAddress || account == "" || strings.ContainsAny(account, "\r\n\x00") ||
 				(req.MailPassword == "" && (password == "" || host != site.MailHost || req.MailPort != site.MailPort || account != site.MailAccount)) {
 				return model.ErrSubsiteInvalid
