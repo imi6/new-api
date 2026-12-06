@@ -27,6 +27,7 @@ import { z } from 'zod'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -52,6 +53,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
+import {
+  getServerErrorMessage,
+  isServerErrorCancelled,
+} from '@/lib/server-error-message'
 
 import {
   subsiteKeys,
@@ -205,6 +210,18 @@ function SubsiteSecurityForm({
       dingtalk_client_secret: '',
     },
   })
+  const test = useMutation({
+    meta: { errorToast: false },
+    mutationFn: async () => {
+      const proof = await verification.authorize(siteId, 'mail_test', {})
+      if (!proof) return false
+      await subsites.testMail(siteId, proof)
+      return true
+    },
+    onSuccess: (sent) => {
+      if (sent) toast.success(t('Test email sent'))
+    },
+  })
   const save = useMutation({
     mutationFn: async () => {
       const result = schema.parse(form.getValues())
@@ -219,20 +236,10 @@ function SubsiteSecurityForm({
     },
     onSuccess: async (saved) => {
       if (!saved) return
+      test.reset()
       form.reset()
       await queryClient.invalidateQueries({ queryKey: subsiteKeys.all })
       toast.success(t('Saved successfully'))
-    },
-  })
-  const test = useMutation({
-    mutationFn: async () => {
-      const proof = await verification.authorize(siteId, 'mail_test', {})
-      if (!proof) return false
-      await subsites.testMail(siteId, proof)
-      return true
-    },
-    onSuccess: (sent) => {
-      if (sent) toast.success(t('Test email sent'))
     },
   })
   const disabled = readOnly || save.isPending || test.isPending
@@ -542,7 +549,7 @@ function SubsiteSecurityForm({
                 )}
               </CardContent>
               {!readOnly && config.mail_mode !== 'off' && (
-                <CardFooter>
+                <CardFooter className='flex-col items-start gap-3'>
                   <Button
                     type='button'
                     variant='outline'
@@ -551,6 +558,13 @@ function SubsiteSecurityForm({
                   >
                     {t('Send test email')}
                   </Button>
+                  {test.isError && !isServerErrorCancelled(test.error) && (
+                    <Alert variant='destructive'>
+                      <AlertDescription>
+                        {getServerErrorMessage(test.error)}
+                      </AlertDescription>
+                    </Alert>
+                  )}
                 </CardFooter>
               )}
             </Card>
