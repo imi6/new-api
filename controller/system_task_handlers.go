@@ -28,6 +28,26 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(subsiteCodeExpiryHandler{})
 	service.RegisterSystemTaskHandler(subsiteDomainRecheckHandler{})
 	service.RegisterSystemTaskHandler(subsiteNoticeMailHandler{})
+	service.RegisterSystemTaskHandler(supportTicketAutoCloseHandler{})
+}
+
+type supportTicketAutoCloseHandler struct{}
+
+func (supportTicketAutoCloseHandler) Type() string { return model.SystemTaskTypeSupportTicketAutoClose }
+
+func (supportTicketAutoCloseHandler) Enabled() bool { return true }
+
+func (supportTicketAutoCloseHandler) Interval() time.Duration { return time.Minute }
+
+func (supportTicketAutoCloseHandler) NewPayload() any { return nil }
+
+func (supportTicketAutoCloseHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	closed, err := model.AutoCloseSupportTickets(ctx, time.Now())
+	status := model.SystemTaskStatusSucceeded
+	if err != nil {
+		status = model.SystemTaskStatusFailed
+	}
+	finishSystemTaskHandler(task, runnerID, status, map[string]int64{"closed_count": closed}, err)
 }
 
 type subsiteCodeExpiryHandler struct{}
