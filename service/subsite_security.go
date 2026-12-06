@@ -76,15 +76,6 @@ func OpenSubsiteSecret(siteID int, kind, secret string) (string, error) {
 	return string(plaintext), nil
 }
 
-func SubsiteSMTPHostAllowed(host string) bool {
-	for value := range strings.SplitSeq(os.Getenv("SUBSITE_SMTP_HOSTS"), ",") {
-		if allowed, ok := model.NormalizeSubsiteHost(value); ok && host == allowed {
-			return true
-		}
-	}
-	return false
-}
-
 func SubsiteAuthMailAvailable(site *model.Subsite) bool {
 	if site != nil && site.MailMode == SubsiteSecurityOff {
 		return false
@@ -104,7 +95,8 @@ func SendSubsiteEmail(ctx context.Context, site *model.Subsite, subject, receive
 	if site == nil || SubsiteSecurityMode(site.MailMode) == SubsiteSecurityInherit {
 		return common.SendEmailContext(ctx, subject, receiver, content)
 	}
-	if site.MailMode != SubsiteSecurityCustom || site.MailAddress == "" || site.MailAccount == "" || site.MailPassword == "" || !SubsiteSMTPHostAllowed(site.MailHost) {
+	host, validHost := model.NormalizeSubsiteHost(site.MailHost)
+	if !validHost || site.MailMode != SubsiteSecurityCustom || site.MailAddress == "" || site.MailAccount == "" || site.MailPassword == "" {
 		return model.ErrSubsiteConflict
 	}
 	address, err := mail.ParseAddress(receiver)
@@ -119,10 +111,15 @@ func SendSubsiteEmail(ctx context.Context, site *model.Subsite, subject, receive
 	protected := &protectedFetchDialer{
 		resolver: net.DefaultResolver, dialContext: dialer.DialContext,
 		getProtection: func() (*common.SSRFProtection, bool, error) {
-			return &common.SSRFProtection{AllowedPorts: []int{465, 587}, ApplyIPFilterForDomain: true}, true, nil
+			return &common.SSRFProtection{
+				AllowedPorts:           []int{465, 587},
+				ApplyIPFilterForDomain: true,
+				// 拦截可将流量转发到 IPv4 地址的本地转换与隧道网段。
+				IpList: []string{"64:ff9b:1::/48", "2002::/16"},
+			}, true, nil
 		},
 	}
-	conn, err := protected.DialContext(ctx, "tcp", net.JoinHostPort(site.MailHost+".", strconv.Itoa(site.MailPort)))
+	conn, err := protected.DialContext(ctx, "tcp", net.JoinHostPort(host+".", strconv.Itoa(site.MailPort)))
 	if err != nil {
 		return model.ErrSubsiteConflict
 	}
@@ -132,7 +129,7 @@ func SendSubsiteEmail(ctx context.Context, site *model.Subsite, subject, receive
 			return model.ErrSubsiteConflict
 		}
 	}
-	tlsConfig := &tls.Config{ServerName: site.MailHost, MinVersion: tls.VersionTLS12}
+	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	if site.MailPort == 465 {
 		secure := tls.Client(conn, tlsConfig)
 		if err := secure.HandshakeContext(ctx); err != nil {
@@ -140,7 +137,7 @@ func SendSubsiteEmail(ctx context.Context, site *model.Subsite, subject, receive
 		}
 		conn = secure
 	}
-	client, err := smtp.NewClient(conn, site.MailHost)
+	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		return model.ErrSubsiteConflict
 	}
@@ -150,7 +147,7 @@ func SendSubsiteEmail(ctx context.Context, site *model.Subsite, subject, receive
 			return model.ErrSubsiteConflict
 		}
 	}
-	if err := client.Auth(smtp.PlainAuth("", site.MailAccount, password, site.MailHost)); err != nil {
+	if err := client.Auth(smtp.PlainAuth("", site.MailAccount, password, host)); err != nil {
 		return model.ErrSubsiteConflict
 	}
 	if err := client.Mail(site.MailAddress); err != nil {
