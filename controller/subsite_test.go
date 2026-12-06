@@ -664,6 +664,38 @@ func TestSubsiteCustomSMTPAcceptsOwnerHostWithoutAllowlist(t *testing.T) {
 	}
 }
 
+func TestSubsiteMailTestReportsUnreadablePassword(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	t.Setenv("CRYPTO_SECRET", "subsite-smtp-test-secret")
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Subsite{}, &model.SubsiteAudit{}))
+	owner := model.User{Username: "owner", Email: "owner@example.com"}
+	require.NoError(t, db.Create(&owner).Error)
+	site := model.Subsite{
+		OwnerID: owner.Id, Name: "Example", Slug: "example", Status: model.SubsiteActive,
+		MailMode: service.SubsiteSecurityCustom, MailHost: "smtp.example.com", MailPort: 465,
+		MailAddress: "sender@example.com", MailAccount: "api_token", MailPassword: "invalid-encrypted-password",
+	}
+	require.NoError(t, db.Create(&site).Error)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	c.Set("id", owner.Id)
+	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}}
+	TestSubsiteMail(c)
+
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	var response struct {
+		MessageKey string `json:"message_key"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+	assert.Equal(t, "Could not read the saved SMTP password. Enter it again and save changes.", response.MessageKey)
+	assert.NotContains(t, rec.Body.String(), site.MailPassword)
+}
+
 func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
 	ready := service.SubsiteDomainReadiness{DNSVerified: true, CNAMEReady: true, HTTPSReady: true, RoutingReady: true}
 	const groupRatios = `{"default":1,"pro":0.4,"auto":1,"internal":2}`
