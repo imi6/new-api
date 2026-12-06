@@ -99,6 +99,18 @@ export async function deleteAdminTickets(
   return result
 }
 
+export type BatchTicketStatus = Extract<TicketStatus, 'open' | 'closed'>
+
+export async function updateAdminTicketStatuses(
+  ids: number[],
+  status: BatchTicketStatus
+): Promise<{ requested: number; updated: number }> {
+  const response = await api.post<
+    TicketResponse<{ requested: number; updated: number }>
+  >(`${ticketBase(true)}/batch-status`, { ids, status })
+  return requireServerSuccess(response.data).data
+}
+
 export async function getTickets(
   admin: boolean,
   filters: TicketFilters,

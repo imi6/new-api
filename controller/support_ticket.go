@@ -482,6 +482,27 @@ func AdminSetSupportTicketStatus(c *gin.Context) {
 	setSupportTicketStatus(c, true)
 }
 
+func AdminBatchSetSupportTicketStatus(c *gin.Context) {
+	if _, ok := requireBrowserSession(c); !ok {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	var input struct {
+		IDs    []int  `json:"ids"`
+		Status string `json:"status"`
+	}
+	if err := common.DecodeJsonBody(c.Request.Body, &input); err != nil {
+		common.ApiErrorT(c, "Invalid support ticket request")
+		return
+	}
+	requested, updated, err := model.BatchSetSupportTicketStatus(c.Request.Context(), input.IDs, c.GetInt("id"), input.Status)
+	if err != nil {
+		supportTicketError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"requested": requested, "updated": updated})
+}
+
 func AdminBatchDeleteSupportTickets(c *gin.Context) {
 	if _, ok := requireBrowserSession(c); !ok {
 		return

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -92,6 +93,50 @@ func replySupportTicketReminderTestTicket(t *testing.T, ticketID, userID int, ad
 	message, _, err := ReplySupportTicket(ticketID, userID, admin, "补充工单消息", nil, uuid.NewString(), strings.Repeat("b", 64))
 	require.NoError(t, err)
 	return message
+}
+
+func TestBatchSetSupportTicketStatus(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			fixture := setupSupportTicketReminderTest(t, dialect)
+			open, _ := createSupportTicketReminderTestTicket(t, fixture.user.Id)
+			waiting, _ := createSupportTicketReminderTestTicket(t, fixture.user.Id)
+			replySupportTicketReminderTestTicket(t, waiting.ID, fixture.firstAdmin.Id, true)
+			closed, _ := createSupportTicketReminderTestTicket(t, fixture.user.Id)
+			_, err := SetSupportTicketStatus(closed.ID, fixture.user.Id, false, SupportTicketClosed)
+			require.NoError(t, err)
+
+			_, _, err = BatchSetSupportTicketStatus(t.Context(), []int{closed.ID}, fixture.user.Id, SupportTicketOpen)
+			require.Error(t, err)
+			_, _, err = BatchSetSupportTicketStatus(t.Context(), []int{open.ID, 0}, fixture.firstAdmin.Id, SupportTicketClosed)
+			require.ErrorIs(t, err, ErrSupportSubmission)
+			_, _, err = BatchSetSupportTicketStatus(t.Context(), []int{open.ID}, fixture.firstAdmin.Id, SupportTicketWaitingUser)
+			require.ErrorIs(t, err, ErrSupportStatus)
+
+			ids := []int{open.ID, waiting.ID, closed.ID, closed.ID}
+			requested, updated, err := BatchSetSupportTicketStatus(t.Context(), ids, fixture.firstAdmin.Id, SupportTicketOpen)
+			require.NoError(t, err)
+			assert.Equal(t, 3, requested)
+			assert.EqualValues(t, 1, updated)
+			waitingAfterReopen, err := GetSupportTicket(waiting.ID, fixture.user.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, SupportTicketWaitingUser, waitingAfterReopen.Status)
+			assert.Equal(t, 2, waitingAfterReopen.MessageCount)
+
+			requested, updated, err = BatchSetSupportTicketStatus(t.Context(), ids, fixture.firstAdmin.Id, SupportTicketClosed)
+			require.NoError(t, err)
+			assert.Equal(t, 3, requested)
+			assert.EqualValues(t, 3, updated)
+			_, updated, err = BatchSetSupportTicketStatus(t.Context(), ids, fixture.firstAdmin.Id, SupportTicketClosed)
+			require.NoError(t, err)
+			assert.Zero(t, updated)
+			for _, id := range []int{open.ID, waiting.ID, closed.ID} {
+				ticket, err := GetSupportTicket(id, fixture.user.Id, false)
+				require.NoError(t, err)
+				assert.Equal(t, SupportTicketClosed, ticket.Status)
+			}
+		})
+	}
 }
 
 func TestSupportTicketRemindersDatabaseMatrix(t *testing.T) {
@@ -415,6 +460,51 @@ func TestSupportTicketRemindersDatabaseMatrix(t *testing.T) {
 				assert.Zero(t, deleted.UnreadCount)
 				assert.Empty(t, deleted.Items)
 			})
+		})
+	}
+}
+
+func TestAutoCloseSupportTicketsDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			fixture := setupSupportTicketReminderTest(t, dialect)
+			now := time.Unix(1_800_000_000, 0)
+			deadline := now.Add(-48 * time.Hour).Unix()
+
+			expired, _ := createSupportTicketReminderTestTicket(t, fixture.user.Id)
+			replySupportTicketReminderTestTicket(t, expired.ID, fixture.firstAdmin.Id, true)
+			require.NoError(t, fixture.db.Model(expired).UpdateColumn("updated_at", deadline).Error)
+
+			recent, _ := createSupportTicketReminderTestTicket(t, fixture.user.Id)
+			replySupportTicketReminderTestTicket(t, recent.ID, fixture.firstAdmin.Id, true)
+			require.NoError(t, fixture.db.Model(recent).UpdateColumn("updated_at", deadline+1).Error)
+
+			replied, _ := createSupportTicketReminderTestTicket(t, fixture.user.Id)
+			replySupportTicketReminderTestTicket(t, replied.ID, fixture.firstAdmin.Id, true)
+			replySupportTicketReminderTestTicket(t, replied.ID, fixture.user.Id, false)
+			require.NoError(t, fixture.db.Model(replied).UpdateColumn("updated_at", deadline-1).Error)
+
+			closed, err := AutoCloseSupportTickets(t.Context(), now)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, closed)
+			for _, check := range []struct {
+				id        int
+				status    string
+				updatedAt int64
+			}{
+				{expired.ID, SupportTicketClosed, now.Unix()},
+				{recent.ID, SupportTicketWaitingUser, deadline + 1},
+				{replied.ID, SupportTicketOpen, deadline - 1},
+			} {
+				ticket, err := GetSupportTicket(check.id, fixture.user.Id, false)
+				require.NoError(t, err)
+				assert.Equal(t, check.status, ticket.Status)
+				assert.Equal(t, check.updatedAt, ticket.UpdatedAt)
+			}
+
+			closed, err = AutoCloseSupportTickets(t.Context(), now)
+			require.NoError(t, err)
+			assert.Zero(t, closed)
 		})
 	}
 }
