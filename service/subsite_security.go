@@ -96,16 +96,17 @@ func SendSubsiteEmail(ctx context.Context, site *model.Subsite, subject, receive
 		return common.SendEmailContext(ctx, subject, receiver, content)
 	}
 	host, validHost := model.NormalizeSubsiteHost(site.MailHost)
-	if !validHost || site.MailMode != SubsiteSecurityCustom || site.MailAddress == "" || site.MailAccount == "" || site.MailPassword == "" {
-		return model.ErrSubsiteConflict
+	if !validHost || site.MailMode != SubsiteSecurityCustom || (site.MailPort != 465 && site.MailPort != 587) ||
+		site.MailAddress == "" || site.MailAccount == "" || site.MailPassword == "" {
+		return common.NewMessage("Save a complete SMTP configuration before sending email.")
 	}
 	address, err := mail.ParseAddress(receiver)
 	if err != nil || address.Address != receiver {
-		return model.ErrSubsiteInvalid
+		return common.NewMessage("Invalid email address")
 	}
 	password, err := OpenSubsiteSecret(site.ID, "smtp", site.MailPassword)
 	if err != nil {
-		return err
+		return common.NewMessage("Could not read the saved SMTP password. Enter it again and save changes.")
 	}
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	protected := &protectedFetchDialer{
@@ -121,51 +122,51 @@ func SendSubsiteEmail(ctx context.Context, site *model.Subsite, subject, receive
 	}
 	conn, err := protected.DialContext(ctx, "tcp", net.JoinHostPort(host+".", strconv.Itoa(site.MailPort)))
 	if err != nil {
-		return model.ErrSubsiteConflict
+		return common.NewMessage("Could not connect to the SMTP server. Check the hostname, port, and server network access.")
 	}
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
-			return model.ErrSubsiteConflict
+			return common.NewMessage("Could not connect to the SMTP server. Check the hostname, port, and server network access.")
 		}
 	}
 	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	if site.MailPort == 465 {
 		secure := tls.Client(conn, tlsConfig)
 		if err := secure.HandshakeContext(ctx); err != nil {
-			return model.ErrSubsiteConflict
+			return common.NewMessage("Could not establish a secure SMTP connection. Check the port and TLS certificate.")
 		}
 		conn = secure
 	}
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
-		return model.ErrSubsiteConflict
+		return common.NewMessage("Could not connect to the SMTP server. Check the hostname, port, and server network access.")
 	}
 	defer client.Close()
 	if site.MailPort == 587 {
 		if err := client.StartTLS(tlsConfig); err != nil {
-			return model.ErrSubsiteConflict
+			return common.NewMessage("Could not establish a secure SMTP connection. Check the port and TLS certificate.")
 		}
 	}
 	if err := client.Auth(smtp.PlainAuth("", site.MailAccount, password, host)); err != nil {
-		return model.ErrSubsiteConflict
+		return common.NewMessage("SMTP authentication failed. Check the account and password or API token.")
 	}
 	if err := client.Mail(site.MailAddress); err != nil {
-		return model.ErrSubsiteConflict
+		return common.NewMessage("SMTP sender check failed. Check the sender address and verified domain.")
 	}
 	if err := client.Rcpt(receiver); err != nil {
-		return model.ErrSubsiteConflict
+		return common.NewMessage("SMTP recipient check failed. Check that your account email is allowed by the provider.")
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return model.ErrSubsiteConflict
+		return common.NewMessage("The SMTP server did not accept the email. Check the provider's sending restrictions.")
 	}
 	encodedSubject := base64.StdEncoding.EncodeToString([]byte(subject))
 	if _, err := fmt.Fprintf(writer, "From: <%s>\r\nTo: <%s>\r\nSubject: =?UTF-8?B?%s?=\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s\r\n", site.MailAddress, receiver, encodedSubject, time.Now().Format(time.RFC1123Z), content); err != nil {
-		return model.ErrSubsiteConflict
+		return common.NewMessage("The SMTP server did not accept the email. Check the provider's sending restrictions.")
 	}
 	if err := writer.Close(); err != nil {
-		return model.ErrSubsiteConflict
+		return common.NewMessage("The SMTP server did not accept the email. Check the provider's sending restrictions.")
 	}
 	_ = client.Quit()
 	return nil
