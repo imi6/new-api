@@ -616,6 +616,54 @@ func TestSubsiteBrandLogoURL(t *testing.T) {
 	}
 }
 
+func TestSubsiteCustomSMTPAcceptsOwnerHostWithoutAllowlist(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	t.Setenv("CRYPTO_SECRET", "subsite-smtp-test-secret")
+	t.Setenv("SUBSITE_SMTP_HOSTS", "")
+	require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteAudit{}))
+	for i, tc := range []struct {
+		name   string
+		host   string
+		port   int
+		status int
+	}{
+		{"SMTP hostname on port 465", "smtp.example.com", 465, http.StatusOK},
+		{"SMTP hostname on port 587", "mail.example.net", 587, http.StatusOK},
+		{"reject IP literal", "127.0.0.1", 465, http.StatusBadRequest},
+		{"reject unsupported port", "smtp.example.com", 25, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := model.Subsite{OwnerID: i + 12, Name: "Example", Slug: fmt.Sprintf("example-%d", i), Status: model.SubsiteActive}
+			require.NoError(t, db.Create(&site).Error)
+			body, err := common.Marshal(subsiteSecurityRequest{
+				TurnstileMode: service.SubsiteSecurityOff, MailMode: service.SubsiteSecurityCustom,
+				MailHost: tc.host, MailPort: tc.port, MailAddress: "sender@example.com", MailAccount: "api_token", MailPassword: "fixture",
+			})
+			require.NoError(t, err)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(string(body)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set("id", site.OwnerID)
+			c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(site.ID)}}
+			UpdateSubsiteSecurity(c)
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+
+			var saved model.Subsite
+			require.NoError(t, db.First(&saved, site.ID).Error)
+			if tc.status == http.StatusBadRequest {
+				assert.Empty(t, saved.MailHost)
+				return
+			}
+			assert.Equal(t, tc.host, saved.MailHost)
+			assert.Equal(t, tc.port, saved.MailPort)
+		})
+	}
+}
+
 func TestVerifySubsiteDomainAutoActivation(t *testing.T) {
 	ready := service.SubsiteDomainReadiness{DNSVerified: true, CNAMEReady: true, HTTPSReady: true, RoutingReady: true}
 	const groupRatios = `{"default":1,"pro":0.4,"auto":1,"internal":2}`
