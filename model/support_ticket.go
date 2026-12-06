@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"math"
@@ -607,6 +608,40 @@ func SetSupportTicketStatus(ticketID, userID int, admin bool, status string, own
 	return ticket, err
 }
 
+// BatchSetSupportTicketStatus 只改变符合目标操作的工单状态，重复提交不会刷新未发生变化的工单。
+func BatchSetSupportTicketStatus(ctx context.Context, ticketIDs []int, adminID int, status string) (int, int64, error) {
+	var sourceStatuses []string
+	switch status {
+	case SupportTicketClosed:
+		sourceStatuses = []string{SupportTicketOpen, SupportTicketWaitingUser}
+	case SupportTicketOpen:
+		sourceStatuses = []string{SupportTicketClosed}
+	default:
+		return 0, 0, ErrSupportStatus
+	}
+	ids, err := normalizeSupportTicketBatchIDs(ticketIDs)
+	if err != nil {
+		return 0, 0, err
+	}
+	var updated int64
+	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockSupportTicketStorage(tx); err != nil {
+			return err
+		}
+		if err := lockSupportTicketAdmin(tx, adminID); err != nil {
+			return err
+		}
+		result := tx.Model(&SupportTicket{}).Where("id IN ? AND status IN ?", ids, sourceStatuses).
+			Updates(map[string]any{"status": status, "updated_at": common.GetTimestamp(), "version": gorm.Expr("version + 1")})
+		updated = result.RowsAffected
+		return result.Error
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return len(ids), updated, nil
+}
+
 func EscalateSubsiteSupportTicket(siteID, ticketID, userID int) error {
 	if siteID <= 0 || ticketID <= 0 || userID <= 0 {
 		return ErrSupportTicketNotFound
@@ -632,30 +667,44 @@ func EscalateSubsiteSupportTicket(siteID, ticketID, userID int) error {
 	})
 }
 
-// DeleteSupportTickets 与创建、回复共用全站写锁，提交后才能删除截图文件。
-func DeleteSupportTickets(ticketIDs []int, adminID int) ([]int, []SupportTicketAttachment, error) {
+func normalizeSupportTicketBatchIDs(ticketIDs []int) ([]int, error) {
 	if len(ticketIDs) == 0 || len(ticketIDs) > SupportTicketMaxBatch {
-		return nil, nil, ErrSupportSubmission
+		return nil, ErrSupportSubmission
 	}
 	ids := slices.Clone(ticketIDs)
 	for _, id := range ids {
 		if id <= 0 {
-			return nil, nil, ErrSupportSubmission
+			return nil, ErrSupportSubmission
 		}
 	}
 	slices.Sort(ids)
-	ids = slices.Compact(ids)
+	return slices.Compact(ids), nil
+}
+
+func lockSupportTicketAdmin(tx *gorm.DB, adminID int) error {
+	var admin User
+	if err := lockForUpdate(tx).Select("id", "role").Where("id = ? AND status = ?", adminID, common.UserStatusEnabled).First(&admin).Error; err != nil {
+		return err
+	}
+	if admin.Role < common.RoleAdminUser {
+		return common.NewMessage("Unauthorized, insufficient privileges")
+	}
+	return nil
+}
+
+// DeleteSupportTickets 与创建、回复共用全站写锁，提交后才能删除截图文件。
+func DeleteSupportTickets(ticketIDs []int, adminID int) ([]int, []SupportTicketAttachment, error) {
+	ids, err := normalizeSupportTicketBatchIDs(ticketIDs)
+	if err != nil {
+		return nil, nil, err
+	}
 	var attachments []SupportTicketAttachment
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockSupportTicketStorage(tx); err != nil {
 			return err
 		}
-		var admin User
-		if err := lockForUpdate(tx).Select("id", "role").Where("id = ? AND status = ?", adminID, common.UserStatusEnabled).First(&admin).Error; err != nil {
+		if err := lockSupportTicketAdmin(tx, adminID); err != nil {
 			return err
-		}
-		if admin.Role < common.RoleAdminUser {
-			return common.NewMessage("Unauthorized, insufficient privileges")
 		}
 		var tickets []SupportTicket
 		if err := lockForUpdate(tx).Where("id IN ?", ids).Order("id ASC").Find(&tickets).Error; err != nil {
