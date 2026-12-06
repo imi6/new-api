@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"errors"
+	"net/http"
 	"net/mail"
 	"strconv"
 	"strings"
@@ -284,15 +286,27 @@ func TestSubsiteMail(c *gin.Context) {
 		site = *current
 		return nil
 	})
-	if err == nil {
-		user, lookupErr := model.GetUserById(actor, false)
-		if lookupErr != nil {
-			err = lookupErr
-		} else if email, validateErr := service.ValidateAccountEmail(user.Email); validateErr != nil {
-			err = model.ErrSubsiteInvalid
-		} else {
-			err = service.SendSubsiteEmail(c.Request.Context(), &site, "分站邮件测试", email, "<p>分站邮件发送配置已通过本次测试。</p>")
-		}
+	if err != nil {
+		subsiteError(c, err)
+		return
 	}
-	subsiteMutationResult(c, err)
+	user, err := model.GetUserById(actor, false)
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	email, err := service.ValidateAccountEmail(user.Email)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Bind a valid email address to your account before sending a test email."))
+		return
+	}
+	if err := service.SendSubsiteEmail(c.Request.Context(), &site, "分站邮件测试", email, "<p>分站邮件发送配置已通过本次测试。</p>"); err != nil {
+		var message *common.Message
+		if !errors.As(err, &message) {
+			message = common.NewMessage("Could not send the test email using the platform email settings.")
+		}
+		common.ApiErrorStatus(c, http.StatusUnprocessableEntity, message)
+		return
+	}
+	subsiteMutationResult(c, nil)
 }
