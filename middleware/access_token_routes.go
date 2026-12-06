@@ -361,6 +361,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/support/admin/tickets":                                accessTokenSessionRule,
 	"GET /api/support/admin/tickets/reminders":                      accessTokenSessionRule,
 	"POST /api/support/admin/tickets/batch-delete":                  accessTokenSessionRule,
+	"POST /api/support/admin/tickets/batch-status":                  accessTokenSessionRule,
 	"GET /api/support/admin/tickets/:id":                            accessTokenSessionRule,
 	"POST /api/support/admin/tickets/:id/read":                      accessTokenSessionRule,
 	"POST /api/support/admin/tickets/:id/messages":                  accessTokenSessionRule,
