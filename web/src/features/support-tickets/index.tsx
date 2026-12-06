@@ -23,7 +23,14 @@ import {
   useReactTable,
   type RowSelectionState,
 } from '@tanstack/react-table'
-import { LifeBuoy, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import {
+  CircleCheck,
+  LifeBuoy,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -55,9 +62,15 @@ import { formatDateTimeStr } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getTickets, submitTicket, ticketQueryKey } from './api'
+import {
+  getTickets,
+  submitTicket,
+  ticketQueryKey,
+  type BatchTicketStatus,
+} from './api'
 import { ticketCategoryLabel, ticketStatusLabel } from './labels'
 import { useTicketReminderStore } from './reminder-store'
+import { TicketBatchStatusDialog } from './ticket-batch-status-dialog'
 import { TicketComposer } from './ticket-composer'
 import { TicketDeleteDialog } from './ticket-delete-dialog'
 import { TicketDetailDialog } from './ticket-detail-dialog'
@@ -144,6 +157,10 @@ function TicketWorkspace(
     rows: RowSelectionState
   } | null>(null)
   const [deleteTargets, setDeleteTargets] = useState<number[] | null>(null)
+  const [statusTargets, setStatusTargets] = useState<{
+    ids: number[]
+    status: BatchTicketStatus
+  } | null>(null)
   const [detailId, setDetailId] = useState<number | null>(null)
   const isSubsite = props.siteId !== undefined
   const invoiceAvailable =
@@ -165,7 +182,7 @@ function TicketWorkspace(
     setCreateOpen(false)
     if (requested) props.onRequestClose?.()
   }
-  const canDelete = props.admin && !isSubsite
+  const canBulkManage = props.admin && !isSubsite
   const listEnabled = props.listEnabled ?? true
   const rootKey = ticketQueryKey(props.userId, props.admin, props.siteId)
   const query = useQuery({
@@ -189,7 +206,7 @@ function TicketWorkspace(
     columns: [],
     getRowId: (ticket) => String(ticket.id),
     getCoreRowModel: getCoreRowModel(),
-    enableRowSelection: canDelete,
+    enableRowSelection: canBulkManage,
     onRowSelectionChange: (updater) =>
       setSelection({
         filters,
@@ -216,6 +233,13 @@ function TicketWorkspace(
         }
       }),
   })
+  const selectedTickets = table.getFilteredSelectedRowModel().rows
+  const closableIds = selectedTickets
+    .filter(({ original }) => original.status !== 'closed')
+    .map(({ original }) => original.id)
+  const reopenableIds = selectedTickets
+    .filter(({ original }) => original.status === 'closed')
+    .map(({ original }) => original.id)
   const columns: StaticDataTableColumn<SupportTicket>[] = [
     {
       id: 'id',
@@ -293,7 +317,7 @@ function TicketWorkspace(
       cell: (ticket) => (ticket.site_id ? `#${ticket.site_id}` : '—'),
     })
   }
-  if (canDelete) {
+  if (canBulkManage) {
     columns.unshift({
       id: 'select',
       className: 'w-12',
@@ -565,21 +589,45 @@ function TicketWorkspace(
             onOpen={setDetailId}
           />
         )}
-        {canDelete && (
+        {canBulkManage && (
           <DataTableBulkActions
             table={table}
             placement='inline'
             entityName={t('Support tickets')}
           >
+            {closableIds.length > 0 && (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() =>
+                  setStatusTargets({ ids: closableIds, status: 'closed' })
+                }
+              >
+                <CircleCheck aria-hidden='true' />
+                {t('Close selected tickets')}
+              </Button>
+            )}
+            {reopenableIds.length > 0 && (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() =>
+                  setStatusTargets({ ids: reopenableIds, status: 'open' })
+                }
+              >
+                <RotateCcw aria-hidden='true' />
+                {t('Reopen selected tickets')}
+              </Button>
+            )}
             <Button
               type='button'
               size='sm'
               variant='destructive'
               onClick={() =>
                 setDeleteTargets(
-                  table
-                    .getFilteredSelectedRowModel()
-                    .rows.map((row) => row.original.id)
+                  selectedTickets.map(({ original }) => original.id)
                 )
               }
             >
@@ -595,7 +643,27 @@ function TicketWorkspace(
             <DataTablePagination table={table} />
           )}
       </div>
-      {canDelete && deleteTargets && (
+      {canBulkManage && statusTargets && (
+        <TicketBatchStatusDialog
+          ids={statusTargets.ids}
+          status={statusTargets.status}
+          onOpenChange={(open) => {
+            if (!open) setStatusTargets(null)
+          }}
+          onUpdated={(updated) => {
+            setSelection(null)
+            setStatusTargets(null)
+            if (updated > 0) {
+              setFilters((previous) =>
+                previous.status && previous.page > 1
+                  ? { ...previous, page: 1 }
+                  : previous
+              )
+            }
+          }}
+        />
+      )}
+      {canBulkManage && deleteTargets && (
         <TicketDeleteDialog
           ids={deleteTargets}
           onOpenChange={(open) => {
