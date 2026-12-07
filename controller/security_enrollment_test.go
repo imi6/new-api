@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -1630,9 +1631,21 @@ func TestSecurityEnrollmentTwoFAFlowAndSessionRotation(t *testing.T) {
 	require.NoError(t, err)
 	var proof string
 	var setups []service.TwoFASetup
-	for range 2 {
+	for _, tc := range []struct {
+		site   *model.Subsite
+		issuer string
+	}{
+		{issuer: common.SystemName},
+		{site: &model.Subsite{ID: 73, Name: "  EzraAI: 中文 & Team #1  "}, issuer: "EzraAI： 中文 & Team #1"},
+	} {
 		proof = issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: "2fa.setup"}, "password")
-		response := securityEnrollmentRequest("POST", "/api/user/2fa/setup", `{}`, proof, identity, Setup2FA)
+		response := securityEnrollmentRequest("POST", "/api/user/2fa/setup", `{}`, proof, identity, func(c *gin.Context) {
+			if tc.site != nil {
+				ctx := model.WithSubsiteRequest(c.Request.Context(), model.SubsiteRequest{Site: tc.site, Host: "site.example.com"})
+				c.Request = c.Request.WithContext(ctx)
+			}
+			Setup2FA(c)
+		})
 		var body securityEnrollmentResponse
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
 		require.True(t, body.Success, body.Message)
@@ -1640,6 +1653,16 @@ func TestSecurityEnrollmentTwoFAFlowAndSessionRotation(t *testing.T) {
 		require.NoError(t, common.Unmarshal(body.Data, &setup))
 		require.NotEmpty(t, setup.FlowToken)
 		require.Len(t, setup.BackupCodes, common.BackupCodeCount)
+		uri, err := url.Parse(setup.QRCodeData)
+		require.True(t, err == nil, "二维码应包含可解析的 TOTP 地址")
+		assert.Equal(t, "otpauth", uri.Scheme)
+		assert.Equal(t, "totp", uri.Host)
+		assert.Equal(t, "/"+tc.issuer+":"+user.Username+" ("+tc.issuer+")", uri.Path)
+		values := uri.Query()
+		assert.Equal(t, tc.issuer, values.Get("issuer"))
+		assert.Equal(t, "6", values.Get("digits"))
+		assert.Equal(t, "30", values.Get("period"))
+		assert.True(t, setup.Secret != "" && setup.Secret == values.Get("secret"), "手动输入密钥与二维码中的密钥应一致")
 		setups = append(setups, setup)
 	}
 	oldCode, err := totp.GenerateCode(setups[0].Secret, time.Now())
@@ -1687,7 +1710,7 @@ func TestSecurityEnrollmentTwoFAFlowAndSessionRotation(t *testing.T) {
 
 func TestSecurityEnrollmentSetupAndEnableRollback(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
-	setup, err := service.StartTwoFASetup(identity, authorizeSecurityEnrollment(t, identity))
+	setup, err := service.StartTwoFASetup(t.Context(), identity, authorizeSecurityEnrollment(t, identity))
 	require.NoError(t, err)
 	failure := errors.New("injected storage failure")
 	authorization := authorizeSecurityEnrollment(t, identity)
@@ -1696,7 +1719,7 @@ func TestSecurityEnrollmentSetupAndEnableRollback(t *testing.T) {
 			tx.AddError(failure)
 		}
 	}))
-	_, err = service.StartTwoFASetup(identity, authorization)
+	_, err = service.StartTwoFASetup(t.Context(), identity, authorization)
 	assert.ErrorIs(t, err, failure)
 	require.NoError(t, model.DB.Callback().Create().Remove("security_setup_failure"))
 	pending, err := model.GetTwoFAByUserId(user.Id)
@@ -1962,7 +1985,7 @@ func TestSecurityEnrollmentPublicErrorsDiscardWrappedDetails(t *testing.T) {
 
 func TestSecurityEnrollmentExpiredAndCrossSessionSetupsCannotActivate(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
-	setup, err := service.StartTwoFASetup(identity, authorizeSecurityEnrollment(t, identity))
+	setup, err := service.StartTwoFASetup(t.Context(), identity, authorizeSecurityEnrollment(t, identity))
 	require.NoError(t, err)
 	code, err := totp.GenerateCode(setup.Secret, time.Now())
 	require.NoError(t, err)
