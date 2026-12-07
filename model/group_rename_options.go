@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"gorm.io/gorm"
 )
@@ -25,6 +26,7 @@ var GroupRenameOptionKeys = []string{
 	common.GroupBadgeConfigOption,
 	"ModelRequestRateLimitGroup",
 	"intelligence_check_setting.targets",
+	model_setting.ClaudeRefusalOptionKey,
 }
 
 // groupRatioOptionAliases 是同一份配置的两个键，迁移时必须写成一致，否则重启后可能恢复旧名。
@@ -83,6 +85,18 @@ func renameGroupInOptions(current map[string]string, oldName, newName string, ke
 		var encoded any
 		keyChanged, keyConflict := false, false
 		switch key {
+		case model_setting.ClaudeRefusalOptionKey:
+			config, err := model_setting.ParseClaudeRefusalConfig(raw)
+			if err != nil {
+				return nil, false, invalid
+			}
+			keyChanged, keyConflict = renameGroupKey(config.Groups, oldName, newName, keepNew)
+			if keyChanged {
+				if err := advanceClaudeRefusalRevision(&config); err != nil {
+					return nil, false, err
+				}
+			}
+			encoded = config
 		case "AffiliateRebateGroups":
 			names := make([]string, 0)
 			for entry := range strings.SplitSeq(raw, ",") {
