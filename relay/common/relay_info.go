@@ -268,6 +268,10 @@ type RelayInfo struct {
 	// PerformanceBusinessRejection records upstream moderation or refusal.
 	// Both settlement and health classification use the same observation.
 	PerformanceBusinessRejection bool
+	ClaudeRefusal                ClaudeRefusalFacts
+	claudeRefusalRule            model_setting.ClaudeRefusalRule
+	claudeRefusalScope           string
+	claudeRefusalRevision        string
 	// PerformanceInputTokens and PerformanceCacheReadTokens are copied from
 	// settlement for the cache hit rate of the channel status page. Billing
 	// never reads them.

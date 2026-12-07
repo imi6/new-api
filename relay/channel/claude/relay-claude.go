@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 )
 
 func stopReasonClaude2OpenAI(reason string) string {
@@ -153,22 +154,12 @@ func (s *Stream) acceptBlock(info *relaycommon.RelayInfo, event *dto.ClaudeRespo
 		event.ContentBlock != nil && claudeBlockHasOutput(event.ContentBlock)
 }
 
-func claudeBlockHasOutput(block *dto.ClaudeMediaMessage) bool {
-	switch block.Type {
-	case "text", "thinking", "":
-		return block.GetText() != "" || block.Thinking != nil && *block.Thinking != ""
-	case "redacted_thinking":
-		return block.Data != ""
-	default:
-		return true
-	}
-}
-
 func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data string) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	if apiErr := s.decodeEvent(c, info, data, &claudeResponse); apiErr != nil {
 		return apiErr
 	}
+	refusalPath := observeClaudeRefusal(c, info, &claudeResponse, []byte(data), true)
 	if info.RelayFormat == types.RelayFormatClaude {
 		s.acceptBlock(info, &claudeResponse)
 		if claudeResponse.Type == "message_start" {
@@ -182,6 +173,9 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 			if !shouldSkipClaudeMessageDeltaUsagePatch(info) {
 				data = patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(&claudeResponse, s.ClaudeResponseInfo))
 			}
+		}
+		if refusalPath != "" {
+			data = string(claudeRefusalDetails([]byte(data), refusalPath, info.ClaudeRefusalMessage(c)))
 		}
 		if err := helper.ClaudeChunkData(c, claudeResponse, data); err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -213,7 +207,21 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 			return nil
 		}
 		response.Id, response.Created, response.Model = s.ResponseId, s.Created, s.Model
-		if err := helper.ObjectData(c, response); err != nil {
+		var err error
+		if message := info.ClaudeRefusalMessage(c); refusalPath != "" && message != "" && len(response.Choices) > 0 {
+			data, marshalErr := common.Marshal(response)
+			if marshalErr != nil {
+				return types.NewError(marshalErr, types.ErrorCodeBadResponseBody)
+			}
+			data, err = sjson.SetBytes(data, "choices.0.delta.refusal", message)
+			if err != nil {
+				return types.NewError(err, types.ErrorCodeBadResponseBody)
+			}
+			err = helper.StringData(c, string(data))
+		} else {
+			err = helper.ObjectData(c, response)
+		}
+		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
 		s.started = true
@@ -368,7 +376,8 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 		if !s.started {
 			return nil, streamErr
 		}
-		if !s.sentOutput {
+		confirmedRefusal := info.ClaudeRefusal.Refused && info.ClaudeRefusalBillingEnabled()
+		if !s.sentOutput && !confirmedRefusal {
 			types.ErrOptionWithSkipRetry()(streamErr)
 			return nil, streamErr
 		}

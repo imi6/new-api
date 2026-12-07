@@ -35,6 +35,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			sr.Stop(upstreamErr)
 			return
 		}
+		observeClaudeRefusal(c, info, &claudeResponse, []byte(data), true)
 		if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 			info.UpstreamModelName = claudeResponse.Message.Model
 		}
@@ -48,7 +49,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			stream.acceptBlock(info, &claudeResponse)
 		}
 		for _, event := range hostedEvents {
-			if writeErr = stream.sendResponsesEvent(c, event); writeErr != nil {
+			if writeErr = stream.sendResponsesEvent(c, info, event); writeErr != nil {
 				sr.Stop(writeErr)
 				return
 			}
@@ -64,12 +65,16 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			return
 		}
 		stream.acceptBlock(info, &claudeResponse)
-		if writeErr = stream.sendResponsesResults(c, results); writeErr != nil {
+		if writeErr = stream.sendResponsesResults(c, info, results); writeErr != nil {
 			sr.Stop(writeErr)
 		}
 	})
 	info.StreamStatus.RequireTerminal()
-	if stream.sentOutput || upstreamErr == nil && writeErr == nil {
+	confirmedRefusal := info.ClaudeRefusal.Refused && info.ClaudeRefusalBillingEnabled()
+	if confirmedRefusal && info.ClaudeRefusal.HasOutput {
+		service.SetSubsiteLocalTextUsage(info, stream.ResponseText.String())
+	}
+	if stream.sentOutput || (stream.started && confirmedRefusal) || upstreamErr == nil && writeErr == nil {
 		completeClaudeStreamUsage(c, info, stream.ClaudeResponseInfo)
 	}
 	if upstreamErr == nil && writeErr == nil {
@@ -77,7 +82,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		state.SetUsage(&usage)
 		results, err := service.FinalizeStreamResponse(c, info, state)
 		if err == nil {
-			writeErr = stream.sendResponsesResults(c, results)
+			writeErr = stream.sendResponsesResults(c, info, results)
 		} else {
 			upstreamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 			info.StreamStatus.MarkFailed(string(upstreamErr.GetErrorCode()), "", upstreamErr.StatusCode)
@@ -93,13 +98,13 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		if !handled {
 			return nil, upstreamErr
 		}
-		writeErr = stream.sendResponsesResults(c, results)
+		writeErr = stream.sendResponsesResults(c, info, results)
 		if writeErr == nil {
 			common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 		}
 		// A zero usage object can still incur a fixed charge. Return the
 		// actual failure so the relay refunds the reservation.
-		if !stream.sentOutput {
+		if !stream.sentOutput && !(stream.started && confirmedRefusal) {
 			return nil, upstreamErr
 		}
 	}
@@ -114,24 +119,30 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	return stream.Usage, nil
 }
 
-func (s *Stream) sendResponsesResults(c *gin.Context, results []relayconvert.ResponseResult) *types.NewAPIError {
+func (s *Stream) sendResponsesResults(c *gin.Context, info *relaycommon.RelayInfo, results []relayconvert.ResponseResult) *types.NewAPIError {
 	for _, result := range results {
 		event, ok := result.Value.(relayconvert.ChatToResponsesStreamEvent)
 		if !ok {
 			return types.NewOpenAIError(fmt.Errorf("expected OpenAI Responses stream event, got %T", result.Value), types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
 		}
-		if err := s.sendResponsesEvent(c, event); err != nil {
+		if err := s.sendResponsesEvent(c, info, event); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Stream) sendResponsesEvent(c *gin.Context, event relayconvert.ChatToResponsesStreamEvent) *types.NewAPIError {
+func (s *Stream) sendResponsesEvent(c *gin.Context, info *relaycommon.RelayInfo, event relayconvert.ChatToResponsesStreamEvent) *types.NewAPIError {
 	event.Payload.Type = event.Type
 	data, err := common.Marshal(event.Payload)
 	if err != nil {
 		return types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+	}
+	if info.ClaudeRefusal.Refused {
+		data, err = renderResponsesRefusalStream(c, event.Payload, data, info.ClaudeRefusalMessage(c))
+		if err != nil {
+			return types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+		}
 	}
 	if err := helper.ResponseChunkData(c, event.Payload, string(data)); err != nil {
 		return types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
