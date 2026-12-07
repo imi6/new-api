@@ -17,7 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Pencil,
+  Play,
+  Plus,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -60,6 +68,8 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 
+import { RefusalBillingDialog } from './components/refusal-billing-dialog'
+
 /**
  * The request processing page: the instances in the order they run. Every
  * change saves the whole list at once.
@@ -73,6 +83,7 @@ export function RequestProcessing() {
   const [deleteTarget, setDeleteTarget] =
     useState<RequestPluginInstance | null>(null)
   const [dryRunOpen, setDryRunOpen] = useState(false)
+  const [refusalBillingOpen, setRefusalBillingOpen] = useState(false)
   const instancesQuery = useQuery({
     queryKey: REQUEST_PLUGIN_INSTANCES_QUERY_KEY,
     queryFn: listRequestPluginInstances,
@@ -315,6 +326,10 @@ export function RequestProcessing() {
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <NodeSyncIndicator topics={['options']} />
+          <Button variant='outline' onClick={() => setRefusalBillingOpen(true)}>
+            <ShieldCheck aria-hidden='true' />
+            {t('Upstream refusal billing')}
+          </Button>
           <Button
             variant='outline'
             disabled={!instancesQuery.isSuccess}
@@ -342,6 +357,12 @@ export function RequestProcessing() {
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
+      {refusalBillingOpen && (
+        <RefusalBillingDialog
+          groups={groups}
+          onClose={() => setRefusalBillingOpen(false)}
+        />
+      )}
       <RequestPluginInstanceEditor
         open={editing !== null}
         instance={editing === 'new' ? null : editing}
