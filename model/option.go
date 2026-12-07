@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -250,6 +251,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.EqualFold(strings.TrimSpace(key), model_setting.ClaudeRefusalOptionKey) {
+		return common.NewMessage("Invalid parameters")
+	}
 	// 改名状态只能由改名流程写入。
 	if key == common.GroupRenameAliasOption || key == common.GroupRenameRevisionOption {
 		return common.NewMessage("Group rename state is managed by the rename process")
@@ -450,6 +454,9 @@ func UpdateOptionsBulk(values map[string]string) error {
 }
 
 func updateOptionMap(key string, value string) (err error) {
+	if key == model_setting.ClaudeRefusalOptionKey {
+		return model_setting.ApplyClaudeRefusalConfig(value)
+	}
 	if IsUpstreamRatesOption(key) {
 		return nil
 	}

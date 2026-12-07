@@ -29,6 +29,7 @@ func logFilterFromQuery(c *gin.Context, admin bool) (model.LogFilter, error) {
 		Group:             c.Query("group"),
 		RequestId:         c.Query("request_id"),
 		UpstreamRequestId: c.Query("upstream_request_id"),
+		ClaudeRefusal:     c.Query("claude_refusal") == "true",
 	}
 	if admin {
 		filter.Username = c.Query("username")
@@ -229,7 +230,7 @@ func GetLogsStat(c *gin.Context) {
 	modelName := c.Query("model_name")
 	channel, _ := strconv.Atoi(c.Query("channel"))
 	group := c.Query("group")
-	stat, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+	stat, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, c.Query("claude_refusal") == "true")
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -267,7 +268,7 @@ func GetLogsSelfStat(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	quotaNum, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, "", tokenName, channel, group,
+	quotaNum, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, "", tokenName, channel, group, c.Query("claude_refusal") == "true",
 		model.UserLogScope{UserID: c.GetInt("id"), SiteID: siteID})
 	if err != nil {
 		common.ApiError(c, err)

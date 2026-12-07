@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"gorm.io/gorm"
@@ -254,6 +255,13 @@ func UpdateGroupOption(key, value, expectedRevision string) error {
 			if changesBase {
 				if err := checkGroupRatioChanges(tx, config, previous["GroupRatio"], rawRatios); err != nil {
 					return err
+				}
+				updated, err := pruneClaudeRefusalGroups(previous[model_setting.ClaudeRefusalOptionKey], rawRatios, config)
+				if err != nil {
+					return err
+				}
+				if updated != "" {
+					values[model_setting.ClaudeRefusalOptionKey] = updated
 				}
 			}
 			next := maps.Clone(previous)
