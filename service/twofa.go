@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,7 +18,7 @@ type TwoFASetup struct {
 	ExpiresAt   int64    `json:"expires_at"`
 }
 
-func StartTwoFASetup(identity AuthIdentity, authorization *model.AuthFlowAuthorization) (*TwoFASetup, error) {
+func StartTwoFASetup(ctx context.Context, identity AuthIdentity, authorization *model.AuthFlowAuthorization) (*TwoFASetup, error) {
 	if err := ValidateFlowAuthorization(identity, VerificationOperation{Scope: VerificationScopeTwoFASetup}, authorization); err != nil {
 		return nil, err
 	}
@@ -24,7 +26,13 @@ func StartTwoFASetup(identity AuthIdentity, authorization *model.AuthFlowAuthori
 	if err != nil {
 		return nil, err
 	}
-	key, err := common.GenerateTOTPSecret(user.Username)
+	issuer := common.SystemName
+	if request, ok := model.GetSubsiteRequest(ctx); ok && request.Site != nil {
+		if name := strings.TrimSpace(request.Site.Name); name != "" {
+			issuer = name
+		}
+	}
+	key, err := common.GenerateTOTPSecret(user.Username, issuer)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +45,13 @@ func StartTwoFASetup(identity AuthIdentity, authorization *model.AuthFlowAuthori
 	if err != nil {
 		return nil, err
 	}
-	return &TwoFASetup{Secret: key.Secret(), QRCodeData: common.GenerateQRCodeData(key.Secret(), user.Username), BackupCodes: codes, FlowToken: flowToken, ExpiresAt: expiresAt.Unix()}, nil
+	return &TwoFASetup{
+		Secret:      key.Secret(),
+		QRCodeData:  key.URL(),
+		BackupCodes: codes,
+		FlowToken:   flowToken,
+		ExpiresAt:   expiresAt.Unix(),
+	}, nil
 }
 
 func FinishTwoFASetup(identity AuthIdentity, flowToken, code string) error {
