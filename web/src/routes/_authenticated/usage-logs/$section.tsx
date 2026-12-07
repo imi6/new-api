@@ -49,6 +49,7 @@ const usageLogsSearchSchema = z.object({
   username: z.string().optional().catch(''),
   requestId: z.string().optional().catch(''),
   upstreamRequestId: z.string().optional().catch(''),
+  claudeRefusal: z.boolean().optional().catch(undefined),
   startTime: z.number().optional(),
   endTime: z.number().optional(),
 })

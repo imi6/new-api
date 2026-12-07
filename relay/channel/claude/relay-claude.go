@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 )
 
 func stopReasonClaude2OpenAI(reason string) string {
@@ -116,12 +117,7 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
 	}
-	if claudeResponse.StopReason != "" {
-		maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
-	}
-	if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-		maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
-	}
+	refusalPath := observeClaudeRefusal(c, info, &claudeResponse, []byte(data), true)
 	if claudeResponse.Type == "message_stop" {
 		info.StreamStatus.MarkCompleted()
 	}
@@ -141,6 +137,9 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 			}
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
+		if refusalPath != "" {
+			data = string(claudeRefusalDetails([]byte(data), refusalPath, info.ClaudeRefusalMessage(c)))
+		}
 		if err := helper.ClaudeChunkData(c, claudeResponse, data); err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
@@ -175,7 +174,20 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 		if response == nil {
 			return nil
 		}
-		if err := helper.ObjectData(c, response); err != nil {
+		if message := info.ClaudeRefusalMessage(c); refusalPath != "" && message != "" && len(response.Choices) > 0 {
+			data, marshalErr := common.Marshal(response)
+			if marshalErr != nil {
+				return types.NewError(marshalErr, types.ErrorCodeBadResponseBody)
+			}
+			data, patchErr := sjson.SetBytes(data, "choices.0.delta.refusal", message)
+			if patchErr != nil {
+				return types.NewError(patchErr, types.ErrorCodeBadResponseBody)
+			}
+			err = helper.StringData(c, string(data))
+		} else {
+			err = helper.ObjectData(c, response)
+		}
+		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
 		s.started = true
@@ -321,13 +333,17 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 		if !s.started {
 			return nil, streamErr
 		}
-		if !s.hasOutput {
+		confirmedRefusal := info.ClaudeRefusal.Refused && info.ClaudeRefusalBillingEnabled()
+		if !s.hasOutput && !confirmedRefusal {
 			types.ErrOptionWithSkipRetry()(streamErr)
 			return nil, streamErr
 		}
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 		helper.StreamErrorData(c, info.RelayFormat, streamErr)
 		completeClaudeStreamUsage(c, info, s.ClaudeResponseInfo)
+		if confirmedRefusal && info.ClaudeRefusal.HasOutput {
+			service.SetSubsiteLocalTextUsage(info, s.ResponseText.String())
+		}
 		return s.Usage, nil
 	}
 	completeClaudeStreamUsage(c, info, s.ClaudeResponseInfo)
@@ -370,7 +386,22 @@ func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, clau
 	// was streamed, so a refusal before any output keeps its zeros.
 	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens == 0
 	missingOutputUsage := claudeInfo.Usage.CompletionTokens == 0 && claudeInfo.ResponseText.Len() > 0
-	if missingInputUsage || missingOutputUsage || !claudeInfo.Done {
+	if info.ClaudeRefusal.Refused && !info.ClaudeRefusal.HasOutput && info.ClaudeRefusalBillingEnabled() {
+		// 终止拒答前没有输出。保留上游输入和缓存用量，去除 message_start 的临时输出值。
+		usage := claudeInfo.Usage
+		usage.CompletionTokens = 0
+		usage.OutputTokens = 0
+		usage.CompletionTokenDetails.ReasoningTokens = 0
+		usage.TotalTokens = usage.PromptTokens
+		if billingUsage := usage.BillingUsage; billingUsage != nil {
+			if billingUsage.Estimated {
+				usage.BillingUsage = nil
+			} else if claudeUsage := billingUsage.ClaudeUsage; claudeUsage != nil {
+				claudeUsage.OutputTokens = 0
+				claudeUsage.OutputTokensDetails = nil
+			}
+		}
+	} else if missingInputUsage || missingOutputUsage || !claudeInfo.Done {
 		if common.DebugEnabled {
 			common.SysLog(common.LogText("claude response usage is not complete, maybe upstream error"))
 		}
@@ -421,7 +452,8 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
 	info.ObserveResponseModel(claudeResponse.Model)
-	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
+	refusalPath := observeClaudeRefusal(c, info, &claudeResponse, data, false)
+	refusalMessage := info.ClaudeRefusalMessage(c)
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
@@ -431,6 +463,10 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens
 		claudeInfo.Usage.UsageSemantic = "anthropic"
 		claudeInfo.Usage.BillingUsage = dto.CloneBillingUsage(claudeResponse.Usage.BillingUsage)
+		if billingUsage := claudeInfo.Usage.BillingUsage; billingUsage != nil && billingUsage.Estimated &&
+			info.ClaudeRefusal.Refused && !info.ClaudeRefusal.HasOutput && info.ClaudeRefusalBillingEnabled() {
+			claudeInfo.Usage.BillingUsage = nil
+		}
 		if claudeInfo.Usage.BillingUsage == nil {
 			claudeInfo.Usage.BillingUsage = dto.NewClaudeMessagesBillingUsage(claudeResponse.Usage)
 		}
@@ -449,6 +485,12 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
+		if refusalMessage != "" && len(openaiResponse.Choices) > 0 {
+			responseData, err = sjson.SetBytes(responseData, "choices.0.message.refusal", refusalMessage)
+			if err != nil {
+				return types.NewError(err, types.ErrorCodeBadResponseBody)
+			}
+		}
 	case types.RelayFormatOpenAIResponses:
 		convertResult, err := service.ConvertResponse(c, info, types.RelayFormatOpenAIResponses, &claudeResponse)
 		if err != nil {
@@ -465,8 +507,16 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
+		if refusalMessage != "" {
+			id := fmt.Sprintf("%s_refusal_%d", responsesResponse.ID, len(responsesResponse.Output))
+			item := responsesRefusalItem(id, "incomplete", []any{responsesRefusalPart(refusalMessage)})
+			responseData, err = sjson.SetBytes(responseData, "output.-1", item)
+			if err != nil {
+				return types.NewError(err, types.ErrorCodeBadResponseBody)
+			}
+		}
 	case types.RelayFormatClaude:
-		responseData = data
+		responseData = claudeRefusalDetails(data, refusalPath, refusalMessage)
 	case types.RelayFormatGemini:
 		{
 			convertResult, convertErr := service.ConvertResponse(c, info, types.RelayFormatGemini, &claudeResponse)
