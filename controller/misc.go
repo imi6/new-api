@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"html"
@@ -392,7 +391,9 @@ func deliverAccountEmailVerification(c *gin.Context, email, code string) error {
 
 func SendPasswordResetEmail(c *gin.Context) {
 	setAuthNoStore(c)
-	if site := middleware.CurrentSubsite(c); site != nil && !service.SubsiteAuthMailAvailable(site) {
+	site := middleware.CurrentSubsite(c)
+	requiresTwoFA := site.PasswordResetRequiresTwoFA()
+	if site != nil && !requiresTwoFA && !service.SubsiteAuthMailAvailable(site) {
 		common.ApiSuccess(c, nil)
 		return
 	}
@@ -400,6 +401,13 @@ func SendPasswordResetEmail(c *gin.Context) {
 	if err := common.Validate.Var(email, "required,email"); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
+	}
+	respond := func() {
+		if requiresTwoFA {
+			common.ApiSuccessT(c, "If your account has two-factor authentication, check your inbox. Otherwise, contact support to recover your account.", nil)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 	}
 	if user, err := model.GetUniqueUserByEmail(email); err == nil {
 		storedEmail := model.NormalizeEmail(user.Email)
@@ -411,18 +419,14 @@ func SendPasswordResetEmail(c *gin.Context) {
 				serverAddress = "https://" + host
 				code, err = model.CreateSubsitePasswordReset(c.Request.Context(), user)
 				if err != nil {
-					common.ApiSuccess(c, nil)
+					respond()
 					return
 				}
 			} else {
 				code = common.GenerateVerificationCode(0)
 				common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 			}
-			name := common.SystemName
-			if site := middleware.CurrentSubsite(c); site != nil {
-				name = site.Name
-			}
-			err := deliverPasswordResetEmail(c, user, serverAddress, name, code)
+			err := deliverPasswordResetEmail(c, site, user, serverAddress, code)
 			if err != nil {
 				// A newer delivery may already have replaced this code.
 				if middleware.SubsiteBoundaryEnabled(c) {
@@ -436,18 +440,22 @@ func SendPasswordResetEmail(c *gin.Context) {
 	} else if err != nil && !errors.Is(err, model.ErrEmailNotFound) {
 		logger.LogWarn(c.Request.Context(), common.LogText("skip password reset email for %s: %s", email, err.Error()))
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-	})
+	respond()
 }
 
-func deliverPasswordResetEmail(c *gin.Context, user *model.User, serverAddress, siteName, token string) error {
+func deliverPasswordResetEmail(c *gin.Context, site *model.Subsite, user *model.User, serverAddress, token string) error {
 	link := fmt.Sprintf("%s/user/reset?email=%s&token=%s", serverAddress, url.QueryEscape(model.NormalizeEmail(user.Email)), url.QueryEscape(token))
-	return deliverAccountRecoveryEmail(c, user, siteName, link, common.VerificationValidMinutes)
+	if site.PasswordResetRequiresTwoFA() {
+		link += "&two_factor=1"
+	}
+	return deliverAccountRecoveryEmail(c, site, user, link, common.VerificationValidMinutes)
 }
 
-func deliverAccountRecoveryEmail(c *gin.Context, user *model.User, siteName, link string, minutes int) error {
+func deliverAccountRecoveryEmail(c *gin.Context, site *model.Subsite, user *model.User, link string, minutes int) error {
+	siteName := common.SystemName
+	if site != nil {
+		siteName = site.Name
+	}
 	lang := user.GetSetting().Language
 	if lang == "" {
 		lang = i18n.StatedLang(c)
@@ -460,16 +468,14 @@ func deliverAccountRecoveryEmail(c *gin.Context, user *model.User, siteName, lin
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetLink, linkParams),
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": minutes}))
-	// 保留历史邮箱原有大小写，平台受信邮件通道负责投递恢复凭证。
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
-	defer cancel()
-	return common.SendEmailContext(ctx, subject, strings.TrimSpace(user.Email), content)
+	return service.SendSubsiteEmail(c.Request.Context(), site, subject, strings.TrimSpace(user.Email), content)
 }
 
 type PasswordResetRequest struct {
-	Email        string `json:"email"`
-	Token        string `json:"token"`
-	RecoveryCode string `json:"recovery_code"`
+	Email         string `json:"email"`
+	Token         string `json:"token"`
+	RecoveryCode  string `json:"recovery_code"`
+	TwoFactorCode string `json:"two_factor_code"`
 }
 
 func ResetPassword(c *gin.Context) {
@@ -482,7 +488,7 @@ func ResetPassword(c *gin.Context) {
 	}
 	req.Email = model.NormalizeEmail(req.Email)
 	if req.RecoveryCode != "" {
-		if req.Email != "" || req.Token != "" {
+		if req.Email != "" || req.Token != "" || req.TwoFactorCode != "" {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
@@ -500,7 +506,22 @@ func ResetPassword(c *gin.Context) {
 	}
 	if middleware.SubsiteBoundaryEnabled(c) {
 		password := common.GenerateVerificationCode(24)
-		if err := model.ResetSubsitePassword(c.Request.Context(), req.Email, req.Token, password); err != nil {
+		err := model.ResetSubsitePassword(c.Request.Context(), req.Email, req.Token, password, func(userID int) error {
+			if strings.TrimSpace(req.TwoFactorCode) == "" {
+				return model.ErrSubsitePasswordResetRequiresTwoFA
+			}
+			twoFA, err := model.GetTwoFAByUserId(userID)
+			if err != nil {
+				return err
+			}
+			return service.VerifyTwoFactorCode(twoFA, req.TwoFactorCode)
+		})
+		if errors.Is(err, service.ErrVerificationFailed) || errors.Is(err, service.ErrVerificationLocked) ||
+			errors.Is(err, model.ErrSubsitePasswordResetRequiresTwoFA) || errors.Is(err, model.ErrTwoFANotEnabled) {
+			common.ApiErrorT(c, "Verification failed")
+			return
+		}
+		if err != nil {
 			common.ApiErrorT(c, "Password reset link is invalid or has expired")
 			return
 		}

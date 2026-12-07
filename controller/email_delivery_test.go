@@ -354,6 +354,74 @@ func TestEmailKeyStatusIsDerivedAndReadOnly(t *testing.T) {
 	assert.Contains(t, response.Body.String(), "read-only")
 }
 
+func TestSubsitePasswordResetUsesSelectedMailMode(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	t.Setenv("CRYPTO_SECRET", "subsite-reset-mail-test-secret")
+	configureEmailDelivery(t, map[string]string{
+		"EmailProvider": "resend",
+		"ResendApiKey":  "test-key",
+		"ResendFrom":    "platform@example.com",
+	})
+	user := &model.User{Email: "Member+Reset@Example.com"}
+	type resetEmail struct {
+		From string
+		To   []string
+		HTML string
+	}
+	var delivered []resetEmail
+	http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
+		var body resetEmail
+		require.NoError(t, common.DecodeJson(request.Body, &body))
+		delivered = append(delivered, body)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"subsite-reset-email"}`)),
+		}, nil
+	})
+
+	for _, tc := range []struct {
+		name, mode, wantError string
+		wantDelivery          bool
+	}{
+		{name: "继承主站邮件", mode: service.SubsiteSecurityInherit, wantDelivery: true},
+		{
+			name: "自定义发信失败且不回退", mode: service.SubsiteSecurityCustom,
+			wantError: "Could not read the saved SMTP password. Enter it again and save changes.",
+		},
+		{name: "禁用发信", mode: service.SubsiteSecurityOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := &model.Subsite{
+				ID: 73, Name: "Example Site", MailMode: tc.mode,
+				MailHost: "smtp.example.com", MailPort: 465, MailAddress: "subsite@example.com",
+				MailAccount: "fixture", MailPassword: "invalid-encrypted-password",
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/subsites/73/owner/users/1/reset-email", nil)
+			before := len(delivered)
+			err := deliverPasswordResetEmail(c, site, user, "https://site.example.com", "fixture-reset-token")
+			if !tc.wantDelivery {
+				require.Error(t, err)
+				assert.Len(t, delivered, before)
+				if tc.wantError != "" {
+					var message *common.Message
+					require.ErrorAs(t, err, &message)
+					assert.Equal(t, tc.wantError, message.Key)
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, delivered, before+1)
+			message := delivered[before]
+			sender, err := mail.ParseAddress(message.From)
+			require.NoError(t, err)
+			assert.Equal(t, "platform@example.com", sender.Address)
+			assert.Equal(t, []string{user.Email}, message.To)
+			assert.Contains(t, html.UnescapeString(message.HTML), "https://site.example.com/user/reset?email=member%2Breset%40example.com&token=fixture-reset-token")
+		})
+	}
+}
+
 func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
