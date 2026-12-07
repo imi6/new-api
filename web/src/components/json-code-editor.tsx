@@ -52,6 +52,7 @@ export type JsonCodeEditorProps = Omit<
   onBlur?: () => void
   textareaRef?: (element: HTMLTextAreaElement | null) => void
   disabled?: boolean
+  disableFormat?: boolean
   heightClassName?: string
   placeholder?: string
   ariaLabel?: string
@@ -65,6 +66,7 @@ export function JsonCodeEditor({
   onBlur,
   textareaRef,
   disabled,
+  disableFormat,
   heightClassName = 'h-56 min-h-56 max-h-56',
   placeholder,
   ariaLabel,
@@ -311,7 +313,9 @@ export function JsonCodeEditor({
             size='sm'
             className='h-6 px-2 text-xs'
             onClick={formatJson}
-            disabled={disabled || !jsonStatus.isValid || !value.trim()}
+            disabled={
+              disabled || disableFormat || !jsonStatus.isValid || !value.trim()
+            }
           >
             <Code2 className='mr-1 h-3.5 w-3.5' aria-hidden='true' />
             {t('Format JSON')}
