@@ -238,6 +238,10 @@ type RelayInfo struct {
 	// the request boundary, independently of billing success or failure.
 	PerformanceOutputTokens      int64
 	PerformanceBusinessRejection bool
+	ClaudeRefusal                ClaudeRefusalFacts
+	claudeRefusalRule            model_setting.ClaudeRefusalRule
+	claudeRefusalScope           string
+	claudeRefusalRevision        string
 	// PerformanceInputTokens and PerformanceCacheReadTokens are copied from
 	// settlement for the cache hit rate of the channel status page. Billing
 	// never reads them.

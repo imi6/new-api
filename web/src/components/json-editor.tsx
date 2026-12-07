@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Code, Table, Plus, Trash2 } from 'lucide-react'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
@@ -35,6 +35,8 @@ type JsonEditorProps = {
   emptyMessage?: string
   template?: Record<string, unknown>
   valueType?: 'string' | 'number' | 'any'
+  validate?: (value: string) => boolean
+  maxRows?: number
 }
 
 type EditorRow = {
@@ -71,6 +73,8 @@ export function JsonEditor({
   emptyMessage,
   template,
   valueType = 'string',
+  validate,
+  maxRows,
 }: JsonEditorProps) {
   const { t } = useTranslation()
   const resolvedEmptyMessage =
@@ -82,6 +86,8 @@ export function JsonEditor({
   const [mode, setMode] = useState<'visual' | 'json'>('visual')
   const [rows, setRows] = useState<EditorRow[]>(() => parseJsonRows(value))
   const [jsonValue, setJsonValue] = useState(value)
+  const rowSequence = useRef(0)
+  const valid = validate?.(jsonValue) ?? true
 
   const parseJsonToRows = (json: string) => {
     setRows(parseJsonRows(json))
@@ -100,9 +106,9 @@ export function JsonEditor({
     if (updatedRows.length === 0) {
       return ''
     }
-    const obj: Record<string, unknown> = {}
+    const entries: [string, unknown][] = []
     updatedRows.forEach((row) => {
-      if (row.key.trim()) {
+      if (row.key.trim() || (validate && row.value.trim())) {
         let parsedValue: unknown = row.value.trim()
 
         // Try to parse value based on type
@@ -118,15 +124,22 @@ export function JsonEditor({
           }
         }
 
-        obj[row.key.trim()] = parsedValue
+        entries.push([row.key.trim(), parsedValue])
       }
     })
-    return JSON.stringify(obj, null, 2)
+    if (!validate) {
+      return JSON.stringify(Object.fromEntries(entries), null, 2)
+    }
+    // 保留重复字段，让校验能指出冲突。
+    const properties = entries.map(
+      ([key, value]) => `  ${JSON.stringify(key)}: ${JSON.stringify(value)}`
+    )
+    return properties.length ? `{\n${properties.join(',\n')}\n}` : '{}'
   }
 
   const handleAddRow = () => {
     const newRow: EditorRow = {
-      id: `${Date.now()}`,
+      id: `draft-${rowSequence.current++}`,
       key: '',
       value: '',
     }
@@ -193,7 +206,7 @@ export function JsonEditor({
             variant='outline'
             size='sm'
             onClick={toggleMode}
-            disabled={disabled}
+            disabled={disabled || (mode === 'json' && !valid)}
           >
             {mode === 'visual' ? (
               <>
@@ -242,6 +255,7 @@ export function JsonEditor({
                       handleRowChange(row.id, 'key', e.target.value)
                     }
                     placeholder={resolvedKeyPlaceholder}
+                    aria-label={resolvedKeyLabel}
                     disabled={disabled}
                   />
                   <Input
@@ -250,13 +264,14 @@ export function JsonEditor({
                       handleRowChange(row.id, 'value', e.target.value)
                     }
                     placeholder={resolvedValuePlaceholder}
+                    aria-label={resolvedValueLabel}
                     disabled={disabled}
                   />
                   <Button
                     type='button'
                     variant='ghost'
                     size='icon'
-                    aria-label='Delete row'
+                    aria-label={t('Delete row')}
                     onClick={() => handleDeleteRow(row.id)}
                     disabled={disabled}
                     className='h-10 w-10'
@@ -276,7 +291,9 @@ export function JsonEditor({
             variant='outline'
             size='sm'
             onClick={handleAddRow}
-            disabled={disabled}
+            disabled={
+              disabled || (maxRows !== undefined && rows.length >= maxRows)
+            }
             className='w-full'
           >
             <Plus className='mr-2 h-4 w-4' />
@@ -291,6 +308,8 @@ export function JsonEditor({
             template ? JSON.stringify(template, null, 2) : '{"key": "value"}'
           }
           disabled={disabled}
+          disableFormat={!valid}
+          aria-invalid={valid ? undefined : true}
           ariaLabel={t('JSON')}
         />
       )}

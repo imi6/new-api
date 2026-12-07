@@ -196,6 +196,9 @@ export function buildApiParams(config: {
     ...(searchParams.requestId
       ? { request_id: String(searchParams.requestId) }
       : {}),
+    ...(searchParams.claudeRefusal === true
+      ? { claude_refusal: true }
+      : {}),
     ...(searchParams.upstreamRequestId
       ? { upstream_request_id: String(searchParams.upstreamRequestId) }
       : {}),

@@ -127,6 +127,7 @@ function buildSearchSourceKey(values: {
   username?: unknown
   requestId?: unknown
   upstreamRequestId?: unknown
+  claudeRefusal?: unknown
   type?: unknown
 }) {
   return [
@@ -139,6 +140,7 @@ function buildSearchSourceKey(values: {
     values.username,
     values.requestId,
     values.upstreamRequestId,
+    values.claudeRefusal,
     Array.isArray(values.type) ? values.type.join(',') : values.type,
   ]
     .map((value) => String(value ?? ''))
@@ -213,6 +215,7 @@ export function CommonLogsFilterBar<TData>(
       username: searchParams.username,
       requestId: searchParams.requestId,
       upstreamRequestId: searchParams.upstreamRequestId,
+      claudeRefusal: searchParams.claudeRefusal,
       type: searchParams.type,
     }
     const filters: CommonLogFilters = {
@@ -227,6 +230,7 @@ export function CommonLogsFilterBar<TData>(
       username: searchParams.username || undefined,
       requestId: searchParams.requestId || undefined,
       upstreamRequestId: searchParams.upstreamRequestId || undefined,
+      claudeRefusal: searchParams.claudeRefusal,
     }
     return {
       sourceKey: buildSearchSourceKey(sourceValues),
@@ -243,6 +247,7 @@ export function CommonLogsFilterBar<TData>(
     searchParams.username,
     searchParams.requestId,
     searchParams.upstreamRequestId,
+    searchParams.claudeRefusal,
     searchParams.type,
   ])
   const [draft, setDraft] = useState<CommonLogDraft>(() => searchState)
@@ -252,7 +257,7 @@ export function CommonLogsFilterBar<TData>(
   const logType = activeDraft.logType
 
   const handleChange = useCallback(
-    (field: keyof CommonLogFilters, value: Date | string | undefined) => {
+    (field: keyof CommonLogFilters, value: Date | string | boolean | undefined) => {
       setDraft((current) => {
         const base =
           current.sourceKey === searchState.sourceKey ? current : searchState
@@ -322,7 +327,8 @@ export function CommonLogsFilterBar<TData>(
     !!filters.username ||
     !!filters.channel ||
     !!filters.requestId ||
-    !!filters.upstreamRequestId
+    !!filters.upstreamRequestId ||
+    !!filters.claudeRefusal
 
   const hasTypeFilter = logType !== LOG_TYPE_ALL_VALUE
   const hasAdditionalFilters =
@@ -334,6 +340,7 @@ export function CommonLogsFilterBar<TData>(
     isAdmin ? filters.channel : undefined,
     filters.requestId,
     filters.upstreamRequestId,
+    filters.claudeRefusal,
   ].filter(Boolean).length
   const sensitiveInputClass = sensitiveVisible
     ? undefined
@@ -541,6 +548,22 @@ export function CommonLogsFilterBar<TData>(
           onChange={(e) => handleChange('upstreamRequestId', e.target.value)}
           onKeyDown={handleKeyDown}
         />
+      </LogsFilterField>
+      <LogsFilterField>
+        <Select
+          value={filters.claudeRefusal ? 'true' : 'all'}
+          onValueChange={(value) =>
+            handleChange('claudeRefusal', value === 'true' || undefined)
+          }
+        >
+          <SelectTrigger aria-label={t('Claude refusal')}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='all'>{t('All requests')}</SelectItem>
+            <SelectItem value='true'>{t('Claude refusal')}</SelectItem>
+          </SelectContent>
+        </Select>
       </LogsFilterField>
     </>
   )

@@ -117,10 +117,13 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 	if apiErr == nil {
 		return nil
 	}
-	apiErr = service.NormalizeViolationFeeError(apiErr)
 	if info.Billing != nil {
 		info.Billing.Refund(c)
 	}
+	if info.ClaudeRefusal.Refused && info.ClaudeRefusalBillingEnabled() {
+		return apiErr
+	}
+	apiErr = service.NormalizeViolationFeeError(apiErr)
 	service.ChargeViolationFeeIfNeeded(c, info, apiErr)
 	return apiErr
 }
