@@ -568,6 +568,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const showAdminIp =
     !!props.log.ip && (showTiming || (props.isAdmin && isTopup))
   const adminInfo = other?.admin_info
+  const refusal = other?.claude_refusal
+  const refusalPolicy = props.isAdmin ? adminInfo?.claude_refusal_policy : null
   const topupAuditFields =
     isTopup && props.isAdmin && adminInfo
       ? ([
@@ -914,6 +916,79 @@ export function DetailsDialog(props: DetailsDialogProps) {
               value={other.admin_info.quota_saturation.op}
               mono
             />
+          </DetailSection>
+        )}
+
+        {refusal && (
+          <DetailSection label={t('Claude refusal')}>
+            <DetailRow
+              label={t('Refusal category')}
+              value={
+                refusal.category_state === 'empty'
+                  ? t('Uncategorized refusal')
+                  : refusal.category || t('Category missing')
+              }
+              mono={Boolean(refusal.category)}
+            />
+            {refusal.decision === 'waived' && (
+              <p className='text-muted-foreground text-xs'>
+                {t('Refusal charge waived')}
+              </p>
+            )}
+            {refusal.decision === 'no_usage' && (
+              <p className='text-muted-foreground text-xs'>
+                {t('Refusal has no upstream usage')}
+              </p>
+            )}
+            {refusal.decision === 'after_output' && (
+              <p className='text-muted-foreground text-xs'>
+                {t('Refusal after output')}
+              </p>
+            )}
+            {refusal.settlement === 'pending' ? (
+              <p className='text-muted-foreground text-xs'>
+                {t('Refusal billing pending')}
+              </p>
+            ) : (
+              <DetailRow
+                label={t('Charged quota')}
+                value={formatLogQuota(props.log.quota)}
+                mono
+              />
+            )}
+            {refusal.settlement === 'pending' &&
+              refusalPolicy?.expected_quota != null && (
+                <DetailRow
+                  label={t('Estimated quota cost')}
+                  value={formatLogQuota(refusalPolicy.expected_quota)}
+                  mono
+                />
+              )}
+            <DetailRow
+              label={t('Pre-authorized quota')}
+              value={formatLogQuota(refusal.reserved_quota)}
+              mono
+            />
+            {refusal.returned_quota != null && (
+              <DetailRow
+                label={t('Returned quota')}
+                value={formatLogQuota(refusal.returned_quota)}
+                mono
+              />
+            )}
+            {refusalPolicy && (
+              <DetailRow
+                label={t('Refusal billing rule')}
+                value={[
+                  refusalPolicy.mode,
+                  refusalPolicy.scope,
+                  refusalPolicy.revision,
+                ]
+                  .filter(Boolean)
+                  .join(' / ')}
+                mono
+              />
+            )}
           </DetailSection>
         )}
 

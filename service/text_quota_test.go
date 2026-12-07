@@ -16,6 +16,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -115,9 +116,30 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 		want                                      int
 		unit                                      billingexpr.BillingUnit
 		requestedImages, actualImages             int
+		refusalRule                               model_setting.ClaudeRefusalRule
+		refusalFacts                              relaycommon.ClaudeRefusalFacts
+		wantRefusal                               string
 	}{
 		{name: "missing usage charges once", expression: flat, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "zero usage charges once", expression: flat, usage: &dto.Usage{}, want: 5000, unit: billingexpr.BillingUnitRequest},
+		{
+			name: "disabled refusal rules keep the fixed price", expression: flat,
+			refusalFacts: relaycommon.ClaudeRefusalFacts{Refused: true, CategoryState: relaycommon.ClaudeRefusalCategoryEmpty},
+			want:         5000, unit: billingexpr.BillingUnitRequest, wantRefusal: claudeRefusalLegacy,
+		},
+		{
+			name: "free refusal returns the fixed price reservation", expression: flat, stream: true,
+			usage:        &dto.Usage{PromptTokens: 100, TotalTokens: 100},
+			refusalRule:  model_setting.ClaudeRefusalRule{Mode: model_setting.ClaudeRefusalModeUpstream},
+			refusalFacts: relaycommon.ClaudeRefusalFacts{Refused: true, CategoryState: relaycommon.ClaudeRefusalCategoryEmpty, HasUsage: true},
+			wantRefusal:  claudeRefusalWaived,
+		},
+		{
+			name: "billable category without upstream usage returns the fixed price reservation", expression: flat,
+			refusalRule:  model_setting.ClaudeRefusalRule{Mode: model_setting.ClaudeRefusalModeUpstream},
+			refusalFacts: relaycommon.ClaudeRefusalFacts{Refused: true, CategoryState: relaycommon.ClaudeRefusalCategoryNamed, Category: "bio"},
+			wantRefusal:  claudeRefusalNoUsage,
+		},
 		{name: "stream charges once", expression: flat, stream: true, usage: &dto.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120}, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "audio zero usage charges once", expression: flat, audio: true, usage: &dto.Usage{}, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "audio missing usage charges once", expression: flat, audio: true, want: 5000, unit: billingexpr.BillingUnitRequest},
@@ -179,6 +201,10 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			snapshot.EstimatedImageCount = trace.ImageCount
 			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}, OriginModelName: "fixed-test", UsingGroup: "default", UserGroup: "default", UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, ForcePreConsume: true, StartTime: time.Now(), IsStream: tc.stream, RelayFormat: types.RelayFormatOpenAI, PriceData: hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: group}}, TieredBillingSnapshot: snapshot, BillingRequestInput: request}
 			info.SetEstimatePromptTokens(tc.estimate)
+			if tc.refusalRule.Mode != "" {
+				info.BeginClaudeRefusalAttempt(&model_setting.ClaudeRefusalConfig{Revision: "1", Platform: tc.refusalRule})
+			}
+			info.ClaudeRefusal = tc.refusalFacts
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 			if tc.expression == imageExpression {
@@ -257,7 +283,16 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 					assert.NotContains(t, log.Content, "nothing was charged")
 					var other map[string]any
 					require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
-					assert.Equal(t, string(tc.unit), other["billing_unit"])
+					if tc.wantRefusal != "" {
+						refusal, ok := other["claude_refusal"].(map[string]any)
+						require.True(t, ok)
+						assert.Equal(t, tc.wantRefusal, refusal["decision"])
+						assert.Equal(t, "settled", refusal["settlement"])
+						assert.Equal(t, float64(reservation-tc.want), refusal["returned_quota"])
+					}
+					if tc.unit != "" {
+						assert.Equal(t, string(tc.unit), other["billing_unit"])
+					}
 					if tc.requestedImages > 0 {
 						count := tc.actualImages
 						if count == 0 {
@@ -303,9 +338,43 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			assert.Equal(t, startingQuota-tc.want, token.RemainQuota)
 			assert.Equal(t, tc.want, user.UsedQuota)
 			assert.Equal(t, tc.want, token.UsedQuota)
-			if !tc.refund && !tc.insufficient {
+			if !tc.refund && !tc.insufficient && tc.wantRefusal != claudeRefusalWaived && tc.wantRefusal != claudeRefusalNoUsage {
 				assert.Equal(t, 1, user.RequestCount)
 			}
+		})
+	}
+}
+
+func TestClaudeRefusalBillingDecision(t *testing.T) {
+	upstream := model_setting.ClaudeRefusalRule{Mode: model_setting.ClaudeRefusalModeUpstream}
+	custom := model_setting.ClaudeRefusalRule{
+		Mode: model_setting.ClaudeRefusalModeCustom, BillableCategories: []string{"future-billable"},
+		BillUnknownCategory: true, BillEmptyCategory: true,
+	}
+	for _, tc := range []struct {
+		name, state, category string
+		rule                  model_setting.ClaudeRefusalRule
+		output, tools         bool
+		want                  string
+	}{
+		{name: "upstream billable", category: "bio", rule: upstream, want: claudeRefusalChargeUsage},
+		{name: "upstream free", category: "general_harms", rule: upstream, want: claudeRefusalWaived},
+		{name: "missing uses legacy usage", state: relaycommon.ClaudeRefusalCategoryMissing, rule: upstream, want: claudeRefusalChargeUsage},
+		{name: "after output", category: "cyber", rule: upstream, output: true, want: claudeRefusalAfterOutput},
+		{name: "after billable tool", category: "cyber", rule: upstream, tools: true, want: claudeRefusalAfterOutput},
+		{name: "custom match", category: "future-billable", rule: custom, want: claudeRefusalChargeUsage},
+		{name: "custom unknown", category: "new-category", rule: custom, want: claudeRefusalChargeUsage},
+		{name: "custom deselected known", category: "bio", rule: custom, want: claudeRefusalWaived},
+		{name: "custom null", state: relaycommon.ClaudeRefusalCategoryEmpty, rule: custom, want: claudeRefusalChargeUsage},
+		{name: "custom missing", state: relaycommon.ClaudeRefusalCategoryMissing, rule: custom, want: claudeRefusalWaived},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := tc.state
+			if tc.category != "" {
+				state = relaycommon.ClaudeRefusalCategoryNamed
+			}
+			facts := relaycommon.ClaudeRefusalFacts{Refused: true, Category: tc.category, CategoryState: state, HasOutput: tc.output, HasUsage: true}
+			assert.Equal(t, tc.want, decideClaudeRefusalBilling(facts, tc.rule, tc.tools))
 		})
 	}
 }
