@@ -88,7 +88,7 @@ func SubsiteAuthMailAvailable(site *model.Subsite) bool {
 	return strings.TrimSpace(common.SMTPServer) != "" && (strings.TrimSpace(common.SMTPFrom) != "" || strings.TrimSpace(common.SMTPAccount) != "")
 }
 
-// SendSubsiteEmail 发送不携带账号认证凭证的站点邮件。
+// SendSubsiteEmail 按站点配置投递邮件。自定义通道的恢复链接必须绑定独立的账号验证。
 func SendSubsiteEmail(ctx context.Context, site *model.Subsite, subject, receiver, content string) error {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
