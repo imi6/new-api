@@ -531,6 +531,16 @@ type LogFilter struct {
 	Group             string
 	RequestId         string
 	UpstreamRequestId string
+	ClaudeRefusal     bool
+}
+
+func filterClaudeRefusalLogs(tx *gorm.DB) *gorm.DB {
+	condition, pattern, err := buildLogLikeCondition("logs.other", `%"claude_refusal":{%`)
+	if err != nil {
+		tx.AddError(err)
+		return tx
+	}
+	return tx.Where(condition, pattern)
 }
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
@@ -567,6 +577,9 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	}
 	if f.Group != "" {
 		tx = tx.Where("logs."+logGroupCol+" = ?", f.Group)
+	}
+	if f.ClaudeRefusal {
+		tx = filterClaudeRefusalLogs(tx)
 	}
 	return tx, nil
 }
@@ -844,7 +857,7 @@ type Stat struct {
 	Tpm   int `json:"tpm"`
 }
 
-func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string) (stat Stat, err error) {
+func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, claudeRefusal bool) (stat Stat, err error) {
 	if logType == LogTypeSubsiteCodeIssuance {
 		return stat, nil
 	}
@@ -852,19 +865,19 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	if err != nil {
 		return stat, err
 	}
-	return sumUsedQuota(logs, true, startTimestamp, endTimestamp, modelName, tokenName, channel, group)
+	return sumUsedQuota(logs, true, startTimestamp, endTimestamp, modelName, tokenName, channel, group, claudeRefusal)
 }
 
-func SumUserUsedQuota(userId, siteID int, startTimestamp, endTimestamp int64, modelName, tokenName string, channel int, group string) (Stat, error) {
+func SumUserUsedQuota(userId, siteID int, startTimestamp, endTimestamp int64, modelName, tokenName string, channel int, group string, claudeRefusal bool) (Stat, error) {
 	if userId <= 0 {
 		return Stat{}, common.NewMessage("Invalid user ID")
 	}
 	logs := LOG_DB.Where("logs.user_id = ? AND logs.site_id = ?", userId, siteID)
-	return sumUsedQuota(logs, siteID > 0, startTimestamp, endTimestamp, modelName, tokenName, channel, group)
+	return sumUsedQuota(logs, siteID > 0, startTimestamp, endTimestamp, modelName, tokenName, channel, group, claudeRefusal)
 }
 
-func sumUsedQuota(logs *gorm.DB, includePending bool, startTimestamp, endTimestamp int64, modelName, tokenName string, channel int, group string) (stat Stat, err error) {
-	filter := LogFilter{Type: LogTypeConsume, ModelName: modelName, TokenName: tokenName, Channel: channel, Group: group}
+func sumUsedQuota(logs *gorm.DB, includePending bool, startTimestamp, endTimestamp int64, modelName, tokenName string, channel int, group string, claudeRefusal bool) (stat Stat, err error) {
+	filter := LogFilter{Type: LogTypeConsume, ClaudeRefusal: claudeRefusal, ModelName: modelName, TokenName: tokenName, Channel: channel, Group: group}
 	logs, err = filter.apply(logs.Table("logs"))
 	if err != nil {
 		return stat, err

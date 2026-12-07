@@ -473,6 +473,8 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			requestPluginRoute.PUT("/instances", controller.UpdateRequestPluginInstances)
 			requestPluginRoute.POST("/dry_run", controller.DryRunRequestPlugins)
+			requestPluginRoute.GET("/claude_refusal", middleware.DisableCache(), controller.GetClaudeRefusalConfig)
+			requestPluginRoute.PUT("/claude_refusal", middleware.DisableCache(), middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), controller.SaveClaudeRefusalConfig)
 		}
 		registerChannelRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
