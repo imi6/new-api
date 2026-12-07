@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -112,6 +113,7 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 	router.GET("/api/notice", GetNotice)
 	router.GET("/api/home_page_content", GetHomePageContent)
 	router.GET("/api/verification", middleware.TurnstileCheck(), SendEmailVerification)
+	router.GET("/api/reset_password", SendPasswordResetEmail)
 	router.POST("/api/user/register", Register)
 	router.POST("/api/user/login", Login)
 	router.POST("/api/user/auth/refresh", RefreshAuth)
@@ -643,6 +645,48 @@ func verifySubsiteAuthenticationBoundary(t *testing.T, database, dsn string, dat
 	var activeSessions int64
 	require.NoError(t, db.Model(&model.UserSession{}).Where("user_id = ? AND status = ?", user.Id, model.UserSessionStatusActive).Count(&activeSessions).Error)
 	assert.Zero(t, activeSessions)
+
+	t.Run("custom SMTP reset requires the member's second factor", func(t *testing.T) {
+		customSite := *site
+		customSite.MailMode = "custom"
+		customCtx := model.WithSubsiteRequest(ctx, model.SubsiteRequest{Site: &customSite, Domain: domain, Host: domain.Host})
+		require.NoError(t, db.Model(site).Update("mail_mode", "custom").Error)
+		t.Cleanup(func() {
+			require.NoError(t, db.Model(site).Update("mail_mode", "").Error)
+		})
+		var member model.User
+		require.NoError(t, db.First(&member, user.Id).Error)
+		_, err := model.CreateSubsitePasswordReset(customCtx, &member)
+		require.ErrorIs(t, err, model.ErrSubsitePasswordResetRequiresTwoFA)
+		existing := request(http.MethodGet, domain.Host, "/api/reset_password?email="+url.QueryEscape(email), "", "", nil)
+		unknown := request(http.MethodGet, domain.Host, "/api/reset_password?email=unknown@example.com", "", "", nil)
+		assert.Equal(t, unknown.Body.String(), existing.Body.String())
+		assert.Contains(t, existing.Body.String(), "Otherwise, contact support to recover your account.")
+
+		factor := model.TwoFA{UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}
+		require.NoError(t, db.Create(&factor).Error)
+		t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&factor).Error) })
+		token, err := model.CreateSubsitePasswordReset(customCtx, &member)
+		require.NoError(t, err)
+		require.NoError(t, db.Model(site).Update("mail_mode", "inherit").Error)
+
+		reset := func(host, code string) string {
+			payload, err := common.Marshal(PasswordResetRequest{Email: email, Token: token, TwoFactorCode: code})
+			require.NoError(t, err)
+			return request(http.MethodPost, host, "/api/user/reset", string(payload), "", nil).Body.String()
+		}
+		assert.Contains(t, reset("alias.example.com", ""), "invalid or has expired")
+		assert.Contains(t, reset(domain.Host, ""), "Verification failed")
+		assert.Contains(t, reset(domain.Host, "invalid"), "Verification failed")
+		var afterFailure model.User
+		require.NoError(t, db.First(&afterFailure, user.Id).Error)
+		assert.Equal(t, member.AuthVersion, afterFailure.AuthVersion)
+
+		code, err := totp.GenerateCode(factor.Secret, time.Now())
+		require.NoError(t, err)
+		assert.Contains(t, reset(domain.Host, code), `"success":true`)
+		assert.Contains(t, reset(domain.Host, code), "invalid or has expired")
+	})
 
 	t.Run("platform recovery is host bound, expires, preserves MFA and is single use", func(t *testing.T) {
 		platformCtx := model.WithSubsiteRequest(context.Background(), model.SubsiteRequest{Host: "main.example.com"})
