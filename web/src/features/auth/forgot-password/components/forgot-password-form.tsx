@@ -44,7 +44,7 @@ import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { useCountdown } from '@/hooks/use-countdown'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
-import { createServerError } from '@/lib/server-error-message'
+import { createServerError, getServerMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 export function ForgotPasswordForm({
@@ -84,7 +84,8 @@ export function ForgotPasswordForm({
         form.reset()
         startCountdown()
         toast.success(
-          t('If this email is registered, we will send a password reset link.')
+          getServerMessage(res) ||
+            t('If this email is registered, we will send a password reset link.')
         )
       } else {
         handleServerError(
