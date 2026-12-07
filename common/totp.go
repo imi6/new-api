@@ -23,8 +23,10 @@ const (
 )
 
 // GenerateTOTPSecret 生成TOTP密钥和配置
-func GenerateTOTPSecret(accountName string) (*otp.Key, error) {
-	issuer := Get2FAIssuer()
+func GenerateTOTPSecret(username, issuer string) (*otp.Key, error) {
+	// otpauth 用半角冒号分隔发行方与账户名。
+	issuer = strings.ReplaceAll(issuer, ":", "：")
+	accountName := strings.ReplaceAll(username, ":", "：") + " (" + issuer + ")"
 	return totp.Generate(totp.GenerateOpts{
 		Issuer:      issuer,
 		AccountName: accountName,
@@ -112,11 +114,6 @@ func HashBackupCode(code string) (string, error) {
 	return Password2Hash(normalizedCode)
 }
 
-// Get2FAIssuer 获取2FA发行者名称
-func Get2FAIssuer() string {
-	return SystemName
-}
-
 // getEnvOrDefault 获取环境变量或默认值
 func getEnvOrDefault(key, defaultValue string) string {
 	if value, exists := os.LookupEnv(key); exists {
@@ -140,12 +137,4 @@ func ValidateNumericCode(code string) (string, error) {
 	}
 
 	return code, nil
-}
-
-// GenerateQRCodeData 生成二维码数据
-func GenerateQRCodeData(secret, username string) string {
-	issuer := Get2FAIssuer()
-	accountName := fmt.Sprintf("%s (%s)", username, issuer)
-	return fmt.Sprintf("otpauth://totp/%s:%s?secret=%s&issuer=%s&digits=6&period=30",
-		issuer, accountName, secret, issuer)
 }
