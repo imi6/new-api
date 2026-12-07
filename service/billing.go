@@ -105,7 +105,7 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, 
 				"expected_quota": quota, "pre_consumed_quota": reserved, "commit_unknown": unknown,
 			},
 		}
-		if info.SubsiteID != 0 {
+		if info.SubsiteID != 0 || info.ClaudeRefusal.Refused {
 			return 0, admin
 		}
 		if !unknown {

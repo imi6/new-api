@@ -15,6 +15,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
@@ -402,7 +403,11 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
 	localSubsiteUsage := relayInfo.SubsiteQuote.UsesLocalTextUsage()
-	if localSubsiteUsage {
+	refusal := relayInfo.ClaudeRefusal
+	refusalRule, refusalScope, refusalRevision := relayInfo.ClaudeRefusalPolicy()
+	// 输出前的 Claude 拒答按适配器提取的实际用量结算，分站仍使用既有预扣上限。
+	useRefusalUpstreamUsage := refusal.Refused && !refusal.HasOutput && refusal.HasUsage && refusalRule.Mode != model_setting.ClaudeRefusalModeDisabled
+	if localSubsiteUsage && !useRefusalUpstreamUsage {
 		usage = relayInfo.SubsiteLocalUsage
 		if usage != nil {
 			common.SetContextKey(ctx, constant.ContextKeyLocalCountTokens, true)
@@ -419,6 +424,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
+	refusalDecision := decideClaudeRefusalBilling(refusal, refusalRule, len(summary.ToolSurchargeItems) > 0)
+	waivedRefusal := refusalDecision == claudeRefusalWaived || refusalDecision == claudeRefusalNoUsage
+	if waivedRefusal {
+		summary.Quota = 0
+	}
 
 	var tieredResult *billingexpr.TieredResult
 	var tieredTokens billingexpr.TokenParams
@@ -430,7 +440,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if billingUsage == nil && snap != nil && billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash) {
 		billingUsage = &dto.Usage{PromptTokens: summary.PromptTokens, CompletionTokens: summary.CompletionTokens, TotalTokens: summary.TotalTokens}
 	}
-	if billingUsage != nil && (summary.hasBillableUsage() || !responsesFailureWithoutUsage(relayInfo, billingUsage)) {
+	if !waivedRefusal && billingUsage != nil && (summary.hasBillableUsage() || !responsesFailureWithoutUsage(relayInfo, billingUsage)) {
 		var tieredUsedVars map[string]bool
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
@@ -465,7 +475,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, common.NewMessage("Audio input cost {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaFromDecimal(q))}))
 	}
 
-	billable := summary.hasBillableUsage()
+	billable := !waivedRefusal && summary.hasBillableUsage()
 	if localSubsiteUsage && relayInfo.SubsiteID > 0 && relayInfo.Billing != nil {
 		summary.Quota = min(summary.Quota, relayInfo.Billing.GetPreConsumedQuota())
 		if usage == nil {
@@ -473,8 +483,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			billable = false
 		}
 	}
+	reservedQuota := relayInfo.FinalPreConsumedQuota
+	if refusal.Refused && relayInfo.Billing != nil {
+		reservedQuota = relayInfo.Billing.GetPreConsumedQuota()
+	}
 	charged, settlementAdmin := settleUsageQuota(ctx, relayInfo, summary.Quota, billable)
-	if !billable && charged == 0 {
+	if !waivedRefusal && !billable && charged == 0 {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	}
@@ -508,6 +522,28 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)
+	}
+	if refusal.Refused {
+		settlement := "settled"
+		var returnedQuota *int
+		if settlementAdmin != nil {
+			settlement = "pending"
+			other.SetPublic("billing_pending", true)
+			charged = 0
+		} else {
+			returned := max(0, reservedQuota-summary.Quota)
+			returnedQuota = &returned
+		}
+		other.SetPublic("claude_refusal", map[string]any{
+			"category": refusal.Category, "category_state": refusal.CategoryState,
+			"decision": refusalDecision, "settlement": settlement,
+			"reserved_quota": reservedQuota, "returned_quota": returnedQuota,
+		})
+		other.SetAdmin("claude_refusal_policy", map[string]any{
+			"mode": refusalRule.Mode, "scope": refusalScope, "revision": refusalRevision,
+			"has_output": refusal.HasOutput, "has_upstream_usage": refusal.HasUsage,
+			"expected_quota": summary.Quota,
+		})
 	}
 	if summary.ImageTokens != 0 {
 		other.SetPublic("image", true)
