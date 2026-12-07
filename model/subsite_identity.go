@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strconv"
 	"time"
 
@@ -12,11 +13,14 @@ import (
 )
 
 const (
-	subsitePasswordResetPurpose   = "subsite_password_reset"
-	subsiteAccountRecoveryPurpose = "subsite_account_recovery"
-	SubsiteRecoveryIssueAudit     = "user_recovery_issue"
-	SubsiteRecoveryCompleteAudit  = "user_recovery_complete"
+	subsitePasswordResetPurpose    = "subsite_password_reset"
+	subsitePasswordReset2FAPurpose = "subsite_password_reset_2fa"
+	subsiteAccountRecoveryPurpose  = "subsite_account_recovery"
+	SubsiteRecoveryIssueAudit      = "user_recovery_issue"
+	SubsiteRecoveryCompleteAudit   = "user_recovery_complete"
 )
+
+var ErrSubsitePasswordResetRequiresTwoFA = errors.New("subsite password reset requires two-factor authentication")
 
 type subsiteRequestKey struct{}
 
@@ -58,13 +62,34 @@ func CreateSubsitePasswordReset(ctx context.Context, user *User) (string, error)
 	return createSubsitePasswordReset(DB.WithContext(ctx), ctx, user)
 }
 
+func (site *Subsite) PasswordResetRequiresTwoFA() bool {
+	return site != nil && site.MailMode == "custom"
+}
+
+func subsitePasswordResetFlowPurpose(site *Subsite) string {
+	if site.PasswordResetRequiresTwoFA() {
+		return subsitePasswordReset2FAPurpose
+	}
+	return subsitePasswordResetPurpose
+}
+
 func createSubsitePasswordReset(tx *gorm.DB, ctx context.Context, user *User) (string, error) {
 	request, ok := GetSubsiteRequest(ctx)
 	if !ok || user == nil || user.Status != common.UserStatusEnabled || (request.Site != nil && user.HomeSiteID != request.Site.ID) {
 		return "", ErrAuthFlowInvalid
 	}
+	purpose := subsitePasswordResetFlowPurpose(request.Site)
+	if purpose == subsitePasswordReset2FAPurpose {
+		factor, err := getTwoFAByUserIDWithTx(tx, user.Id)
+		if err != nil {
+			return "", err
+		}
+		if factor == nil || !factor.IsEnabled {
+			return "", ErrSubsitePasswordResetRequiresTwoFA
+		}
+	}
 	token, _, err := createAuthFlowWithTx(tx, AuthFlowCreate{
-		Purpose: subsitePasswordResetPurpose, Provider: subsitePasswordResetHostDigest(SubsiteAuthScope(ctx)), UserId: user.Id,
+		Purpose: purpose, Provider: subsitePasswordResetHostDigest(SubsiteAuthScope(ctx)), UserId: user.Id,
 		Payload: strconv.FormatInt(user.AuthVersion, 10), ExpiresAt: time.Now().Add(time.Duration(common.VerificationValidMinutes) * time.Minute),
 	})
 	return token, err
@@ -72,18 +97,45 @@ func createSubsitePasswordReset(tx *gorm.DB, ctx context.Context, user *User) (s
 
 func CancelSubsitePasswordReset(ctx context.Context, token string) {
 	if scope := SubsiteAuthScope(ctx); scope != "" {
-		_, _ = ConsumeAuthFlow(token, AuthFlowMatch{Purpose: subsitePasswordResetPurpose, Provider: subsitePasswordResetHostDigest(scope)})
+		request, _ := GetSubsiteRequest(ctx)
+		_, _ = ConsumeAuthFlow(token, AuthFlowMatch{Purpose: subsitePasswordResetFlowPurpose(request.Site), Provider: subsitePasswordResetHostDigest(scope)})
 	}
 }
 
-func ResetSubsitePassword(ctx context.Context, email, token, password string) error {
+func ResetSubsitePassword(ctx context.Context, email, token, password string, verifyTwoFA func(userID int) error) error {
 	request, ok := GetSubsiteRequest(ctx)
 	if !ok {
 		return ErrAuthFlowInvalid
 	}
 	match := AuthFlowMatch{Purpose: subsitePasswordResetPurpose, Provider: subsitePasswordResetHostDigest(SubsiteAuthScope(ctx))}
-	if _, err := GetAuthFlow(token, match); err != nil {
+	grant, err := GetAuthFlow(token, match)
+	// 邮件发送方式可变更，因此兑换时以令牌签发时的用途为准。
+	if request.Site != nil && errors.Is(err, ErrAuthFlowInvalid) {
+		match.Purpose = subsitePasswordReset2FAPurpose
+		grant, err = GetAuthFlow(token, match)
+	}
+	if err != nil {
 		return err
+	}
+	matchesUser := func(user *User) bool {
+		return user.Status == common.UserStatusEnabled && NormalizeEmail(user.Email) == email &&
+			strconv.FormatInt(user.AuthVersion, 10) == grant.Payload && (request.Site == nil || user.HomeSiteID == request.Site.ID)
+	}
+	if match.Purpose == subsitePasswordReset2FAPurpose {
+		var user User
+		if err := DB.WithContext(ctx).First(&user, grant.UserId).Error; err != nil {
+			return err
+		}
+		if !matchesUser(&user) {
+			return ErrAuthFlowInvalid
+		}
+		if verifyTwoFA == nil {
+			return ErrSubsitePasswordResetRequiresTwoFA
+		}
+		// 使用现有 2FA 校验计数器。失败计数不随重置事务回滚。
+		if err := verifyTwoFA(user.Id); err != nil {
+			return err
+		}
 	}
 	hashedPassword, err := common.HashAccountPassword(password)
 	if err != nil {
@@ -94,8 +146,7 @@ func ResetSubsitePassword(ctx context.Context, email, token, password string) er
 		if err := lockForUpdate(tx).First(&user, flow.UserId).Error; err != nil {
 			return err
 		}
-		if user.Status != common.UserStatusEnabled || NormalizeEmail(user.Email) != email ||
-			strconv.FormatInt(user.AuthVersion, 10) != flow.Payload || (request.Site != nil && user.HomeSiteID != request.Site.ID) {
+		if !matchesUser(&user) {
 			return ErrAuthFlowInvalid
 		}
 		return resetSubsiteUserPassword(tx, &user, hashedPassword)

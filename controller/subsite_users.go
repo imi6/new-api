@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
@@ -21,18 +22,23 @@ func SendOwnedSubsiteUserPasswordReset(c *gin.Context) {
 	if siteID == 0 || userID == 0 {
 		return
 	}
-	if !service.SubsiteAuthMailAvailable(nil) {
-		subsiteError(c, model.ErrSubsiteConflict)
+	site, domain, user, token, err := model.IssueOwnedSubsitePasswordReset(c.Request.Context(), siteID, userID, c.GetInt("id"))
+	if errors.Is(err, model.ErrSubsitePasswordResetRequiresTwoFA) {
+		common.ApiErrorT(c, "This user must enable two-factor authentication before you can send a password reset email through custom SMTP.")
 		return
 	}
-	site, domain, user, token, err := model.IssueOwnedSubsitePasswordReset(c.Request.Context(), siteID, userID, c.GetInt("id"))
 	if err != nil {
 		subsiteError(c, err)
 		return
 	}
-	if err := deliverPasswordResetEmail(c, user, "https://"+domain.Host, site.Name, token); err != nil {
+	if err := deliverPasswordResetEmail(c, site, user, "https://"+domain.Host, token); err != nil {
 		target := model.WithSubsiteRequest(c.Request.Context(), model.SubsiteRequest{Site: site, Domain: domain, Host: domain.Host})
 		model.CancelSubsitePasswordReset(target, token)
+		var message *common.Message
+		if site.PasswordResetRequiresTwoFA() && errors.As(err, &message) {
+			common.ApiError(c, message)
+			return
+		}
 		common.ApiErrorT(c, "Failed to send reset email")
 		return
 	}
@@ -67,7 +73,7 @@ func AdminIssueSubsiteAccountRecovery(c *gin.Context) {
 		return
 	}
 	link := url.URL{Scheme: "https", Host: host, Path: "/reset", Fragment: "recovery=" + token}
-	if err := deliverAccountRecoveryEmail(c, user, common.SystemName, link.String(), int(model.SubsiteAccountRecoveryTTL/time.Minute)); err != nil {
+	if err := deliverAccountRecoveryEmail(c, nil, user, link.String(), int(model.SubsiteAccountRecoveryTTL/time.Minute)); err != nil {
 		if cancelErr := model.CancelSubsiteAccountRecovery(c.Request.Context(), token); cancelErr != nil {
 			subsiteError(c, cancelErr)
 			return
