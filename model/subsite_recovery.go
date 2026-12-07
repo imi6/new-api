@@ -42,7 +42,8 @@ func IssueOwnedSubsitePasswordReset(ctx context.Context, siteID, userID, actorID
 		}
 		domain = *preferred
 		var count int64
-		if err := tx.Model(&AuthFlow{}).Where("user_id = ? AND purpose = ? AND created_at > ?", userID, subsitePasswordResetPurpose, time.Now().Add(-time.Minute)).Count(&count).Error; err != nil {
+		if err := tx.Model(&AuthFlow{}).Where("user_id = ? AND purpose IN ? AND created_at > ?", userID,
+			[]string{subsitePasswordResetPurpose, subsitePasswordReset2FAPurpose}, time.Now().Add(-time.Minute)).Count(&count).Error; err != nil {
 			return err
 		}
 		if count > 0 {

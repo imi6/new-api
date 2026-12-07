@@ -18,12 +18,18 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate } from '@tanstack/react-router'
 import { CheckIcon, CopyIcon } from 'lucide-react'
-import { useState } from 'react'
+import { type FormEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useCountdown } from '@/hooks/use-countdown'
@@ -42,16 +48,19 @@ export type ResetPasswordSearchParams = {
 
 type ResetPasswordConfirmProps = ResetPasswordSearchParams & {
   recoveryCode?: string
+  requiresTwoFactor?: boolean
 }
 
 export function ResetPasswordConfirm({
   email,
   token,
   recoveryCode,
+  requiresTwoFactor = false,
 }: ResetPasswordConfirmProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [newPassword, setNewPassword] = useState('')
+  const [twoFactorCode, setTwoFactorCode] = useState('')
   const [loading, setLoading] = useState(false)
   const [copied, setCopied] = useState(false)
   const {
@@ -61,19 +70,25 @@ export function ResetPasswordConfirm({
   } = useCountdown({ initialSeconds: 30 })
 
   const isValidResetLink = Boolean(recoveryCode || (email && token))
+  const needsTwoFactor = requiresTwoFactor && !recoveryCode && isValidResetLink
+  const code = twoFactorCode.trim()
+  const canSubmit =
+    !loading &&
+    !isActive &&
+    isValidResetLink &&
+    (!needsTwoFactor || code.length >= 6)
 
-  async function handleSubmit() {
-    if (!isValidResetLink) {
-      toast.error(t('Invalid reset link, please request a new password reset'))
-      return
-    }
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!canSubmit || newPassword) return
 
     startCountdown()
     setLoading(true)
     try {
       const resetRequest = recoveryCode
         ? { recovery_code: recoveryCode }
-        : { email, token }
+        : { email, token, ...(needsTwoFactor && { two_factor_code: code }) }
+      setTwoFactorCode('')
       const res = await api.post('/api/user/reset', resetRequest, {
         skipAuthRefresh: true,
         skipErrorHandler: true,
@@ -132,7 +147,7 @@ export function ResetPasswordConfirm({
           </p>
         </div>
 
-        <div className='space-y-4'>
+        <form className='space-y-4' onSubmit={handleSubmit}>
           {!isValidResetLink && (
             <Alert variant='destructive'>
               <AlertDescription>
@@ -142,16 +157,39 @@ export function ResetPasswordConfirm({
           )}
 
           {!recoveryCode && (
-            <div className='space-y-2'>
-              <Label htmlFor='email'>{t('Email')}</Label>
-              <Input
-                id='email'
-                type='email'
-                value={email || ''}
-                disabled
-                placeholder={t('Waiting for email...')}
-              />
-            </div>
+            <FieldGroup className='gap-4'>
+              <Field data-disabled>
+                <FieldLabel htmlFor='email'>{t('Email')}</FieldLabel>
+                <Input
+                  id='email'
+                  type='email'
+                  value={email || ''}
+                  disabled
+                  placeholder={t('Waiting for email...')}
+                />
+              </Field>
+              {needsTwoFactor && !newPassword && (
+                <Field data-disabled={loading}>
+                  <FieldLabel htmlFor='reset-two-factor-code'>
+                    {t('Authenticator code or backup code')}
+                  </FieldLabel>
+                  <Input
+                    id='reset-two-factor-code'
+                    aria-describedby='reset-two-factor-hint'
+                    autoComplete='one-time-code'
+                    maxLength={9}
+                    disabled={loading}
+                    value={twoFactorCode}
+                    onChange={(event) => setTwoFactorCode(event.target.value)}
+                  />
+                  <FieldDescription id='reset-two-factor-hint'>
+                    {t(
+                      'Enter the 6-digit authenticator code or an unused backup code.'
+                    )}
+                  </FieldDescription>
+                </Field>
+              )}
+            </FieldGroup>
           )}
 
           {newPassword && (
@@ -185,14 +223,13 @@ export function ResetPasswordConfirm({
 
           <Button
             className='w-full'
+            type={newPassword ? 'button' : 'submit'}
             onClick={
               newPassword
                 ? () => navigate({ to: '/sign-in', replace: true })
-                : handleSubmit
+                : undefined
             }
-            disabled={
-              newPassword ? false : loading || isActive || !isValidResetLink
-            }
+            disabled={!newPassword && !canSubmit}
           >
             {newPassword && t('auth.resetPasswordConfirm.backToLogin')}
             {!newPassword &&
@@ -207,6 +244,7 @@ export function ResetPasswordConfirm({
 
           {!newPassword && (
             <Button
+              type='button'
               variant='link'
               className='w-full'
               onClick={() => navigate({ to: '/sign-in', replace: true })}
@@ -214,7 +252,7 @@ export function ResetPasswordConfirm({
               {t('Back to login')}
             </Button>
           )}
-        </div>
+        </form>
       </div>
     </AuthLayout>
   )
