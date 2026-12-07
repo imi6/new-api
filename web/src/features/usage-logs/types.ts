@@ -56,6 +56,7 @@ export interface CommonLogFilters extends CommonFilters {
   username?: string
   requestId?: string
   upstreamRequestId?: string
+  claudeRefusal?: boolean
 }
 
 /**
@@ -200,6 +201,14 @@ export type RequestPluginAdminStep = {
 }
 
 export interface LogOtherData {
+  claude_refusal?: {
+    category: string
+    category_state: 'named' | 'empty' | 'missing'
+    decision: 'legacy' | 'usage' | 'after_output' | 'no_usage' | 'waived'
+    settlement: 'settled' | 'pending'
+    reserved_quota: number
+    returned_quota: number | null
+  }
   subsite_code_issuance?: {
     site_id: number
     batch_id: number
@@ -209,6 +218,14 @@ export interface LogOtherData {
     commission_units?: number
   }
   admin_info?: {
+    claude_refusal_policy?: {
+      mode: string
+      scope: string
+      revision: string
+      has_output: boolean
+      has_upstream_usage: boolean
+      expected_quota?: number
+    }
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean
@@ -543,6 +560,7 @@ export interface GetLogsParams {
   group?: string
   request_id?: string
   upstream_request_id?: string
+  claude_refusal?: boolean
 }
 
 export interface GetLogsResponse {
@@ -567,6 +585,7 @@ export interface GetLogStatsParams {
   group?: string
   request_id?: string
   upstream_request_id?: string
+  claude_refusal?: boolean
 }
 
 export interface GetLogStatsResponse {

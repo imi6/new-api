@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -130,6 +131,77 @@ func TestClaudeStreamErrorRetriesOnlyBeforeTheClientGotEvents(t *testing.T) {
 			canonical, ok := usage.BillingUsage.CanonicalUsage()
 			require.True(t, ok)
 			assert.Equal(t, tc.wantOutput, canonical.CompletionTokens, "settlement must bill the delivered output")
+		})
+	}
+}
+
+func TestClaudeRefusalPreservesUpstreamUsageAcrossClientFormats(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	const stopDetails = `,"stop_details":{"type":"refusal","category":"general_harms","explanation":"provider explanation"}`
+	const refusalMessage = "请求触发了内容审核规则"
+	const defaultMessage = "模型拒绝回答"
+	for _, tc := range []struct {
+		name, details, categoryState, category, message, wireFragment string
+		format                                                        types.RelayFormat
+		stream                                                        bool
+	}{
+		{"Claude JSON", stopDetails, relaycommon.ClaudeRefusalCategoryNamed, "general_harms", refusalMessage, `"explanation":"`, types.RelayFormatClaude, false},
+		{"Claude SSE", stopDetails, relaycommon.ClaudeRefusalCategoryNamed, "general_harms", refusalMessage, `"explanation":"`, types.RelayFormatClaude, true},
+		{"Chat Completions JSON", stopDetails, relaycommon.ClaudeRefusalCategoryNamed, "general_harms", refusalMessage, `"refusal":"`, types.RelayFormatOpenAI, false},
+		{"Chat Completions SSE", stopDetails, relaycommon.ClaudeRefusalCategoryNamed, "general_harms", refusalMessage, `"refusal":"`, types.RelayFormatOpenAI, true},
+		{"Responses JSON", stopDetails, relaycommon.ClaudeRefusalCategoryNamed, "general_harms", refusalMessage, `"refusal":"`, types.RelayFormatOpenAIResponses, false},
+		{"Responses SSE", stopDetails, relaycommon.ClaudeRefusalCategoryNamed, "general_harms", refusalMessage, "event: response.refusal.delta\n", types.RelayFormatOpenAIResponses, true},
+		{"空分类", `,"stop_details":{"type":"refusal","category":null}`, relaycommon.ClaudeRefusalCategoryEmpty, "", defaultMessage, `"explanation":"`, types.RelayFormatClaude, false},
+		{"缺失分类", "", relaycommon.ClaudeRefusalCategoryMissing, "", defaultMessage, `"explanation":"`, types.RelayFormatClaude, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{
+				RelayFormat: tc.format,
+				IsStream:    tc.stream,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"},
+			}
+			info.SetEstimatePromptTokens(1200)
+			info.BeginClaudeRefusalAttempt(&model_setting.ClaudeRefusalConfig{Platform: model_setting.ClaudeRefusalRule{
+				Mode: model_setting.ClaudeRefusalModeUpstream,
+				Messages: map[string]string{
+					"general_harms": refusalMessage,
+					"default":       defaultMessage,
+				},
+			}})
+			body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":"refusal"` +
+				tc.details + `,"usage":{"input_tokens":17,"cache_read_input_tokens":13,"output_tokens":0}}`
+			contentType := "application/json"
+			if tc.stream {
+				contentType = "text/event-stream"
+				body = `data: {"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":17,"cache_read_input_tokens":13,"output_tokens":1}}}` + "\n\n" +
+					`data: {"type":"message_delta","delta":{"stop_reason":"refusal"` + tc.details + "}}\n\n" +
+					`data: {"type":"message_stop"}` + "\n\n"
+			}
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body))}
+			adaptor := &Adaptor{}
+			result, apiErr := adaptor.DoResponse(c, resp, info)
+			require.Nil(t, apiErr)
+			usage, ok := result.(*dto.Usage)
+			require.True(t, ok)
+			assert.Equal(t, relaycommon.ClaudeRefusalFacts{Refused: true, Category: tc.category, CategoryState: tc.categoryState, HasUsage: true}, info.ClaudeRefusal)
+			assert.Contains(t, recorder.Body.String(), tc.wireFragment)
+			assert.Contains(t, recorder.Body.String(), tc.message)
+			assert.NotContains(t, recorder.Body.String(), "provider explanation")
+			if tc.format == types.RelayFormatOpenAIResponses && tc.stream {
+				assert.Contains(t, recorder.Body.String(), "event: response.incomplete\n")
+			}
+			canonical, ok := usage.BillingUsage.CanonicalUsage()
+			require.True(t, ok)
+			assert.Equal(t, 17, canonical.PromptTokens)
+			assert.Equal(t, 13, canonical.PromptTokensDetails.CachedTokens)
+			assert.Zero(t, canonical.CompletionTokens)
 		})
 	}
 }

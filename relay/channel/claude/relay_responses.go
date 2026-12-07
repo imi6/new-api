@@ -51,6 +51,13 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
 			return false
 		}
+		if info.ClaudeRefusal.Refused {
+			data, err = renderResponsesRefusalStream(c, payload, data, info.ClaudeRefusalMessage(c))
+			if err != nil {
+				streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+				return false
+			}
+		}
 		if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: eventType}, string(data)); err != nil {
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 			return false
@@ -109,12 +116,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			return
 		}
 
-		if claudeResponse.StopReason != "" {
-			maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
-		}
-		if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-			maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
-		}
+		observeClaudeRefusal(c, info, &claudeResponse, []byte(data), true)
 		if claudeResponse.Type == "message_stop" {
 			info.StreamStatus.MarkCompleted()
 		}
@@ -161,13 +163,16 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			}
 		}
 	})
-	if streamErr != nil {
+	confirmedRefusal := info.ClaudeRefusal.Refused && info.ClaudeRefusalBillingEnabled()
+	if confirmedRefusal && info.ClaudeRefusal.HasOutput {
+		service.SetSubsiteLocalTextUsage(info, claudeInfo.ResponseText.String())
+	}
+	if streamErr != nil && !confirmedRefusal {
 		return nil, streamErr
 	}
-	if streamFailed {
-		// The client received response.failed: output it got before the failure
-		// is billed, and a failure before any output is free.
-		if claudeInfo.ResponseText.Len() == 0 {
+	if streamErr != nil || streamFailed {
+		// 已产出内容或已确认的拒答都按各自的规则结算。
+		if claudeInfo.ResponseText.Len() == 0 && !confirmedRefusal {
 			return &dto.Usage{}, nil
 		}
 		completeClaudeStreamUsage(c, info, claudeInfo)
@@ -186,6 +191,10 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	}
 	for _, result := range finalResults {
 		if !sendResult(result) {
+			if confirmedRefusal {
+				logger.LogError(c, common.LogText("failed to deliver the Claude refusal response: %s", streamErr.Error()))
+				return claudeInfo.Usage, nil
+			}
 			return nil, streamErr
 		}
 	}
