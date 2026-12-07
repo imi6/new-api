@@ -25,7 +25,7 @@ func Setup2FA(c *gin.Context) {
 		return
 	}
 	identity, _ := middleware.GetStepUpIdentity(c)
-	setup, err := service.StartTwoFASetup(identity, authorization)
+	setup, err := service.StartTwoFASetup(c.Request.Context(), identity, authorization)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
