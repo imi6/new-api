@@ -27,6 +27,7 @@ import {
 } from '@tanstack/react-router'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ComponentProps } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -38,26 +39,30 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('submits the recovery code without an email and shows the new password', async () => {
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: { success: true, data: 'replacement-password' },
-  })
+function renderResetPassword(props: ComponentProps<typeof ResetPasswordConfirm>) {
   const root = createRootRoute({ component: Outlet })
   const reset = createRoute({
     getParentRoute: () => root,
     path: '/reset',
-    component: () => <ResetPasswordConfirm recoveryCode='recovery-code' />,
+    component: () => <ResetPasswordConfirm {...props} />,
   })
   const router = createRouter({
     routeTree: root.addChildren([reset]),
     history: createMemoryHistory({ initialEntries: ['/reset'] }),
   })
-  const user = userEvent.setup()
   render(
     <QueryClientProvider client={new QueryClient()}>
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
+}
+
+it('submits the recovery code without an email and shows the new password', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: 'replacement-password' },
+  })
+  const user = userEvent.setup()
+  renderResetPassword({ recoveryCode: 'recovery-code' })
 
   await user.click(
     await screen.findByRole('button', {
@@ -73,3 +78,39 @@ it('submits the recovery code without an email and shows the new password', asyn
   expect(await screen.findByDisplayValue('replacement-password')).toBeVisible()
   expect(screen.queryByRole('textbox', { name: 'Email' })).toBeNull()
 })
+
+it.each(['123456', 'ABCD-EFGH'])(
+  'requires and submits the verifier code %s when the reset link asks for two-factor verification',
+  async (code) => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: 'replacement-password' },
+    })
+    const user = userEvent.setup()
+    renderResetPassword({
+      email: 'member@example.com',
+      token: 'reset-token',
+      requiresTwoFactor: true,
+    })
+
+    const submit = await screen.findByRole('button', {
+      name: /confirm reset password|auth\.resetPasswordConfirm\.confirm/i,
+    })
+    const input = screen.getByLabelText('Authenticator code or backup code')
+    expect(submit).toBeDisabled()
+
+    await user.type(input, code)
+    await user.keyboard('{Enter}')
+
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/reset',
+      {
+        email: 'member@example.com',
+        token: 'reset-token',
+        two_factor_code: code,
+      },
+      expect.objectContaining({ skipAuthRefresh: true })
+    )
+    expect(await screen.findByDisplayValue('replacement-password')).toBeVisible()
+    expect(screen.queryByLabelText('Authenticator code or backup code')).toBeNull()
+  }
+)

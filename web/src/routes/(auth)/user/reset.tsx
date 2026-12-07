@@ -16,21 +16,32 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, useSearch } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
+import { z } from 'zod'
 
-import {
-  ResetPasswordConfirm,
-  type ResetPasswordSearchParams,
-} from '@/features/auth/reset-password-confirm'
+import { ResetPasswordConfirm } from '@/features/auth/reset-password-confirm'
+
+const searchSchema = z.object({
+  email: z.string().optional().catch(undefined),
+  token: z.string().optional().catch(undefined),
+  two_factor: z
+    .union([z.literal(1), z.literal('1')])
+    .optional()
+    .catch(undefined),
+})
 
 export const Route = createFileRoute('/(auth)/user/reset')({
   component: UserResetPassword,
+  validateSearch: searchSchema,
 })
 
 function UserResetPassword() {
-  const search = useSearch({
-    from: '/(auth)/user/reset',
-  }) as ResetPasswordSearchParams
-
-  return <ResetPasswordConfirm email={search?.email} token={search?.token} />
+  const { email, token, two_factor: twoFactor } = Route.useSearch()
+  return (
+    <ResetPasswordConfirm
+      email={email}
+      token={token}
+      requiresTwoFactor={twoFactor === 1 || twoFactor === '1'}
+    />
+  )
 }
