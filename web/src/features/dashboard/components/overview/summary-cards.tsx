@@ -137,13 +137,16 @@ const HEALTH_CONFIG: Record<
   },
 }
 
-export function SummaryCards() {
+export function SummaryCards({
+  remainQuota,
+}: {
+  remainQuota: number | undefined
+}) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const { status, loading } = useStatus()
 
   const summaryTimeRange = useMemo(() => computeTimeRange(1), [])
-  const remainQuota = Number(user?.quota ?? 0)
   const usedQuota = Number(user?.used_quota ?? 0)
   const requestCount = Number(user?.request_count ?? 0)
 
@@ -188,7 +191,7 @@ export function SummaryCards() {
     () =>
       buildSummarySparklines(
         usageTrendQuery.data?.data ?? [],
-        remainQuota,
+        remainQuota ?? 0,
         summaryTimeRange.start_timestamp,
         summaryTimeRange.end_timestamp
       ),
@@ -209,13 +212,19 @@ export function SummaryCards() {
     [usageTrendQuery.data?.data]
   )
 
-  const healthLevel = getHealthLevel(remainQuota, recentUsage)
-  const healthCfg = HEALTH_CONFIG[healthLevel]
-  const runwayDays = getRunwayDays(remainQuota, recentUsage)
+  const healthLevel =
+    remainQuota === undefined
+      ? undefined
+      : getHealthLevel(remainQuota, recentUsage)
+  const healthCfg = healthLevel ? HEALTH_CONFIG[healthLevel] : undefined
+  const runwayDays =
+    remainQuota === undefined ? null : getRunwayDays(remainQuota, recentUsage)
 
   const todayUsageDisplay = formatQuota(recentUsage)
   let runwayDisplay: string
-  if (runwayDays !== null) {
+  if (remainQuota === undefined) {
+    runwayDisplay = '-'
+  } else if (runwayDays !== null) {
     if (runwayDays < 1) {
       runwayDisplay = t('Less than 1 day left')
     } else if (runwayDays > 999) {
@@ -294,19 +303,21 @@ export function SummaryCards() {
               <span className='text-muted-foreground text-xs font-medium'>
                 {t('Credit remaining')}
               </span>
-              <span className='flex items-center gap-1.5'>
-                <span
-                  className={cn('size-1.5 rounded-full', healthCfg.dotClass)}
-                  aria-hidden='true'
-                />
-                <span className='text-muted-foreground text-[11px] font-medium'>
-                  {t(healthCfg.labelKey)}
+              {healthCfg && (
+                <span className='flex items-center gap-1.5'>
+                  <span
+                    className={cn('size-1.5 rounded-full', healthCfg.dotClass)}
+                    aria-hidden='true'
+                  />
+                  <span className='text-muted-foreground text-[11px] font-medium'>
+                    {t(healthCfg.labelKey)}
+                  </span>
                 </span>
-              </span>
+              )}
             </div>
 
             <div className='font-mono text-xl font-semibold tracking-tight sm:text-2xl'>
-              {formatQuota(remainQuota)}
+              {remainQuota === undefined ? '-' : formatQuota(remainQuota)}
             </div>
 
             <div className='grid grid-cols-2 gap-2'>
