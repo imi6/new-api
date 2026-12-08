@@ -94,14 +94,16 @@ const HEALTH_CONFIG: Record<
   },
 }
 
-export function SummaryCards() {
+export function SummaryCards(props: { remainQuota?: number } = {}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const metrics = useUsageMetrics()
   const user = useAuthStore((state) => state.auth.user)
 
   const summaryTimeRange = useMemo(() => dashboardTimeRange(1), [])
-  const remainQuota = Number(user?.quota ?? 0)
+  const remainQuota = Object.prototype.hasOwnProperty.call(props, 'remainQuota')
+    ? props.remainQuota
+    : Number(user?.quota ?? 0)
   const usedQuota = Number(user?.used_quota ?? 0)
   const requestCount = Number(user?.request_count ?? 0)
 
@@ -135,12 +137,16 @@ export function SummaryCards() {
   )
   const recentUsage = totals.quota
   const unavailable = !usageTrendQuery.isSuccess
-  const healthLevel = getHealthLevel(remainQuota, recentUsage)
-  const healthCfg = HEALTH_CONFIG[healthLevel]
-  const runwayDays = getRunwayDays(remainQuota, recentUsage)
+  const healthLevel =
+    remainQuota === undefined
+      ? undefined
+      : getHealthLevel(remainQuota, recentUsage)
+  const healthCfg = healthLevel ? HEALTH_CONFIG[healthLevel] : undefined
+  const runwayDays =
+    remainQuota === undefined ? null : getRunwayDays(remainQuota, recentUsage)
 
   let runwayDisplay: string
-  if (unavailable) {
+  if (remainQuota === undefined || unavailable) {
     runwayDisplay = '—'
   } else if (runwayDays !== null) {
     if (runwayDays < 1) {
@@ -243,7 +249,7 @@ export function SummaryCards() {
               <span className='text-muted-foreground text-xs font-medium'>
                 {t('Credit remaining')}
               </span>
-              {!unavailable && (
+              {!unavailable && healthCfg && (
                 <span className='flex items-center gap-1.5'>
                   <span
                     className={cn('size-1.5 rounded-full', healthCfg.dotClass)}
@@ -257,7 +263,7 @@ export function SummaryCards() {
             </div>
 
             <div className='font-mono text-xl font-semibold tracking-tight sm:text-2xl'>
-              {formatQuota(remainQuota)}
+              {remainQuota === undefined ? '—' : formatQuota(remainQuota)}
             </div>
 
             <div className='grid grid-cols-2 gap-2'>
