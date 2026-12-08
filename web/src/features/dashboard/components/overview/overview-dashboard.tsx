@@ -51,13 +51,13 @@ import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import type { ApiKey } from '@/features/keys/types'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { getUserModels } from '@/lib/api'
+import { getSelf, getUserModels } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { MOTION_TRANSITION } from '@/lib/motion'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { cn } from '@/lib/utils'
 import { statusQueryOptions } from '@/lib/status-query'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -467,7 +467,8 @@ export function OverviewDashboard() {
   const setupGuideToggleRef = useRef<HTMLButtonElement>(null)
   const user = useAuthStore((state) => state.auth.user)
   const { data: status } = useQuery(statusQueryOptions)
-  const isSubsite = Boolean(status?.subsite_id)
+  const subsiteId = status?.subsite_id
+  const isSubsite = Boolean(subsiteId)
   const { items: apiInfoItems } = useApiInfo()
   const {
     apiInfo: showApiInfoPanel,
@@ -480,8 +481,25 @@ export function OverviewDashboard() {
     boolean | null
   >(() => getSavedSetupGuideExpanded())
 
+  const subsiteQuotaQuery = useQuery({
+    queryKey: ['dashboard', 'overview', 'subsite-balance', subsiteId, user?.id],
+    queryFn: async () => {
+      const response = requireServerSuccess(await getSelf()) as {
+        data?: { quota?: number }
+      }
+      const quota = response?.data?.quota
+      return typeof quota === 'number' && Number.isFinite(quota) ? quota : null
+    },
+    enabled: isSubsite && Boolean(user?.id),
+    staleTime: 0,
+    meta: { errorRedirect: false },
+  })
+
   const requestCount = Number(user?.request_count ?? 0)
-  const remainQuota = Number(user?.quota ?? 0)
+  const remainQuota =
+    status && !isSubsite
+      ? Number(user?.quota ?? 0)
+      : (subsiteQuotaQuery.data ?? undefined)
   const usedQuota = Number(user?.used_quota ?? 0)
   const isAdmin = Boolean(user?.role && user.role >= ROLE.ADMIN)
 
@@ -522,7 +540,7 @@ export function OverviewDashboard() {
         description: t('Keep enough balance before production traffic'),
         to: '/wallet',
         icon: CreditCard,
-        completed: remainQuota > 0 || usedQuota > 0,
+        completed: (remainQuota ?? 0) > 0 || usedQuota > 0,
       },
       {
         title: isSubsite ? t('Usage Logs') : t('Send a request'),
@@ -619,7 +637,10 @@ export function OverviewDashboard() {
 
   const completedStepCount = startSteps.filter((step) => step.completed).length
   const setupComplete = completedStepCount === startSteps.length
-  const setupStatusReady = apiKeysQuery.isFetched && Boolean(user && status)
+  const setupStatusReady =
+    apiKeysQuery.isFetched &&
+    Boolean(user && status) &&
+    (!isSubsite || !subsiteQuotaQuery.isPending || usedQuota > 0)
   const setupGuideExpanded =
     Boolean(status) &&
     (manualSetupGuideExpanded ?? (setupStatusReady && !setupComplete))
@@ -740,7 +761,7 @@ export function OverviewDashboard() {
               </CardStaggerContainer>
             )}
           </div>
-          {!setupGuideExpanded && !setupComplete && (
+          {setupStatusReady && !setupGuideExpanded && !setupComplete && (
             <CardStaggerContainer>
               <CardStaggerItem className='bg-card overflow-hidden rounded-2xl border shadow-xs'>
                 <div className='relative overflow-hidden px-4 py-3 sm:px-5'>
@@ -796,7 +817,7 @@ export function OverviewDashboard() {
             </CardStaggerContainer>
           )}
 
-          <SummaryCards />
+          <SummaryCards remainQuota={remainQuota} />
 
           {showContentPanels && (
             <CardStaggerContainer
