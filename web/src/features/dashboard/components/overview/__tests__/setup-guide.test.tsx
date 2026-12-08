@@ -37,6 +37,7 @@ import { OverviewDashboard } from '../overview-dashboard'
 const storageKey = 'dashboard_overview_setup_guide_expanded'
 let client: QueryClient
 let keyLookupError: Error | null
+let subsiteWalletQuota: number | undefined
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -53,6 +54,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   })
   keyLookupError = null
+  subsiteWalletQuota = 0
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     switch (url) {
       case '/api/token/?p=1&size=10':
@@ -78,6 +80,15 @@ beforeEach(() => {
         }
       case '/api/user/models':
         return { data: { success: true, data: ['gpt-4o-mini'] } }
+      case '/api/user/self':
+        return subsiteWalletQuota === undefined
+          ? { data: { success: false } }
+          : {
+              data: {
+                success: true,
+                data: { quota: subsiteWalletQuota, subsite_bonus_quota: 238650 },
+              },
+            }
       case '/api/data/self':
         return { data: { success: true, data: [] } }
       default:
@@ -238,6 +249,53 @@ describe('overview setup guide', () => {
     expect(
       screen.queryByRole('button', { name: 'Setup guide' })
     ).not.toBeInTheDocument()
+  })
+
+  it.each([
+    {
+      name: 'shows the wallet balance when the subsite session quota is zero',
+      quota: 980000,
+      display: '$1.96',
+      depleted: false,
+      guideAction: 'Setup guide',
+    },
+    {
+      name: 'shows depleted when the subsite wallet balance is zero',
+      quota: 0,
+      display: '$0',
+      depleted: true,
+      guideAction: 'Hide setup guide',
+    },
+    {
+      name: 'omits the depleted warning when the subsite wallet lookup fails',
+      quota: undefined,
+      display: '-',
+      depleted: false,
+      guideAction: 'Hide setup guide',
+    },
+  ])('$name', async ({ quota, display, depleted, guideAction }) => {
+    subsiteWalletQuota = quota
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'subsite-user',
+      role: 1,
+      home_site_id: 7,
+      quota: 0,
+      request_count: 1,
+    })
+    client.setQueryData(STATUS_QUERY_KEY, {
+      subsite_id: 7,
+      api_info_enabled: false,
+      announcements_enabled: false,
+      faq_enabled: false,
+      uptime_kuma_enabled: false,
+    })
+
+    await renderOverview()
+
+    expect(await screen.findByRole('button', { name: guideAction })).toBeVisible()
+    expect(screen.getAllByText(display)[0]).toBeVisible()
+    expect(screen.queryAllByText('Balance depleted').length > 0).toBe(depleted)
   })
 
   it('guides subsite users to their request logs without fetching platform uptime', async () => {
