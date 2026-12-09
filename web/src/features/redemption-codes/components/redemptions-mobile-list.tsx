@@ -131,7 +131,25 @@ export function RedemptionsMobileList(props: RedemptionsMobileListProps) {
                   {t('Redemption Code')}
                 </div>
               </div>
-              {expired ? (
+              {redemption.reserved_user_id > 0 ? (
+                <div className='flex flex-col items-end gap-1'>
+                  <StatusBadge
+                    label={t('Reserved for user {{id}}', {
+                      id: redemption.reserved_user_id,
+                    })}
+                    variant='warning'
+                    copyable={false}
+                  />
+                  {redemption.status !== REDEMPTION_STATUS.ENABLED &&
+                    statusConfig && (
+                      <StatusBadge
+                        label={t(statusConfig.labelKey)}
+                        variant={statusConfig.variant}
+                        copyable={false}
+                      />
+                    )}
+                </div>
+              ) : expired ? (
                 <StatusBadge
                   label={t('Expired')}
                   variant='warning'
@@ -167,6 +185,13 @@ export function RedemptionsMobileList(props: RedemptionsMobileListProps) {
                 {formatQuota(redemption.quota)}
               </span>
             </div>
+            {redemption.is_gift && (
+              <StatusBadge
+                label={t('Gift code')}
+                variant='neutral'
+                copyable={false}
+              />
+            )}
           </div>
         )
       })}

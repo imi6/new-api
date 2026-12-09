@@ -159,7 +159,7 @@ func subsiteApplicationRechargeTotal(tx *gorm.DB, userID int) (int, error) {
 func subsiteApplicationRedeemedQuota(tx *gorm.DB, userID int) (int, error) {
 	// 清理兑换码会软删除已使用记录，已到账的历史额度仍应显示。
 	rows, err := tx.Unscoped().Model(&Redemption{}).Select("quota").
-		Where("used_user_id = ? AND redeemed_time > 0 AND quota > 0", userID).
+		Where("used_user_id = ? AND redeemed_time > 0 AND quota > 0 AND is_gift = ?", userID, false).
 		Rows()
 	if err != nil {
 		return 0, err
