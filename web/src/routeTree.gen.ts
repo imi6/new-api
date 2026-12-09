@@ -76,6 +76,7 @@ import { Route as AuthenticatedUsageLogsAuditRouteImport } from './routes/_authe
 import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
 import { Route as AuthenticatedWalletIndexRouteImport } from './routes/_authenticated/wallet/index'
 import { Route as AuthenticatedWelfareIndexRouteImport } from './routes/_authenticated/welfare/index'
+import { Route as AuthenticatedWelfarePrizesIndexRouteImport } from './routes/_authenticated/welfare-prizes/index'
 import { Route as PricingModelIdIndexRouteImport } from './routes/pricing/$modelId/index'
 import { Route as AuthenticatedKeysKeyIdUsageRouteImport } from './routes/_authenticated/keys/$keyId/usage'
 import { Route as AuthenticatedSystemSettingsAuthIndexRouteImport } from './routes/_authenticated/system-settings/auth/index'
@@ -464,6 +465,12 @@ const AuthenticatedWelfareIndexRoute =
     path: '/welfare/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedWelfarePrizesIndexRoute =
+  AuthenticatedWelfarePrizesIndexRouteImport.update({
+    id: '/welfare-prizes/',
+    path: '/welfare-prizes/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const PricingModelIdIndexRoute = PricingModelIdIndexRouteImport.update({
   id: '/pricing/$modelId/',
   path: '/pricing/$modelId/',
@@ -644,6 +651,7 @@ export interface FileRoutesByFullPath {
   '/users/': typeof AuthenticatedUsersIndexRoute
   '/wallet/': typeof AuthenticatedWalletIndexRoute
   '/welfare/': typeof AuthenticatedWelfareIndexRoute
+  '/welfare-prizes/': typeof AuthenticatedWelfarePrizesIndexRoute
   '/pricing/$modelId/': typeof PricingModelIdIndexRoute
   '/keys/$keyId/usage': typeof AuthenticatedKeysKeyIdUsageRoute
   '/system-settings/auth/$section': typeof AuthenticatedSystemSettingsAuthSectionRoute
@@ -729,6 +737,7 @@ export interface FileRoutesByTo {
   '/users': typeof AuthenticatedUsersIndexRoute
   '/wallet': typeof AuthenticatedWalletIndexRoute
   '/welfare': typeof AuthenticatedWelfareIndexRoute
+  '/welfare-prizes': typeof AuthenticatedWelfarePrizesIndexRoute
   '/pricing/$modelId': typeof PricingModelIdIndexRoute
   '/keys/$keyId/usage': typeof AuthenticatedKeysKeyIdUsageRoute
   '/system-settings/auth/$section': typeof AuthenticatedSystemSettingsAuthSectionRoute
@@ -818,6 +827,7 @@ export interface FileRoutesById {
   '/_authenticated/users/': typeof AuthenticatedUsersIndexRoute
   '/_authenticated/wallet/': typeof AuthenticatedWalletIndexRoute
   '/_authenticated/welfare/': typeof AuthenticatedWelfareIndexRoute
+  '/_authenticated/welfare-prizes/': typeof AuthenticatedWelfarePrizesIndexRoute
   '/pricing/$modelId/': typeof PricingModelIdIndexRoute
   '/_authenticated/keys/$keyId/usage': typeof AuthenticatedKeysKeyIdUsageRoute
   '/_authenticated/system-settings/auth/$section': typeof AuthenticatedSystemSettingsAuthSectionRoute
@@ -1079,6 +1089,7 @@ export interface FileRouteTypes {
     | '/_authenticated/users/'
     | '/_authenticated/wallet/'
     | '/_authenticated/welfare/'
+    | '/_authenticated/welfare-prizes/'
     | '/pricing/$modelId/'
     | '/_authenticated/keys/$keyId/usage'
     | '/_authenticated/system-settings/auth/$section'
@@ -1594,6 +1605,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedWelfareIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/welfare-prizes/': {
+      id: '/_authenticated/welfare-prizes/'
+      path: '/welfare-prizes'
+      fullPath: '/welfare-prizes/'
+      preLoaderRoute: typeof AuthenticatedWelfarePrizesIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/pricing/$modelId/': {
       id: '/pricing/$modelId/'
       path: '/pricing/$modelId'
@@ -1859,6 +1877,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
   AuthenticatedWalletIndexRoute: typeof AuthenticatedWalletIndexRoute
   AuthenticatedWelfareIndexRoute: typeof AuthenticatedWelfareIndexRoute
+  AuthenticatedWelfarePrizesIndexRoute: typeof AuthenticatedWelfarePrizesIndexRoute
   AuthenticatedKeysKeyIdUsageRoute: typeof AuthenticatedKeysKeyIdUsageRoute
   AuthenticatedOauthPluginKeyCallbackRoute: typeof AuthenticatedOauthPluginKeyCallbackRoute
 }
@@ -1912,6 +1931,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,
   AuthenticatedWalletIndexRoute: AuthenticatedWalletIndexRoute,
   AuthenticatedWelfareIndexRoute: AuthenticatedWelfareIndexRoute,
+  AuthenticatedWelfarePrizesIndexRoute: AuthenticatedWelfarePrizesIndexRoute,
   AuthenticatedKeysKeyIdUsageRoute: AuthenticatedKeysKeyIdUsageRoute,
   AuthenticatedOauthPluginKeyCallbackRoute:
     AuthenticatedOauthPluginKeyCallbackRoute,
