@@ -252,14 +252,15 @@ func GetStatus(c *gin.Context) {
 	return
 }
 
-// 分站隐藏文档入口，并保留其余导航模块的配置。
+// 分站隐藏文档和供货商申请入口，并保留其余导航模块的配置。
 func subsiteHeaderNavModules(raw string) string {
-	const fallback = `{"docs":false}`
+	const fallback = `{"docs":false,"partner":{"enabled":false,"requireAuth":true}}`
 	var modules map[string]common.RawMessage
 	if err := common.UnmarshalJsonStr(raw, &modules); err != nil || modules == nil {
 		return fallback
 	}
 	modules["docs"] = common.RawMessage("false")
+	modules["partner"] = common.RawMessage(`{"enabled":false,"requireAuth":true}`)
 	result, err := common.Marshal(modules)
 	if err != nil {
 		return fallback

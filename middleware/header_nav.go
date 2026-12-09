@@ -111,6 +111,15 @@ func parseHeaderNavBool(value any, fallback bool) bool {
 
 func HeaderNavModuleAuth(module string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if module == HeaderNavModulePartner && CurrentSubsite(c) != nil {
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"message": fmt.Sprintf("%s is disabled", module),
+			})
+			c.Abort()
+			return
+		}
+
 		access := getHeaderNavAccess(module)
 		if !access.Enabled {
 			// Keep root pricing management available without reopening the public model square.
