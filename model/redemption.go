@@ -12,18 +12,20 @@ import (
 )
 
 type Redemption struct {
-	Id           int            `json:"id"`
-	UserId       int            `json:"user_id"`
-	Key          string         `json:"key" gorm:"type:char(32);uniqueIndex"`
-	Status       int            `json:"status" gorm:"default:1"`
-	Name         string         `json:"name" gorm:"index"`
-	Quota        int            `json:"quota" gorm:"default:100"`
-	CreatedTime  int64          `json:"created_time" gorm:"bigint"`
-	RedeemedTime int64          `json:"redeemed_time" gorm:"bigint"`
-	Count        int            `json:"count" gorm:"-:all"` // only for api request
-	UsedUserId   int            `json:"used_user_id"`
-	DeletedAt    gorm.DeletedAt `gorm:"index"`
-	ExpiredTime  int64          `json:"expired_time" gorm:"bigint"` // 过期时间，0 表示不过期
+	Id             int            `json:"id"`
+	UserId         int            `json:"user_id"`
+	Key            string         `json:"key" gorm:"type:char(32);uniqueIndex"`
+	Status         int            `json:"status" gorm:"default:1"`
+	Name           string         `json:"name" gorm:"index"`
+	Quota          int            `json:"quota" gorm:"default:100"`
+	CreatedTime    int64          `json:"created_time" gorm:"bigint"`
+	RedeemedTime   int64          `json:"redeemed_time" gorm:"bigint"`
+	Count          int            `json:"count" gorm:"-:all"` // only for api request
+	UsedUserId     int            `json:"used_user_id"`
+	DeletedAt      gorm.DeletedAt `gorm:"index"`
+	ExpiredTime    int64          `json:"expired_time" gorm:"bigint"` // 过期时间，0 表示不过期
+	ReservedUserID int            `json:"reserved_user_id" gorm:"not null;default:0;index"`
+	IsGift         bool           `json:"is_gift" gorm:"not null;default:false;index"`
 }
 
 func GetAllRedemptions(startIdx int, num int) (redemptions []*Redemption, total int64, err error) {
@@ -156,6 +158,9 @@ func Redeem(key string, userId int) (quota int, err error) {
 		if redemption.Status != common.RedemptionCodeStatusEnabled {
 			return errors.New("redemption code already used")
 		}
+		if redemption.ReservedUserID != 0 && redemption.ReservedUserID != userId {
+			return errors.New("redemption code is reserved for another user")
+		}
 		if redemption.ExpiredTime != 0 && redemption.ExpiredTime < common.GetTimestamp() {
 			return errors.New("redemption code expired")
 		}
@@ -163,7 +168,7 @@ func Redeem(key string, userId int) (quota int, err error) {
 		// enabled -> used may credit quota, so a concurrent redeem of the
 		// same code loses here even without a row lock (e.g. on SQLite).
 		result := tx.Model(&Redemption{}).
-			Where("id = ? AND status = ?", redemption.Id, common.RedemptionCodeStatusEnabled).
+			Where("id = ? AND status = ? AND (reserved_user_id = 0 OR reserved_user_id = ?)", redemption.Id, common.RedemptionCodeStatusEnabled, userId).
 			Updates(map[string]any{
 				"redeemed_time": common.GetTimestamp(),
 				"status":        common.RedemptionCodeStatusUsed,
@@ -175,7 +180,11 @@ func Redeem(key string, userId int) (quota int, err error) {
 		if result.RowsAffected == 0 {
 			return errors.New("redemption code already used")
 		}
-		if err := creditTopUpQuota(tx, userId, redemption.Quota, redemption.Quota, nil); err != nil {
+		paidQuota := redemption.Quota
+		if redemption.IsGift {
+			paidQuota = 0
+		}
+		if err := creditTopUpQuota(tx, userId, redemption.Quota, paidQuota, nil); err != nil {
 			return err
 		}
 		return enqueueTelegramWalletCreditTx(tx, userId, redemption.Quota,
@@ -197,6 +206,8 @@ func (redemption *Redemption) Insert() error {
 	if err := common.ValidateWalletQuota(redemption.Quota); err != nil {
 		return err
 	}
+	redemption.ReservedUserID = 0
+	redemption.IsGift = false
 	var err error
 	err = DB.Create(redemption).Error
 	return err
@@ -215,15 +226,31 @@ func (redemption *Redemption) Update() error {
 	if err := common.ValidateWalletQuota(redemption.Quota); err != nil {
 		return err
 	}
-	var err error
-	err = DB.Model(redemption).Select("name", "status", "quota", "redeemed_time", "expired_time").Updates(redemption).Error
-	return err
+	result := DB.Model(redemption).Where("reserved_user_id = 0").Select("name", "status", "quota", "redeemed_time", "expired_time").Updates(redemption)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		var reserved int64
+		if err := DB.Model(&Redemption{}).Where("id = ? AND reserved_user_id <> 0", redemption.Id).Count(&reserved).Error; err != nil {
+			return err
+		}
+		if reserved > 0 {
+			return common.NewMessage("This redemption code has already been assigned and cannot be changed")
+		}
+	}
+	return nil
 }
 
 func (redemption *Redemption) Delete() error {
-	var err error
-	err = DB.Delete(redemption).Error
-	return err
+	result := DB.Where("reserved_user_id = 0").Delete(redemption)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return common.NewMessage("This redemption code has already been assigned and cannot be deleted")
+	}
+	return nil
 }
 
 func DeleteRedemptionById(id int) (err error) {
@@ -240,7 +267,7 @@ func DeleteRedemptionById(id int) (err error) {
 
 func DeleteInvalidRedemptions() (int64, error) {
 	now := common.GetTimestamp()
-	result := DB.Where("status IN ? OR (status = ? AND expired_time != 0 AND expired_time < ?)", []int{common.RedemptionCodeStatusUsed, common.RedemptionCodeStatusDisabled}, common.RedemptionCodeStatusEnabled, now).Delete(&Redemption{})
+	result := DB.Where("reserved_user_id = 0 AND (status IN ? OR (status = ? AND expired_time != 0 AND expired_time < ?))", []int{common.RedemptionCodeStatusUsed, common.RedemptionCodeStatusDisabled}, common.RedemptionCodeStatusEnabled, now).Delete(&Redemption{})
 	return result.RowsAffected, result.Error
 }
 
@@ -254,6 +281,6 @@ func BatchDeleteRedemptions(ids []int) (int64, error) {
 			return 0, errors.New("redemption IDs must be positive")
 		}
 	}
-	result := DB.Where("id IN ?", ids).Delete(&Redemption{})
+	result := DB.Where("id IN ? AND reserved_user_id = 0", ids).Delete(&Redemption{})
 	return result.RowsAffected, result.Error
 }

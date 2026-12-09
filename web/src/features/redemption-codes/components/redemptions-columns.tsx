@@ -45,6 +45,7 @@ export function useRedemptionsColumns(): ColumnDef<Redemption>[] {
           checked={table.getIsAllPageRowsSelected()}
           indeterminate={table.getIsSomePageRowsSelected()}
           onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
+          disabled={!table.getRowModel().rows.some((row) => row.getCanSelect())}
           aria-label={t('Select all')}
           className='translate-y-[2px]'
         />
@@ -53,6 +54,7 @@ export function useRedemptionsColumns(): ColumnDef<Redemption>[] {
         <Checkbox
           checked={row.getIsSelected()}
           onCheckedChange={(value) => row.toggleSelected(!!value)}
+          disabled={!row.getCanSelect()}
           aria-label={t('Select row')}
           className='translate-y-[2px]'
         />
@@ -88,6 +90,38 @@ export function useRedemptionsColumns(): ColumnDef<Redemption>[] {
       cell: ({ row }) => {
         const redemption = row.original
         const statusValue = row.getValue('status') as number
+
+        if (redemption.reserved_user_id > 0) {
+          return (
+            <div className='flex flex-col items-start gap-1'>
+              <StatusBadge
+                label={t('Reserved for user {{id}}', {
+                  id: redemption.reserved_user_id,
+                })}
+                variant='warning'
+                copyable={false}
+                className='-ml-1.5'
+              />
+              {statusValue !== REDEMPTION_STATUS.ENABLED &&
+                REDEMPTION_STATUSES[statusValue] && (
+                  <StatusBadge
+                    label={t(REDEMPTION_STATUSES[statusValue].labelKey)}
+                    variant={REDEMPTION_STATUSES[statusValue].variant}
+                    copyable={false}
+                    className='-ml-1.5'
+                  />
+                )}
+              {redemption.is_gift && (
+                <StatusBadge
+                  label={t('Gift code')}
+                  variant='neutral'
+                  copyable={false}
+                  className='-ml-1.5'
+                />
+              )}
+            </div>
+          )
+        }
 
         // Check if expired
         if (isRedemptionExpired(redemption.expired_time, statusValue)) {
