@@ -260,6 +260,10 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/checkin", controller.GetCheckinStatus)
 				selfRoute.POST("/checkin", middleware.TurnstileCheck(), controller.DoCheckin)
 
+				// 福利中心路由
+				selfRoute.GET("/welfare/wheel", middleware.DisableCache(), controller.GetWelfareWheel)
+				selfRoute.POST("/welfare/wheel", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("welfare-wheel"), middleware.DisableCache(), controller.DoWelfareWheelDraw)
+
 				// Custom OAuth bindings
 				selfRoute.GET("/oauth/bindings", controller.GetUserOAuthBindings)
 				registerDashboardWrite(selfRoute, http.MethodDelete, "/oauth/bindings/:provider_id", "/oauth/bindings/:provider_id/unbind", controller.UnbindCustomOAuth)
