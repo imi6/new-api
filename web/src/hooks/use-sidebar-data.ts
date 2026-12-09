@@ -244,6 +244,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Ticket,
           },
           {
+            title: t('Wheel prize settings'),
+            url: '/welfare-prizes',
+            icon: Gift,
+          },
+          {
             title: t('Subscriptions'),
             url: '/subscriptions',
             icon: CreditCard,

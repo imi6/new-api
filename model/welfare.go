@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/shopspring/decimal"
@@ -18,13 +19,15 @@ import (
 )
 
 const (
-	welfareWheelPrizePrefix       = "转盘奖品:"
-	welfareWheelRequiredDays      = 7
-	welfareWheelRequiredRecharge  = 300
-	welfareWheelIPDailyLimit      = 2
-	welfareWheelNoPrizeBasisPoint = 5000
-	welfareWheelDrawDaily         = "daily"
-	welfareWheelDrawInvite        = "invite"
+	welfareWheelPrizePrefix              = "转盘奖品:"
+	welfareWheelRequiredDays             = 7
+	welfareWheelRequiredRecharge         = 300
+	welfareWheelIPDailyLimit             = 2
+	welfareWheelDefaultNoPrizePercentage = 50
+	welfareWheelDrawDaily                = "daily"
+	welfareWheelDrawInvite               = "invite"
+	welfareWheelPrizeOptionKey           = "welfare_wheel.prizes"
+	welfareWheelNoPrizeOptionKey         = "welfare_wheel.no_prize_percentage"
 )
 
 type WelfareWheelDraw struct {
@@ -66,7 +69,10 @@ type WelfareWheelStatus struct {
 	InviteDrawCount          int                   `json:"invite_draw_count"`
 	IPDrawsRemaining         int                   `json:"ip_draws_remaining"`
 	IsAdmin                  bool                  `json:"is_admin"`
+	NoPrizePercentage        int                   `json:"no_prize_percentage"`
 	PrizeLabels              []string              `json:"prize_labels"`
+	WheelSegments            []string              `json:"wheel_segments"`
+	SegmentWeights           []int                 `json:"segment_weights"`
 	History                  []WelfareWheelHistory `json:"history"`
 }
 
@@ -87,6 +93,207 @@ type WelfareWheelResult struct {
 	RedemptionCode string   `json:"redemption_code"`
 	SegmentIndex   int      `json:"segment_index"`
 	Segments       []string `json:"segments"`
+	SegmentWeights []int    `json:"segment_weights"`
+}
+
+type WelfareWheelPrizeSetting struct {
+	Name    string `json:"name"`
+	Weight  int    `json:"weight"`
+	Enabled bool   `json:"enabled"`
+}
+
+type WelfareWheelPrizeAdminItem struct {
+	Name       string `json:"name"`
+	Weight     int    `json:"weight"`
+	Enabled    bool   `json:"enabled"`
+	StockCount int    `json:"stock_count"`
+}
+
+type WelfareWheelPrizeAdminConfig struct {
+	NoPrizePercentage int                          `json:"no_prize_percentage"`
+	Prizes            []WelfareWheelPrizeAdminItem `json:"prizes"`
+}
+
+func validateWelfareWheelPrizeSettings(settings []WelfareWheelPrizeSetting) ([]WelfareWheelPrizeSetting, error) {
+	if len(settings) > 100 {
+		return nil, common.NewMessage("You can configure up to 100 wheel prizes")
+	}
+
+	normalized := make([]WelfareWheelPrizeSetting, 0, len(settings))
+	seenNames := make(map[string]struct{}, len(settings))
+	for _, item := range settings {
+		item.Name = strings.TrimSpace(item.Name)
+		if item.Name == "" || utf8.RuneCountInString(item.Name) > 80 {
+			return nil, common.NewMessage("Prize names must contain between 1 and 80 characters")
+		}
+		if item.Name == "No prize" || item.Name == "Prize pool is being prepared" {
+			return nil, common.NewMessage("This prize name is reserved")
+		}
+		if item.Weight < 1 || item.Weight > 10000 {
+			return nil, common.NewMessage("Prize weight must be between 1 and 10000")
+		}
+		if _, exists := seenNames[item.Name]; exists {
+			return nil, common.NewMessage("Prize names must be unique")
+		}
+		seenNames[item.Name] = struct{}{}
+		normalized = append(normalized, item)
+	}
+	return normalized, nil
+}
+
+func getWelfareWheelPrizeConfiguration(tx *gorm.DB) ([]WelfareWheelPrizeSetting, bool, int, error) {
+	var options []Option
+	if err := tx.Select("key", "value").Where("key IN ?", []string{
+		welfareWheelNoPrizeOptionKey,
+		welfareWheelPrizeOptionKey,
+	}).Find(&options).Error; err != nil {
+		return nil, false, 0, err
+	}
+
+	settings := []WelfareWheelPrizeSetting(nil)
+	configured := false
+	noPrizePercentage := welfareWheelDefaultNoPrizePercentage
+	for _, option := range options {
+		switch option.Key {
+		case welfareWheelPrizeOptionKey:
+			if err := common.UnmarshalJsonStr(option.Value, &settings); err != nil {
+				return nil, false, 0, err
+			}
+			configured = true
+		case welfareWheelNoPrizeOptionKey:
+			if err := common.UnmarshalJsonStr(option.Value, &noPrizePercentage); err != nil {
+				return nil, false, 0, err
+			}
+		}
+	}
+	if noPrizePercentage < 0 || noPrizePercentage > 100 {
+		return nil, false, 0, common.NewMessage("No-prize probability must be between 0 and 100")
+	}
+	if configured {
+		var err error
+		settings, err = validateWelfareWheelPrizeSettings(settings)
+		if err != nil {
+			return nil, false, 0, err
+		}
+	}
+	return settings, configured, noPrizePercentage, nil
+}
+
+func SaveWelfareWheelPrizeConfiguration(noPrizePercentage int, settings []WelfareWheelPrizeSetting) error {
+	if noPrizePercentage < 0 || noPrizePercentage > 100 {
+		return common.NewMessage("No-prize probability must be between 0 and 100")
+	}
+	settings, err := validateWelfareWheelPrizeSettings(settings)
+	if err != nil {
+		return err
+	}
+	encodedPrizes, err := common.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	encodedPercentage, err := common.Marshal(noPrizePercentage)
+	if err != nil {
+		return err
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		options := []Option{
+			{Key: welfareWheelNoPrizeOptionKey, Value: "50"},
+			{Key: welfareWheelPrizeOptionKey, Value: "[]"},
+		}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&options).Error; err != nil {
+			return err
+		}
+		var percentageOption Option
+		if err := lockForUpdate(tx).Where("key = ?", welfareWheelNoPrizeOptionKey).First(&percentageOption).Error; err != nil {
+			return err
+		}
+		var prizeOption Option
+		if err := lockForUpdate(tx).Where("key = ?", welfareWheelPrizeOptionKey).First(&prizeOption).Error; err != nil {
+			return err
+		}
+		codes, err := welfarePrizeStock(tx, common.GetTimestamp())
+		if err != nil {
+			return err
+		}
+		configuredNames := make(map[string]struct{}, len(settings))
+		for _, item := range settings {
+			configuredNames[item.Name] = struct{}{}
+		}
+		for _, label := range welfarePrizeLabels(codes) {
+			if _, exists := configuredNames[label]; !exists {
+				return common.NewMessage("Remove or rename prize codes before removing this prize")
+			}
+		}
+		if err := tx.Model(&percentageOption).Update("value", string(encodedPercentage)).Error; err != nil {
+			return err
+		}
+		return tx.Model(&prizeOption).Update("value", string(encodedPrizes)).Error
+	})
+}
+
+func welfarePrizeSelection(codes []Redemption, settings []WelfareWheelPrizeSetting, configured bool) ([]string, map[string]int) {
+	availableLabels := welfarePrizeLabels(codes)
+	weights := make(map[string]int, len(availableLabels))
+	if !configured {
+		for _, label := range availableLabels {
+			weights[label] = 1
+		}
+		return availableLabels, weights
+	}
+
+	configuredWeights := make(map[string]int, len(settings))
+	for _, item := range settings {
+		if item.Enabled {
+			configuredWeights[item.Name] = item.Weight
+		}
+	}
+	labels := make([]string, 0, len(availableLabels))
+	for _, label := range availableLabels {
+		if weight, exists := configuredWeights[label]; exists {
+			labels = append(labels, label)
+			weights[label] = weight
+		}
+	}
+	return labels, weights
+}
+
+func GetWelfareWheelPrizeAdminConfig() (*WelfareWheelPrizeAdminConfig, error) {
+	settings, configured, noPrizePercentage, err := getWelfareWheelPrizeConfiguration(DB)
+	if err != nil {
+		return nil, err
+	}
+	codes, err := welfarePrizeStock(DB, common.GetTimestamp())
+	if err != nil {
+		return nil, err
+	}
+	stockCounts := make(map[string]int)
+	for _, code := range codes {
+		stockCounts[welfarePrizeLabel(code.Name)]++
+	}
+	items := make([]WelfareWheelPrizeAdminItem, 0, len(settings)+len(stockCounts))
+	configuredNames := make(map[string]struct{}, len(settings))
+	for _, item := range settings {
+		configuredNames[item.Name] = struct{}{}
+		items = append(items, WelfareWheelPrizeAdminItem{
+			Name: item.Name, Weight: item.Weight, Enabled: item.Enabled,
+			StockCount: stockCounts[item.Name],
+		})
+	}
+	for label, stockCount := range stockCounts {
+		if _, exists := configuredNames[label]; exists {
+			continue
+		}
+		items = append(items, WelfareWheelPrizeAdminItem{
+			Name: label, Weight: 1, Enabled: !configured, StockCount: stockCount,
+		})
+	}
+	slices.SortFunc(items, func(left, right WelfareWheelPrizeAdminItem) int {
+		return strings.Compare(left.Name, right.Name)
+	})
+	return &WelfareWheelPrizeAdminConfig{
+		NoPrizePercentage: noPrizePercentage,
+		Prizes:            items,
+	}, nil
 }
 
 func welfareRequiredRechargeQuota() (int, error) {
@@ -243,7 +450,13 @@ func GetWelfareWheelStatus(userID, requestSiteID int, clientIP string) (*Welfare
 	if err != nil {
 		return nil, err
 	}
-	status.PrizeLabels = welfarePrizeLabels(codes)
+	prizeSettings, configured, noPrizePercentage, err := getWelfareWheelPrizeConfiguration(DB)
+	if err != nil {
+		return nil, err
+	}
+	status.NoPrizePercentage = noPrizePercentage
+	status.PrizeLabels, prizeWeights := welfarePrizeSelection(codes, prizeSettings, configured)
+	status.WheelSegments, status.SegmentWeights = welfareWheelSegments(status.PrizeLabels, prizeWeights, status.NoPrizePercentage)
 	status.Enabled = len(status.PrizeLabels) > 0 && requestSiteID == 0 && user.HomeSiteID == 0
 	status.Eligible, status.Reason, status.RegistrationDays = welfareEligibility(&user, requestSiteID, paidRechargeQuota, requiredRechargeQuota, status.Enabled, now)
 
@@ -369,15 +582,12 @@ func secureWelfareRandomIndex(length int) (int, error) {
 	return int(value.Int64()), nil
 }
 
-func reserveWelfarePrizeCode(tx *gorm.DB, userID int, codes []Redemption, labels []string, now int64) (*Redemption, string, error) {
-	remainingLabels := slices.Clone(labels)
-	for len(remainingLabels) > 0 {
-		labelIndex, err := secureWelfareRandomIndex(len(remainingLabels))
-		if err != nil {
-			return nil, "", err
-		}
-		label := remainingLabels[labelIndex]
-		remainingLabels = slices.Delete(remainingLabels, labelIndex, labelIndex+1)
+func reserveWelfarePrizeCode(tx *gorm.DB, userID int, codes []Redemption, labels []string, weights map[string]int, now int64) (*Redemption, string, error) {
+	weightedOrder, err := weightedWelfarePrizeOrder(labels, weights)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, label := range weightedOrder {
 		eligibleCodes := make([]Redemption, 0, len(codes))
 		for _, code := range codes {
 			if welfarePrizeLabel(code.Name) == label {
@@ -409,6 +619,40 @@ func reserveWelfarePrizeCode(tx *gorm.DB, userID int, codes []Redemption, labels
 		}
 	}
 	return nil, "", nil
+}
+
+func weightedWelfarePrizeOrder(labels []string, weights map[string]int) ([]string, error) {
+	remaining := slices.Clone(labels)
+	order := make([]string, 0, len(labels))
+	for len(remaining) > 0 {
+		totalWeight := 0
+		for _, label := range remaining {
+			weight := weights[label]
+			if weight <= 0 {
+				weight = 1
+			}
+			totalWeight += weight
+		}
+		roll, err := secureWelfareRandomIndex(totalWeight)
+		if err != nil {
+			return nil, err
+		}
+		selectedIndex := 0
+		for index, label := range remaining {
+			weight := weights[label]
+			if weight <= 0 {
+				weight = 1
+			}
+			if roll < weight {
+				selectedIndex = index
+				break
+			}
+			roll -= weight
+		}
+		order = append(order, remaining[selectedIndex])
+		remaining = slices.Delete(remaining, selectedIndex, selectedIndex+1)
+	}
+	return order, nil
 }
 
 func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*WelfareWheelResult, error) {
@@ -446,7 +690,11 @@ func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*
 		if err != nil {
 			return err
 		}
-		labels := welfarePrizeLabels(codes)
+		prizeSettings, configured, noPrizePercentage, err := getWelfareWheelPrizeConfiguration(tx)
+		if err != nil {
+			return err
+		}
+		labels, prizeWeights := welfarePrizeSelection(codes, prizeSettings, configured)
 		eligible, reason, _ := welfareEligibility(&user, requestSiteID, paidRechargeQuota, requiredRechargeQuota, len(labels) > 0, now)
 		if !eligible {
 			return common.NewMessage(reason)
@@ -457,11 +705,11 @@ func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*
 				return err
 			}
 			resultSourceKey := welfareDailySourceKey(date, welfareAccountIdentityHash(user.Id))
-			result.Segments = welfareWheelSegments(labels)
+			result.Segments, result.SegmentWeights = welfareWheelSegments(labels, prizeWeights, noPrizePercentage)
 			if err := reserveWelfareWheelIP(tx, date, ipHash); err != nil {
 				return err
 			}
-			return executeWelfareDraw(tx, result, resultSourceKey, userID, 0, drawType, date, ipHash, codes, labels, now.Unix())
+			return executeWelfareDraw(tx, result, resultSourceKey, userID, 0, drawType, date, ipHash, codes, labels, prizeWeights, noPrizePercentage, now.Unix())
 		}
 
 		var invitee User
@@ -472,11 +720,11 @@ func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*
 			return err
 		}
 		resultSourceKey := welfareInviteSourceKey(invitee.Id)
-		result.Segments = welfareWheelSegments(labels)
+		result.Segments, result.SegmentWeights = welfareWheelSegments(labels, prizeWeights, noPrizePercentage)
 		if err := reserveWelfareWheelIP(tx, date, ipHash); err != nil {
 			return err
 		}
-		return executeWelfareDraw(tx, result, resultSourceKey, userID, invitee.Id, drawType, date, ipHash, codes, labels, now.Unix())
+		return executeWelfareDraw(tx, result, resultSourceKey, userID, invitee.Id, drawType, date, ipHash, codes, labels, prizeWeights, noPrizePercentage, now.Unix())
 	})
 	if err != nil {
 		return nil, err
@@ -489,16 +737,34 @@ func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*
 	return result, nil
 }
 
-func welfareWheelSegments(labels []string) []string {
-	segments := make([]string, 0, len(labels)*2)
-	for range len(labels) {
-		segments = append(segments, "No prize")
+func welfareWheelSegments(labels []string, weights map[string]int, noPrizePercentage int) ([]string, []int) {
+	segments := make([]string, 0, len(labels)+1)
+	segmentWeights := make([]int, 0, len(labels)+1)
+	totalPrizeWeight := 0
+	for _, label := range labels {
+		weight := weights[label]
+		if weight <= 0 {
+			weight = 1
+		}
+		totalPrizeWeight += weight
 	}
-	segments = append(segments, labels...)
-	return segments
+	if totalPrizeWeight == 0 {
+		return []string{"No prize"}, []int{100}
+	}
+	segments = append(segments, "No prize")
+	segmentWeights = append(segmentWeights, noPrizePercentage*totalPrizeWeight)
+	for _, label := range labels {
+		segments = append(segments, label)
+		weight := weights[label]
+		if weight <= 0 {
+			weight = 1
+		}
+		segmentWeights = append(segmentWeights, (100-noPrizePercentage)*weight)
+	}
+	return segments, segmentWeights
 }
 
-func executeWelfareDraw(tx *gorm.DB, result *WelfareWheelResult, sourceKey string, userID, inviteeID int, drawType, date, ipHash string, codes []Redemption, labels []string, now int64) error {
+func executeWelfareDraw(tx *gorm.DB, result *WelfareWheelResult, sourceKey string, userID, inviteeID int, drawType, date, ipHash string, codes []Redemption, labels []string, weights map[string]int, noPrizePercentage int, now int64) error {
 	if len(labels) == 0 {
 		return common.NewMessage("The welfare wheel is currently unavailable")
 	}
@@ -510,31 +776,25 @@ func executeWelfareDraw(tx *gorm.DB, result *WelfareWheelResult, sourceKey strin
 		UserID: userID, DrawType: drawType, BusinessDate: date, SourceKey: sourceKey,
 		InviteeID: inviteeID, IPHash: ipHash, CreatedAt: now,
 	}
-	if roll >= welfareWheelNoPrizeBasisPoint {
-		prize, label, err := reserveWelfarePrizeCode(tx, userID, codes, labels, now)
+	if roll >= noPrizePercentage*100 {
+		prize, label, err := reserveWelfarePrizeCode(tx, userID, codes, labels, weights, now)
 		if err != nil {
 			return err
 		}
 		if prize == nil {
-			segmentIndex, err := secureWelfareRandomIndex(len(labels))
-			if err != nil {
-				return err
-			}
 			draw.PrizeName = "No prize"
-			result.PrizeName, result.SegmentIndex = "No prize", segmentIndex
+			result.PrizeName, result.SegmentIndex = "No prize", 0
+			result.Segments = []string{"No prize"}
+			result.SegmentWeights = []int{100}
 		} else {
 			prizeIndex := slices.Index(labels, label)
 			draw.Won, draw.PrizeName, draw.PrizeQuota, draw.RedemptionID = true, label, prize.Quota, prize.Id
 			result.Won, result.PrizeName, result.PrizeQuota, result.RedemptionCode = true, label, prize.Quota, prize.Key
-			result.SegmentIndex = len(labels) + prizeIndex
+			result.SegmentIndex = prizeIndex + 1
 		}
 	} else {
-		segmentIndex, err := secureWelfareRandomIndex(len(labels))
-		if err != nil {
-			return err
-		}
 		draw.PrizeName = "No prize"
-		result.PrizeName, result.SegmentIndex = "No prize", segmentIndex
+		result.PrizeName, result.SegmentIndex = "No prize", 0
 	}
 	if err := tx.Create(&draw).Error; err != nil {
 		return err
