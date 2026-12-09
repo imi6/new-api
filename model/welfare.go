@@ -455,7 +455,8 @@ func GetWelfareWheelStatus(userID, requestSiteID int, clientIP string) (*Welfare
 		return nil, err
 	}
 	status.NoPrizePercentage = noPrizePercentage
-	status.PrizeLabels, prizeWeights := welfarePrizeSelection(codes, prizeSettings, configured)
+	var prizeWeights map[string]int
+	status.PrizeLabels, prizeWeights = welfarePrizeSelection(codes, prizeSettings, configured)
 	status.WheelSegments, status.SegmentWeights = welfareWheelSegments(status.PrizeLabels, prizeWeights, status.NoPrizePercentage)
 	status.Enabled = len(status.PrizeLabels) > 0 && requestSiteID == 0 && user.HomeSiteID == 0
 	status.Eligible, status.Reason, status.RegistrationDays = welfareEligibility(&user, requestSiteID, paidRechargeQuota, requiredRechargeQuota, status.Enabled, now)
