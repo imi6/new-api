@@ -39,6 +39,7 @@ import {
   Receipt,
   ServerCog,
   Settings,
+  Sparkles,
   ShieldCheck,
   Store,
   Ticket,
@@ -164,6 +165,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Wallet'),
             url: '/wallet',
             icon: Wallet,
+          },
+          {
+            title: t('Welfare center'),
+            url: '/welfare',
+            icon: Sparkles,
           },
           {
             title: t('Referral rebate'),
