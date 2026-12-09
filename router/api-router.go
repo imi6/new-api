@@ -536,6 +536,11 @@ func SetApiRouter(router *gin.Engine) {
 			redemptionRoute.DELETE("/invalid", controller.DeleteInvalidRedemption)
 			redemptionRoute.DELETE("/:id", controller.DeleteRedemption)
 		}
+		welfarePrizeAdminRoute := apiRouter.Group("/welfare/admin/prizes", middleware.AdminAuth(), middleware.DisableCache())
+		{
+			welfarePrizeAdminRoute.GET("", controller.AdminGetWelfareWheelPrizes)
+			welfarePrizeAdminRoute.PUT("", controller.AdminSaveWelfareWheelPrizes)
+		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
 		logRoute := apiRouter.Group("/log")
