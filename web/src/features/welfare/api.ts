@@ -42,7 +42,10 @@ export interface WelfareWheelStatus {
   invite_draw_count: number
   ip_draws_remaining: number
   is_admin: boolean
+  no_prize_percentage?: number
   prize_labels: string[]
+  wheel_segments?: string[]
+  segment_weights?: number[]
   history: WelfareDrawHistoryItem[]
 }
 
@@ -54,6 +57,25 @@ export interface WelfareWheelDrawResult {
   redemption_code: string
   segment_index: number
   segments: string[]
+  segment_weights?: number[]
+}
+
+export interface WelfareWheelPrizeSetting {
+  name: string
+  weight: number
+  enabled: boolean
+  stock_count: number
+}
+
+export interface WelfareWheelPrizeInput {
+  name: string
+  weight: number
+  enabled: boolean
+}
+
+export interface WelfareWheelPrizeAdminConfig {
+  no_prize_percentage: number
+  prizes: WelfareWheelPrizeSetting[]
 }
 
 export async function getWelfareWheelStatus(
@@ -68,4 +90,22 @@ export async function drawWelfareWheel(
 ): Promise<WelfareWheelDrawResult> {
   const response = await api.post('/api/user/welfare/wheel', { type })
   return requireServerSuccess(response.data).data
+}
+
+export async function getAdminWelfareWheelPrizes(
+  signal?: AbortSignal
+): Promise<WelfareWheelPrizeAdminConfig> {
+  const response = await api.get('/api/welfare/admin/prizes', { signal })
+  return requireServerSuccess(response.data).data
+}
+
+export async function saveAdminWelfareWheelPrizes(
+  noPrizePercentage: number,
+  prizes: WelfareWheelPrizeInput[]
+): Promise<void> {
+  const response = await api.put('/api/welfare/admin/prizes', {
+    no_prize_percentage: noPrizePercentage,
+    prizes,
+  })
+  requireServerSuccess(response.data)
 }
