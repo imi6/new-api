@@ -131,7 +131,7 @@ export function RedemptionsTable() {
   const { table } = useDataTable({
     data: redemptions,
     columns,
-    enableRowSelection: true,
+    enableRowSelection: (row) => row.original.reserved_user_id === 0,
     getRowId: (row) => String(row.id),
     columnFilters,
     globalFilter,
