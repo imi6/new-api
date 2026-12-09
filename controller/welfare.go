@@ -33,3 +33,32 @@ func DoWelfareWheelDraw(c *gin.Context) {
 	}
 	common.ApiSuccess(c, result)
 }
+
+func AdminGetWelfareWheelPrizes(c *gin.Context) {
+	config, err := model.GetWelfareWheelPrizeAdminConfig()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, config)
+}
+
+func AdminSaveWelfareWheelPrizes(c *gin.Context) {
+	var request struct {
+		NoPrizePercentage *int                             `json:"no_prize_percentage"`
+		Prizes            []model.WelfareWheelPrizeSetting `json:"prizes"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if request.NoPrizePercentage == nil || request.Prizes == nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := model.SaveWelfareWheelPrizeConfiguration(*request.NoPrizePercentage, request.Prizes); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
