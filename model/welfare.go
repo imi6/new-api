@@ -143,7 +143,7 @@ func validateWelfareWheelPrizeSettings(settings []WelfareWheelPrizeSetting) ([]W
 
 func getWelfareWheelPrizeConfiguration(tx *gorm.DB) ([]WelfareWheelPrizeSetting, bool, int, error) {
 	var options []Option
-	if err := tx.Select("key", "value").Where("key IN ?", []string{
+	if err := tx.Where(commonKeyCol+" IN ?", []string{
 		welfareWheelNoPrizeOptionKey,
 		welfareWheelPrizeOptionKey,
 	}).Find(&options).Error; err != nil {
