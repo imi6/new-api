@@ -426,7 +426,7 @@ func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*
 	now := time.Now()
 	date := CheckinBusinessDate(now)
 	result := &WelfareWheelResult{DrawType: drawType}
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("business_date < ?", date).Delete(&WelfareWheelDailyIdentity{}).Error; err != nil {
 			return err
 		}
