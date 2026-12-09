@@ -35,6 +35,7 @@ type DialogProps = React.ComponentProps<typeof DialogRoot> & {
   children: React.ReactNode
   trigger?: React.ReactElement
   footer?: React.ReactNode
+  headerActions?: React.ReactNode
   contentHeight?: React.CSSProperties['height']
   contentClassName?: string
   headerClassName?: string
@@ -55,6 +56,7 @@ export function Dialog({
   children,
   trigger,
   footer,
+  headerActions,
   contentHeight = 'auto',
   contentClassName,
   headerClassName,
@@ -83,6 +85,11 @@ export function Dialog({
           } as React.CSSProperties
         }
       >
+        {headerActions ? (
+          <div className='absolute top-2 right-10 z-10'>
+            {headerActions}
+          </div>
+        ) : null}
         <DialogHeader
           className={cn('flex-shrink-0 text-start', headerClassName)}
         >

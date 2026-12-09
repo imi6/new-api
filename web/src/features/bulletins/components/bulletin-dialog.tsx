@@ -40,6 +40,8 @@ interface BulletinDialogProps {
   /** The footer button; it reads "I have read it" when confirming a read. */
   onConfirm: () => void
   confirmLabel: string
+  headerAction?: ReactNode
+  leadingAction?: ReactNode
   children?: ReactNode
   /** Shown as "1 / 3" when more popups are waiting. */
   position?: { index: number; total: number }
@@ -84,11 +86,16 @@ export function BulletinDialog(props: BulletinDialogProps) {
           </span>
         ) : undefined
       }
+      headerActions={props.headerAction}
+      titleClassName={props.headerAction ? 'pr-32' : undefined}
       contentClassName='sm:max-w-2xl'
       footer={
-        <Button type='button' onClick={props.onConfirm}>
-          {props.confirmLabel}
-        </Button>
+        <div className='flex w-full flex-wrap items-center justify-between gap-2'>
+          {props.leadingAction}
+          <Button type='button' onClick={props.onConfirm}>
+            {props.confirmLabel}
+          </Button>
+        </div>
       }
     >
       {props.children}
