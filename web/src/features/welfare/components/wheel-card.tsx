@@ -31,17 +31,9 @@ import type {
   WelfareWheelDrawResult,
   WelfareWheelStatus,
 } from '@/features/welfare/api'
+import { WheelGraphic } from '@/features/welfare/components/wheel-graphic'
 import { handleServerError } from '@/lib/handle-server-error'
 import { formatQuota } from '@/lib/format'
-
-const WHEEL_COLORS = [
-  'var(--primary)',
-  'var(--chart-2)',
-  'var(--chart-3)',
-  'var(--chart-4)',
-  'var(--chart-5)',
-  'var(--accent)',
-]
 
 interface WheelCardProps {
   status: WelfareWheelStatus
@@ -50,6 +42,7 @@ interface WheelCardProps {
 export function WheelCard(props: WheelCardProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const noPrizePercentage = props.status.no_prize_percentage ?? 50
   const [segments, setSegments] = useState<string[]>([])
   const [rotation, setRotation] = useState(0)
   const [isSpinning, setIsSpinning] = useState(false)
@@ -79,17 +72,32 @@ export function WheelCard(props: WheelCardProps) {
         window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 6500
       )
 
-      const nextSegments = drawResult.segments.length
+      const nextSegments = drawResult.segments?.length
         ? drawResult.segments.map((segment) =>
             segment === 'No prize' ? t('No prize') : segment
           )
         : [t('No prize')]
+      const nextWeights =
+        drawResult.segment_weights?.length === nextSegments.length
+          ? drawResult.segment_weights
+          : nextSegments.map(() => 1)
+      const normalizedResult = {
+        ...drawResult,
+        segment_weights: nextWeights,
+      }
       setSegments(nextSegments)
-      setResult(drawResult)
+      setResult(normalizedResult)
 
-      const segmentAngle = 360 / nextSegments.length
+      const totalWeight = nextWeights.reduce(
+        (total, weight) => total + weight,
+        0
+      )
+      const weightBefore = nextWeights
+        .slice(0, drawResult.segment_index)
+        .reduce((total, weight) => total + weight, 0)
+      const selectedWeight = nextWeights[drawResult.segment_index]
       const targetAngle =
-        360 - ((drawResult.segment_index + 0.5) * segmentAngle) % 360
+        360 - ((weightBefore + selectedWeight / 2) * 360) / totalWeight
       setRotation((currentRotation) => {
         const currentAngle = ((currentRotation % 360) + 360) % 360
         const alignment = (targetAngle - currentAngle + 360) % 360
@@ -106,6 +114,11 @@ export function WheelCard(props: WheelCardProps) {
 
   const visibleSegments = useMemo(() => {
     if (segments.length > 0) return segments
+    if (props.status.wheel_segments?.length > 0) {
+      return props.status.wheel_segments.map((segment) =>
+        segment === 'No prize' ? t('No prize') : segment
+      )
+    }
     if (props.status.prize_labels.length > 0) {
       return [
         ...props.status.prize_labels.map(() => t('No prize')),
@@ -113,15 +126,14 @@ export function WheelCard(props: WheelCardProps) {
       ]
     }
     return [t('No prize'), t('Prize pool is being prepared')]
-  }, [props.status.prize_labels, segments, t])
-  const sectorAngle = 360 / visibleSegments.length
-  const gradient = visibleSegments
-    .map((_, index) => {
-      const start = index * sectorAngle
-      const end = (index + 1) * sectorAngle
-      return `${WHEEL_COLORS[index % WHEEL_COLORS.length]} ${start}deg ${end}deg`
-    })
-    .join(', ')
+  }, [props.status.wheel_segments, segments, t])
+  const visibleWeights = useMemo(() => {
+    if (segments.length > 0 && result) return result.segment_weights
+    if (props.status.segment_weights?.length === visibleSegments.length) {
+      return props.status.segment_weights
+    }
+    return visibleSegments.map(() => 1)
+  }, [props.status.segment_weights, result, segments.length, visibleSegments])
   const canDraw =
     props.status.enabled &&
     props.status.eligible &&
@@ -145,44 +157,20 @@ export function WheelCard(props: WheelCardProps) {
               {t('Spin for a redemption code. Each winning code can be redeemed once.')}
             </p>
           </div>
-          <Badge variant='secondary'>{t('50% chance to win')}</Badge>
+          <Badge variant='secondary'>
+            {t('Win chance {{percent}}%', {
+              percent: 100 - noPrizePercentage,
+            })}
+          </Badge>
         </div>
       </CardHeader>
       <CardContent className='grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.8fr)] lg:items-center'>
-        <div className='mx-auto w-full max-w-[23rem]'>
-          <div className='relative mx-auto aspect-square w-full rounded-full border-[10px] border-amber-400/70 bg-background p-2 shadow-[0_16px_48px_-20px_rgba(245,158,11,0.55)]'>
-            <div
-              aria-label={t('Lucky wheel with {{count}} prize sections', {
-                count: visibleSegments.length,
-              })}
-              className='relative size-full rounded-full border border-black/10 transition-transform duration-[6500ms] ease-[cubic-bezier(0.12,0.72,0.08,1)] motion-reduce:transition-none'
-              role='img'
-              style={{
-                background: `conic-gradient(${gradient})`,
-                transform: `rotate(${rotation}deg)`,
-              }}
-            >
-              {visibleSegments.map((label, index) => {
-                const centerAngle = (index + 0.5) * sectorAngle
-                return (
-                  <span
-                    aria-hidden='true'
-                    className='absolute left-1/2 top-1/2 w-[38%] -translate-x-1/2 -translate-y-1/2 text-center text-[10px] font-semibold leading-tight text-white drop-shadow sm:text-xs'
-                    key={`${index}-${label}`}
-                    style={{
-                      transform: `translate(-50%, -50%) rotate(${centerAngle}deg) translateY(-${visibleSegments.length > 8 ? '6.3rem' : '6.7rem'}) rotate(-${centerAngle}deg)`,
-                    }}
-                  >
-                    {label}
-                  </span>
-                )
-              })}
-              <div className='absolute left-1/2 top-1/2 z-10 grid size-16 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-4 border-background bg-amber-400 text-amber-950 shadow-md'>
-                <Gift className='size-7' aria-hidden='true' />
-              </div>
-            </div>
-            <div className='absolute -top-2 left-1/2 z-20 -translate-x-1/2 border-x-[13px] border-t-[24px] border-x-transparent border-t-rose-500 drop-shadow' />
-          </div>
+        <div className='mx-auto w-full max-w-[25rem]'>
+          <WheelGraphic
+            segments={visibleSegments}
+            weights={visibleWeights}
+            rotation={rotation}
+          />
         </div>
 
         <div className='grid gap-4'>
@@ -220,17 +208,21 @@ export function WheelCard(props: WheelCardProps) {
             <div className='rounded-lg border border-dashed p-3 text-sm text-muted-foreground'>
               <div className='flex items-center gap-2 font-medium text-foreground'>
                 <Ticket className='size-4' aria-hidden='true' />
-                {t('Prepare wheel prizes')}
+                {t('Configure wheel prizes')}
               </div>
               <p className='mt-1'>
                 {t(
-                  'Create enabled redemption codes with the name prefix {{prefix}}. The text after the prefix is the prize name. Each code is assigned to one winner.',
-                  { prefix: '转盘奖品:' }
+                  'Set prize names and weights on the prize settings page, then create enabled redemption codes with matching names.'
                 )}
               </p>
-              <Button asChild className='mt-3' size='sm' variant='outline'>
-                <Link to='/redemption-codes'>{t('Manage redemption codes')}</Link>
-              </Button>
+              <div className='mt-3 flex flex-wrap gap-2'>
+                <Button asChild size='sm'>
+                  <Link to='/welfare-prizes'>{t('Configure wheel prizes')}</Link>
+                </Button>
+                <Button asChild size='sm' variant='outline'>
+                  <Link to='/redemption-codes'>{t('Manage redemption codes')}</Link>
+                </Button>
+              </div>
             </div>
           )}
 
