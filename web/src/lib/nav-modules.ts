@@ -179,11 +179,11 @@ export function parseHeaderNavModulesFromStatus(
   if (status?.subsite_id) {
     modules.docs = false
     modules.rankings = { enabled: false, requireAuth: true }
+    modules.partner.enabled = false
     modules.partner.requireAuth = true
     if (status.subsite_commerce_enabled !== true) {
       modules.pricing.enabled = false
       modules.groupHealth.enabled = false
-      modules.partner.enabled = false
     }
   }
   return modules
