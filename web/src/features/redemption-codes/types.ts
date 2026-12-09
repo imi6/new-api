@@ -33,6 +33,8 @@ export const redemptionSchema = z.object({
   redeemed_time: z.number(),
   expired_time: z.number(), // 0 for never expires
   used_user_id: z.number(),
+  reserved_user_id: z.number().default(0),
+  is_gift: z.boolean().default(false),
 })
 
 export type Redemption = z.infer<typeof redemptionSchema>
