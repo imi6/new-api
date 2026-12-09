@@ -20,6 +20,7 @@ import { useLocation } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import {
   useBulletinReadStore,
   useBulletinSessionStore,
@@ -109,6 +110,27 @@ export function BulletinCenter() {
     }, NEXT_POPUP_DELAY_MS)
   }
 
+  const dismissAll = () => {
+    const ids = new Set([...waiting.map((item) => item.id), ...queue])
+    ids.forEach(markShown)
+    if (timer.current) clearTimeout(timer.current)
+    setQueue([])
+    setRunSize(0)
+    setClosing(false)
+  }
+
+  const readAll = () => {
+    const unread = bulletins.items.filter((item) => !item.read)
+    unread
+      .filter((item) => item.notify_mode === 'popup')
+      .forEach((item) => markShown(item.id))
+    markRead(unread.map((item) => item.id))
+    if (timer.current) clearTimeout(timer.current)
+    setQueue([])
+    setRunSize(0)
+    setClosing(false)
+  }
+
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current)
@@ -155,6 +177,31 @@ export function BulletinCenter() {
         onDismiss={() => finishCurrent(false)}
         onConfirm={() => finishCurrent(true)}
         confirmLabel={t('I have read it')}
+        headerAction={
+          runSize > 1 ? (
+            <Button
+              type='button'
+              size='sm'
+              variant='ghost'
+              className='whitespace-nowrap'
+              onClick={dismissAll}
+            >
+              {t('Close all')}
+            </Button>
+          ) : undefined
+        }
+        leadingAction={
+          runSize > 1 ? (
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              onClick={readAll}
+            >
+              {t('Mark all announcements as read')}
+            </Button>
+          ) : undefined
+        }
         position={{ index: position, total: runSize }}
       />
       <BulletinDialog
