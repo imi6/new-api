@@ -204,11 +204,11 @@ func SaveWelfareWheelPrizeConfiguration(noPrizePercentage int, settings []Welfar
 			return err
 		}
 		var percentageOption Option
-		if err := lockForUpdate(tx).Where("key = ?", welfareWheelNoPrizeOptionKey).First(&percentageOption).Error; err != nil {
+		if err := lockForUpdate(tx).Where(commonKeyCol+" = ?", welfareWheelNoPrizeOptionKey).First(&percentageOption).Error; err != nil {
 			return err
 		}
 		var prizeOption Option
-		if err := lockForUpdate(tx).Where("key = ?", welfareWheelPrizeOptionKey).First(&prizeOption).Error; err != nil {
+		if err := lockForUpdate(tx).Where(commonKeyCol+" = ?", welfareWheelPrizeOptionKey).First(&prizeOption).Error; err != nil {
 			return err
 		}
 		codes, err := welfarePrizeStock(tx, common.GetTimestamp())
