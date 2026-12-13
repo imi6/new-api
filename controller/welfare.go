@@ -45,8 +45,8 @@ func AdminGetWelfareWheelPrizes(c *gin.Context) {
 
 func AdminSaveWelfareWheelPrizes(c *gin.Context) {
 	var request struct {
-		NoPrizePercentage *int                             `json:"no_prize_percentage"`
-		Prizes            []model.WelfareWheelPrizeSetting `json:"prizes"`
+		NoPrizePercentage *int                           `json:"no_prize_percentage"`
+		Prizes            []model.WelfareWheelPrizeInput `json:"prizes"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
