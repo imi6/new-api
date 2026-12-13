@@ -272,7 +272,7 @@ export function WheelCard(props: WheelCardProps) {
               </div>
               {result.won && (
                 <div className='mt-2 flex flex-wrap items-center gap-2'>
-                  <code className='rounded bg-muted px-2 py-1 text-sm'>
+                  <code className='min-w-0 max-w-full break-all rounded bg-muted px-2 py-1 text-sm'>
                     {result.redemption_code}
                   </code>
                   <CopyButton
@@ -283,9 +283,11 @@ export function WheelCard(props: WheelCardProps) {
                   >
                     {t('Copy code')}
                   </CopyButton>
-                  <Button asChild size='sm' variant='ghost'>
-                    <Link to='/wallet'>{t('Go to wallet to redeem')}</Link>
-                  </Button>
+                  {result.prize_quota > 0 && (
+                    <Button asChild size='sm' variant='ghost'>
+                      <Link to='/wallet'>{t('Go to wallet to redeem')}</Link>
+                    </Button>
+                  )}
                 </div>
               )}
               {result.won && result.prize_quota > 0 && (
