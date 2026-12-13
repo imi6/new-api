@@ -371,6 +371,7 @@ func migrateDB() error {
 		&TwoFABackupCode{},
 		&Checkin{},
 		&WelfareWheelDraw{},
+		&WelfareWheelManualCode{},
 		&WelfareWheelDailyIdentity{},
 		&WelfareWheelIPUsage{},
 		&TelegramBotConfig{},
