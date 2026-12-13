@@ -37,12 +37,17 @@ import {
   WELFARE_WHEEL_QUERY_KEY,
   type WelfareWheelPrizeSetting,
 } from '@/features/welfare/api'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+
+import { PrizeCodesDialog } from './components/prize-codes-dialog'
 
 const ADMIN_PRIZES_QUERY_KEY = ['welfare', 'admin', 'prizes'] as const
 
 export function WelfareWheelPrizeManagementPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<WelfareWheelPrizeSetting[]>([])
   const [noPrizePercentage, setNoPrizePercentage] = useState('50')
@@ -63,18 +68,20 @@ export function WelfareWheelPrizeManagementPage() {
     mutationFn: () =>
       saveAdminWelfareWheelPrizes(
         Number(noPrizePercentage),
-        draft.map(({ name, weight, enabled }) => ({
-          name: name.trim(),
-          weight,
-          enabled,
+        draft.map((prize) => ({
+          name: prize.name.trim(),
+          weight: prize.weight,
+          enabled: prize.enabled,
+          manual_codes: prize.manual_codes ?? [],
+          redemption_ids: prize.redemption_ids ?? [],
         }))
       ),
     onSuccess: async () => {
-      setDirty(false)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ADMIN_PRIZES_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: WELFARE_WHEEL_QUERY_KEY }),
       ])
+      setDirty(false)
       toast.success(t('Saved successfully'))
     },
     onError: (error) => handleServerError(error, t('Failed to save prize settings')),
@@ -131,9 +138,7 @@ export function WelfareWheelPrizeManagementPage() {
             <CardHeader>
               <CardTitle>{t('Configure prizes and weights')}</CardTitle>
               <p className='text-sm text-muted-foreground'>
-                {t(
-                  'Add prize names and relative weights here. Create enabled redemption codes named "转盘奖品:" followed by the exact prize name. Only enabled prizes with available codes can be won.'
-                )}
+                {t('Only enabled prizes with available codes can be won.')}
               </p>
             </CardHeader>
             <CardContent className='grid gap-4'>
@@ -176,7 +181,7 @@ export function WelfareWheelPrizeManagementPage() {
                     <div className='grid gap-3'>
                       {draft.map((prize, index) => (
                         <div
-                          className='grid gap-3 rounded-xl border p-3 sm:grid-cols-[minmax(0,1fr)_8rem_7rem_auto_auto] sm:items-end'
+                          className='grid gap-3 rounded-xl border p-3 sm:grid-cols-[minmax(0,1fr)_7rem_auto_auto_auto] sm:items-end'
                           key={index}
                         >
                           <div className='grid gap-1.5'>
@@ -187,7 +192,10 @@ export function WelfareWheelPrizeManagementPage() {
                               {t('Prize name')}
                             </label>
                             <Input
-                              disabled={prize.stock_count > 0}
+                              disabled={
+                                save.isPending ||
+                                (prize.legacy_stock_count ?? prize.stock_count) > 0
+                              }
                               id={`wheel-prize-name-${index}`}
                               maxLength={80}
                               onChange={(event) =>
@@ -205,6 +213,7 @@ export function WelfareWheelPrizeManagementPage() {
                               {t('Weight')}
                             </label>
                             <Input
+                              disabled={save.isPending}
                               id={`wheel-prize-weight-${index}`}
                               max={10000}
                               min={1}
@@ -219,16 +228,36 @@ export function WelfareWheelPrizeManagementPage() {
                             />
                           </div>
                           <div className='grid gap-1.5'>
-                            <span className='text-sm font-medium'>
+                            <span className='flex items-center gap-2 text-sm font-medium'>
                               {t('Available codes')}
+                              <Badge variant='secondary'>
+                                {formatNumber(prize.stock_count, locale)}
+                              </Badge>
                             </span>
-                            <Badge variant='secondary'>
-                              {prize.stock_count}
-                            </Badge>
+                            <PrizeCodesDialog
+                              prize={prize}
+                              disabled={save.isPending}
+                              excludedIds={draft.flatMap((other, otherIndex) =>
+                                otherIndex === index ? [] : (other.redemption_ids ?? [])
+                              )}
+                              onApply={(manualCodes, redemptionIds) =>
+                                updatePrize(index, {
+                                  manual_codes: manualCodes,
+                                  redemption_ids: redemptionIds,
+                                  stock_count:
+                                    (prize.legacy_stock_count ?? prize.stock_count) +
+                                    manualCodes.length +
+                                    redemptionIds.length,
+                                  legacy_stock_count:
+                                    prize.legacy_stock_count ?? prize.stock_count,
+                                })
+                              }
+                            />
                           </div>
                           <label className='flex items-center gap-2 text-sm'>
                             <Switch
                               checked={prize.enabled}
+                              disabled={save.isPending}
                               onCheckedChange={(enabled) =>
                                 updatePrize(index, { enabled })
                               }
@@ -239,7 +268,10 @@ export function WelfareWheelPrizeManagementPage() {
                             aria-label={t('Remove prize {{name}}', {
                               name: prize.name || index + 1,
                             })}
-                            disabled={prize.stock_count > 0}
+                            disabled={
+                              save.isPending ||
+                              (prize.legacy_stock_count ?? prize.stock_count) > 0
+                            }
                             onClick={() => removePrize(index)}
                             size='icon'
                             variant='ghost'
