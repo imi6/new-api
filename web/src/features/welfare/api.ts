@@ -60,17 +60,17 @@ export interface WelfareWheelDrawResult {
   segment_weights?: number[]
 }
 
-export interface WelfareWheelPrizeSetting {
-  name: string
-  weight: number
-  enabled: boolean
+export interface WelfareWheelPrizeSetting extends WelfareWheelPrizeInput {
   stock_count: number
+  legacy_stock_count?: number
 }
 
 export interface WelfareWheelPrizeInput {
   name: string
   weight: number
   enabled: boolean
+  manual_codes?: string[]
+  redemption_ids?: number[]
 }
 
 export interface WelfareWheelPrizeAdminConfig {
