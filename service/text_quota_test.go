@@ -694,6 +694,61 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 	}
 }
 
+func TestPaidUsageAfterSettlementFailure(t *testing.T) {
+	require.NoError(t, model.DB.AutoMigrate(&model.UserPaidConsumptionDay{}))
+	for _, tc := range []struct {
+		name, failUpdate              string
+		session                       bool
+		earlierRealtimePaid, wantPaid int
+	}{
+		{name: "wallet debit failed", failUpdate: "quota ON users", session: true},
+		{name: "token adjustment rolls back wallet debit", failUpdate: "remain_quota ON tokens", session: true},
+		{name: "legacy token adjustment rolls back wallet debit", failUpdate: "remain_quota ON tokens"},
+		{name: "realtime final debit failed after paid responses", failUpdate: "quota ON users", session: true, earlierRealtimePaid: 35, wantPaid: 35},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const id = 5061
+			seedUser(t, id, 1000-tc.earlierRealtimePaid)
+			seedToken(t, id, id, "settlement-stats-test", 1000)
+			seedChannel(t, id)
+			require.NoError(t, model.DB.Exec("CREATE TRIGGER fail_wallet_usage_stage BEFORE UPDATE OF "+tc.failUpdate+
+				" BEGIN SELECT RAISE(ABORT, 'forced settlement failure'); END").Error)
+			t.Cleanup(func() {
+				require.NoError(t, model.DB.Exec("DROP TRIGGER fail_wallet_usage_stage").Error)
+				require.NoError(t, model.DB.Where("user_id = ?", id).Delete(&model.UserPaidConsumptionDay{}).Error)
+			})
+			info := &relaycommon.RelayInfo{
+				UserId: id, TokenId: id, TokenKey: "settlement-stats-test", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
+				OriginModelName: "settlement-stats-test", UsingGroup: "default", BillingSource: BillingSourceWallet, StartTime: time.Now(),
+				PriceData: hosttypes.PriceData{ModelRatio: 1, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+			}
+			if tc.session {
+				info.Billing = &BillingSession{relayInfo: info, funding: &WalletFunding{userId: id}}
+			}
+			ctx := newBillingTestContext(t)
+			if tc.earlierRealtimePaid > 0 {
+				info.RealtimeChargedQuota = tc.earlierRealtimePaid
+				info.FinalPreConsumedQuota = tc.earlierRealtimePaid
+				usage := &dto.RealtimeUsage{InputTokens: 100, TotalTokens: 100, InputTokenDetails: dto.InputTokenDetails{TextTokens: 100}}
+				PostWssConsumeQuota(ctx, info, info.OriginModelName, usage, nil)
+			} else {
+				PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 100, TotalTokens: 100}, nil)
+			}
+
+			var user model.User
+			require.NoError(t, model.DB.First(&user, id).Error)
+			assert.Equal(t, tc.wantPaid, user.UsedQuota)
+			assert.Equal(t, 1, user.RequestCount)
+			assert.Equal(t, 1000-tc.wantPaid, user.Quota)
+			assert.Equal(t, tc.wantPaid, user.PaidQuotaConsumed)
+			var day model.UserPaidConsumptionDay
+			require.NoError(t, model.DB.Where("user_id = ?", id).Find(&day).Error)
+			assert.Equal(t, tc.wantPaid, day.Delta)
+		})
+	}
+}
+
 func TestClaudeRefusalBillingDecision(t *testing.T) {
 	upstream := model_setting.ClaudeRefusalRule{Mode: model_setting.ClaudeRefusalModeUpstream}
 	custom := model_setting.ClaudeRefusalRule{

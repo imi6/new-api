@@ -24,6 +24,7 @@ import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import type { WelfareWheelDrawResult } from '@/features/welfare/api'
+import { DrawChanceLabel } from '@/features/welfare/components/draw-chance-label'
 import { formatQuota } from '@/lib/format'
 
 export function WheelResultDialog(props: {
@@ -55,7 +56,7 @@ export function WheelResultDialog(props: {
           </span>
         </>
       }
-      description={result.draw_type === 'daily' ? t('Daily free chance') : t('Invitation chance')}
+      description={<DrawChanceLabel type={result.draw_type} />}
       footer={
         <>
           {hasQuota && (

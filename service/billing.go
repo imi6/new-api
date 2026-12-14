@@ -92,6 +92,11 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, 
 	if subsiteSettlesUsage {
 		info.SubsiteRecordUsage = billable
 	}
+	walletFunded := info.SubsiteID == 0 && (info.BillingSource == BillingSourceWallet || info.BillingSource == "")
+	walletQuota := 0
+	if walletFunded {
+		walletQuota = quota
+	}
 	var admin map[string]any
 	if err := SettleBilling(ctx, info, quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
@@ -111,9 +116,16 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, 
 		if !unknown {
 			quota = reserved
 		}
+		if walletFunded {
+			// 提交结果不明时，只计入已确认的实时分段扣费。
+			walletQuota = min(info.RealtimeChargedQuota, quota)
+			if !unknown {
+				walletQuota = reserved
+			}
+		}
 	}
 	if !subsiteSettlesUsage && (billable || quota > 0) {
-		model.RecordUserUsedQuotaAndRequestCount(info.UserId, quota, info.SubsiteID == 0 && info.BillingSource != BillingSourceSubscription, model.IsGroupRebateEligible(info.UsingGroup))
+		model.RecordAttributedUserUsage(info.UserId, quota, walletQuota, 1, model.IsGroupRebateEligible(info.UsingGroup))
 		model.UpdateChannelUsedQuota(info.ChannelId, quota)
 	}
 	return quota, admin
