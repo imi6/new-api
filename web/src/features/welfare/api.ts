@@ -73,8 +73,14 @@ export interface WelfareWheelPrizeInput {
   redemption_ids?: number[]
 }
 
-export interface WelfareWheelPrizeAdminConfig {
+interface WelfareWheelPrizeAdminInput {
   no_prize_percentage: number
+  required_registration_days: number
+  required_recharge_usd: string
+  prizes: WelfareWheelPrizeInput[]
+}
+
+export interface WelfareWheelPrizeAdminConfig extends WelfareWheelPrizeAdminInput {
   prizes: WelfareWheelPrizeSetting[]
 }
 
@@ -100,12 +106,8 @@ export async function getAdminWelfareWheelPrizes(
 }
 
 export async function saveAdminWelfareWheelPrizes(
-  noPrizePercentage: number,
-  prizes: WelfareWheelPrizeInput[]
+  config: WelfareWheelPrizeAdminInput
 ): Promise<void> {
-  const response = await api.put('/api/welfare/admin/prizes', {
-    no_prize_percentage: noPrizePercentage,
-    prizes,
-  })
+  const response = await api.put('/api/welfare/admin/prizes', config)
   requireServerSuccess(response.data)
 }
