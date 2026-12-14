@@ -41,6 +41,8 @@ export function WelfareCenterPage() {
     queryKey: WELFARE_WHEEL_QUERY_KEY,
     queryFn: ({ signal }) => getWelfareWheelStatus(signal),
   })
+  const requiredDays = statusQuery.data?.required_registration_days ?? 0
+  const requiredRecharge = statusQuery.data?.required_recharge_quota ?? 0
 
   return (
     <SectionPageLayout>
@@ -56,20 +58,22 @@ export function WelfareCenterPage() {
                   )}
                 </p>
               </div>
-              {statusQuery.data && (
+              {(requiredDays > 0 || requiredRecharge > 0) && (
                 <div className='flex flex-wrap gap-2'>
-                  <PolicyBadge icon={CalendarClock}>
-                    {t('Account older than {{days}} days', {
-                      days: statusQuery.data.required_registration_days,
-                    })}
-                  </PolicyBadge>
-                  <PolicyBadge icon={Coins}>
-                    {t('Paid top-ups over {{amount}}', {
-                      amount: formatQuota(
-                        statusQuery.data.required_recharge_quota
-                      ),
-                    })}
-                  </PolicyBadge>
+                  {requiredDays > 0 && (
+                    <PolicyBadge icon={CalendarClock}>
+                      {t('Account older than {{days}} days', {
+                        days: requiredDays,
+                      })}
+                    </PolicyBadge>
+                  )}
+                  {requiredRecharge > 0 && (
+                    <PolicyBadge icon={Coins}>
+                      {t('Paid top-ups over {{amount}}', {
+                        amount: formatQuota(requiredRecharge),
+                      })}
+                    </PolicyBadge>
+                  )}
                 </div>
               )}
             </div>

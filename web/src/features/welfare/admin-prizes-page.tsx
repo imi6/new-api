@@ -44,6 +44,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { PrizeCodesDialog } from './components/prize-codes-dialog'
 
 const ADMIN_PRIZES_QUERY_KEY = ['welfare', 'admin', 'prizes'] as const
+const MAX_REGISTRATION_DAYS = 36500
 
 export function WelfareWheelPrizeManagementPage() {
   const { t, i18n } = useTranslation()
@@ -51,6 +52,8 @@ export function WelfareWheelPrizeManagementPage() {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<WelfareWheelPrizeSetting[]>([])
   const [noPrizePercentage, setNoPrizePercentage] = useState('50')
+  const [registrationDays, setRegistrationDays] = useState('')
+  const [rechargeUsd, setRechargeUsd] = useState('')
   const [dirty, setDirty] = useState(false)
   const prizes = useQuery({
     queryKey: ADMIN_PRIZES_QUERY_KEY,
@@ -61,21 +64,25 @@ export function WelfareWheelPrizeManagementPage() {
     if (prizes.data && !dirty) {
       setDraft(prizes.data.prizes)
       setNoPrizePercentage(String(prizes.data.no_prize_percentage))
+      setRegistrationDays(String(prizes.data.required_registration_days))
+      setRechargeUsd(prizes.data.required_recharge_usd)
     }
   }, [dirty, prizes.data])
 
   const save = useMutation({
     mutationFn: () =>
-      saveAdminWelfareWheelPrizes(
-        Number(noPrizePercentage),
-        draft.map((prize) => ({
+      saveAdminWelfareWheelPrizes({
+        no_prize_percentage: Number(noPrizePercentage),
+        required_registration_days: Number(registrationDays),
+        required_recharge_usd: rechargeUsd.trim(),
+        prizes: draft.map((prize) => ({
           name: prize.name.trim(),
           weight: prize.weight,
           enabled: prize.enabled,
           manual_codes: prize.manual_codes ?? [],
           redemption_ids: prize.redemption_ids ?? [],
-        }))
-      ),
+        })),
+      }),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ADMIN_PRIZES_QUERY_KEY }),
@@ -109,9 +116,18 @@ export function WelfareWheelPrizeManagementPage() {
     setDraft((current) => current.filter((_, prizeIndex) => prizeIndex !== index))
   }
 
+  const parsedRegistrationDays = Number(registrationDays)
+  const registrationDaysValid =
+    registrationDays.trim() !== '' &&
+    Number.isInteger(parsedRegistrationDays) &&
+    parsedRegistrationDays >= 0 &&
+    parsedRegistrationDays <= MAX_REGISTRATION_DAYS
+  const rechargeUsdValid = /^\d+(?:\.\d{1,2})?$/.test(rechargeUsd.trim())
   const canSave =
     dirty &&
     !save.isPending &&
+    registrationDaysValid &&
+    rechargeUsdValid &&
     noPrizePercentage.trim() !== '' &&
     Number.isInteger(Number(noPrizePercentage)) &&
     Number(noPrizePercentage) >= 0 &&
@@ -173,6 +189,81 @@ export function WelfareWheelPrizeManagementPage() {
                       )}
                     </p>
                   </div>
+                  <fieldset className='grid gap-3'>
+                    <legend className='text-sm font-medium'>
+                      {t('Draw eligibility')}
+                    </legend>
+                    <p
+                      id='welfare-wheel-threshold-hint'
+                      className='text-xs text-muted-foreground'
+                    >
+                      {t('Set either threshold to 0 to disable it.')}
+                    </p>
+                    <div className='grid gap-3 sm:grid-cols-2'>
+                      <div className='grid gap-1.5'>
+                        <label
+                          className='text-sm font-medium'
+                          htmlFor='welfare-wheel-registration-days'
+                        >
+                          {t('Registration age threshold (days)')}
+                        </label>
+                        <Input
+                          aria-describedby='welfare-wheel-threshold-hint welfare-wheel-registration-error'
+                          aria-invalid={dirty && !registrationDaysValid}
+                          disabled={save.isPending}
+                          id='welfare-wheel-registration-days'
+                          max={MAX_REGISTRATION_DAYS}
+                          min={0}
+                          onChange={(event) => {
+                            setDirty(true)
+                            setRegistrationDays(event.target.value)
+                          }}
+                          step={1}
+                          type='number'
+                          value={registrationDays}
+                        />
+                        <p
+                          id='welfare-wheel-registration-error'
+                          className='text-xs text-destructive'
+                        >
+                          {dirty &&
+                            !registrationDaysValid &&
+                            t('Registration days must be between 0 and 36500')}
+                        </p>
+                      </div>
+                      <div className='grid gap-1.5'>
+                        <label
+                          className='text-sm font-medium'
+                          htmlFor='welfare-wheel-recharge-usd'
+                        >
+                          {t('Cumulative paid top-up threshold (USD)')}
+                        </label>
+                        <Input
+                          aria-describedby='welfare-wheel-threshold-hint welfare-wheel-recharge-error'
+                          aria-invalid={dirty && !rechargeUsdValid}
+                          disabled={save.isPending}
+                          id='welfare-wheel-recharge-usd'
+                          inputMode='decimal'
+                          maxLength={32}
+                          onChange={(event) => {
+                            setDirty(true)
+                            setRechargeUsd(event.target.value)
+                          }}
+                          value={rechargeUsd}
+                        />
+                        <p
+                          id='welfare-wheel-recharge-error'
+                          className='text-xs text-destructive'
+                        >
+                          {dirty &&
+                            !rechargeUsdValid &&
+                            t(
+                              'Enter a non-negative USD amount with up to two decimal places'
+                            )}
+                        </p>
+                      </div>
+                    </div>
+                  </fieldset>
                   {draft.length === 0 ? (
                     <p className='rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground'>
                       {t('No wheel prizes configured')}
