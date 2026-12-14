@@ -7968,6 +7968,7 @@
     "Speculative decoding acceptance rate": "Доля принятых спекулятивных токенов",
     "Spend limited": "Ограничение расходов",
     "Spin for a redemption code. Each winning code can be redeemed once.": "Выиграйте код пополнения. Каждый выигранный код можно использовать один раз.",
+    "Spinning…": "Колесо вращается…",
     "Spread HTTP/2 traffic across multiple reusable connections to the same upstream origin (1-8).": "Распределяет трафик HTTP/2 по нескольким переиспользуемым соединениям к одному upstream-источнику (1-8).",
     "SQLite stores all data in a single file. Make sure that file is persisted when running in containers.": "SQLite хранит все данные в одном файле. Убедитесь, что файл сохраняется при работе в контейнерах.",
     "SSL/TLS": "SSL/TLS",

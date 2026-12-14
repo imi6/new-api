@@ -7968,6 +7968,7 @@
     "Speculative decoding acceptance rate": "推測解碼接受率",
     "Spend limited": "消費受限",
     "Spin for a redemption code. Each winning code can be redeemed once.": "轉盤中獎後可獲得兌換碼，每個兌換碼只能兌換一次。",
+    "Spinning…": "抽獎中…",
     "Spread HTTP/2 traffic across multiple reusable connections to the same upstream origin (1-8).": "將 HTTP/2 流量分散到同一上游來源的多條可重用連線（1-8）。",
     "SQLite stores all data in a single file. Make sure that file is persisted when running in containers.": "SQLite 將所有數據儲存在單個檔案中。在容器中執行時請確保該檔案已持久化。",
     "SSL/TLS": "SSL/TLS",
