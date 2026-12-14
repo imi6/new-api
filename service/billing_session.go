@@ -57,10 +57,16 @@ func SubsiteBillingSettled(info *relaycommon.RelayInfo) bool {
 // 资金来源和令牌额度分两步提交：若资金来源已提交但令牌调整失败，
 // 会标记 fundingSettled 防止 Refund 对已提交的资金来源执行退款。
 func (s *BillingSession) Settle(actualQuota int) error {
+	_, err := s.settleWithFunding(actualQuota)
+	return err
+}
+
+// settleWithFunding 分开报告资金提交和令牌调整结果，用于实付消费归属。
+func (s *BillingSession) settleWithFunding(actualQuota int) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.settled {
-		return nil
+		return true, nil
 	}
 	isSubsite := s.funding.Source() == BillingSourceSubsiteWallet
 	isSubsiteSubscription := s.relayInfo.SubsiteID > 0 && s.funding.Source() == BillingSourceSubscription
@@ -70,12 +76,12 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	delta := actualQuota - s.preConsumedQuota
 	if delta == 0 && !isSubsite && !isSubsiteSubscription {
 		s.settled = true
-		return nil
+		return true, nil
 	}
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
 	if !s.fundingSettled {
 		if err := s.funding.Settle(delta); err != nil {
-			return err
+			return false, err
 		}
 		s.fundingSettled = true
 	}
@@ -98,7 +104,7 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		s.relayInfo.SubscriptionPostDelta += sub.settledDelta
 	}
 	s.settled = true
-	return tokenErr
+	return true, tokenErr
 }
 
 // Refund 退还所有预扣费，幂等安全，异步执行。
