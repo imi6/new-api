@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -329,4 +330,61 @@ func ListSubsiteWithdrawals(siteID, ownerID int, page *common.PageInfo) ([]Subsi
 		orders[i].amountsForDisplay()
 	}
 	return orders, total, nil
+}
+
+type AdminSubsiteWithdrawal struct {
+	SubsiteWithdrawal
+	SiteName string `json:"site_name"`
+}
+
+type SubsiteWithdrawalSummary struct {
+	CompletedNetAmount string `json:"completed_net_amount"`
+	CompletedFee       string `json:"completed_fee"`
+	PendingCount       int64  `json:"pending_count"`
+}
+
+func GetSubsiteWithdrawalSummary(ctx context.Context) (*SubsiteWithdrawalSummary, error) {
+	var totals struct {
+		NetUnits     decimal.Decimal
+		FeeUnits     decimal.Decimal
+		PendingCount int64
+	}
+	err := DB.WithContext(ctx).Model(&SubsiteWithdrawal{}).
+		Where("status IN ?", []string{"completed", "pending"}).
+		Select(`COALESCE(SUM(CASE WHEN status = 'completed' THEN net_units ELSE 0 END), 0) AS net_units,
+			COALESCE(SUM(CASE WHEN status = 'completed' THEN fee_units ELSE 0 END), 0) AS fee_units,
+			COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending_count`).Scan(&totals).Error
+	if err != nil {
+		return nil, err
+	}
+	scale := decimal.NewFromInt(affiliateCashScale)
+	return &SubsiteWithdrawalSummary{
+		CompletedNetAmount: totals.NetUnits.Div(scale).String(),
+		CompletedFee:       totals.FeeUnits.Div(scale).String(),
+		PendingCount:       totals.PendingCount,
+	}, nil
+}
+
+func ListAllSubsiteWithdrawals(ctx context.Context, status string, page *common.PageInfo) error {
+	db := DB.WithContext(ctx)
+	query := db.Table(db.NamingStrategy.TableName("SubsiteWithdrawal") + " AS w")
+	if status != "" {
+		query = query.Where("w.status = ?", status)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return err
+	}
+	rows := make([]AdminSubsiteWithdrawal, 0)
+	if err := query.Select("w.*, COALESCE(s.name, '') AS site_name").
+		Joins("LEFT JOIN " + db.NamingStrategy.TableName("Subsite") + " AS s ON s.id = w.site_id").
+		Order("w.id DESC").Offset(page.GetStartIdx()).Limit(page.GetPageSize()).Scan(&rows).Error; err != nil {
+		return err
+	}
+	for i := range rows {
+		rows[i].amountsForDisplay()
+	}
+	page.SetTotal(int(total))
+	page.SetItems(rows)
+	return nil
 }

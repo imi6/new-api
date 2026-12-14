@@ -31,10 +31,18 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { formatUAmount } from '@/features/affiliate-cash/lib/amount'
+import { affiliateWithdrawalStatusLabel } from '@/features/affiliate-cash/lib/labels'
 import type {
   AffiliateCashConfig,
-  AffiliateWithdrawal,
+  AffiliateWithdrawalStatus,
 } from '@/features/affiliate-cash/types'
 import {
   withdrawalActions,
@@ -44,40 +52,97 @@ import { WithdrawalActionDialog } from '@/features/affiliate-rewards/components/
 import { WithdrawalStatus } from '@/features/affiliate-rewards/components/withdrawal-status'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { AffiliateWithdrawalCard } from '@/features/referral/components/affiliate-withdrawal-card'
-import { formatTimestamp } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatTimestamp } from '@/lib/format'
 
-import { subsiteKeys, subsites, type Subsite } from '../api'
+import {
+  subsiteKeys,
+  subsites,
+  type Subsite,
+  type SubsiteWithdrawal,
+} from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
 import { SubsiteTable } from './subsite-table'
+
+const withdrawalStatuses = [
+  'pending',
+  'approved',
+  'paying',
+  'completed',
+  'rejected',
+  'cancelled',
+  'failed',
+] as const satisfies readonly AffiliateWithdrawalStatus[]
+
+export function AdminSubsiteWithdrawalApplications() {
+  const { t, i18n } = useTranslation()
+  const summary = useQuery({
+    queryKey: subsiteKeys.adminWithdrawalSummary,
+    queryFn: ({ signal }) => subsites.adminWithdrawalSummary(signal),
+  })
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  return (
+    <div className='grid min-w-0 gap-4'>
+      {summary.isPending && <LoadingState />}
+      {summary.isError && <ErrorState onRetry={() => void summary.refetch()} />}
+      {summary.isSuccess && (
+        <dl className='grid gap-3 sm:grid-cols-3'>
+          {[
+            [
+              t('Pending review'),
+              formatNumber(summary.data.pending_count, locale),
+            ],
+            [
+              t('Total actual payouts'),
+              formatUAmount(summary.data.completed_net_amount),
+            ],
+            [
+              t('Completed withdrawal fees'),
+              formatUAmount(summary.data.completed_fee),
+            ],
+          ].map(([label, value]) => (
+            <div key={label} className='rounded-lg border p-3'>
+              <dt className='text-muted-foreground text-sm'>{label}</dt>
+              <dd className='font-semibold tabular-nums'>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <SubsiteWithdrawals admin />
+    </div>
+  )
+}
 
 export function SubsiteWithdrawals({
   site,
   admin,
-}: {
-  site: Subsite
-  admin: boolean
-}) {
+}: { site: Subsite; admin: boolean } | { site?: never; admin: true }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const verification = useSubsiteVerification()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
+  const [status, setStatus] = useState<AffiliateWithdrawalStatus | 'all'>('all')
   const [chosen, setChosen] = useState<{
-    row: AffiliateWithdrawal
+    row: SubsiteWithdrawal
     action: AffiliateWithdrawalActionName
   } | null>(null)
   const [cancelling, setCancelling] = useState<{
-    row: AffiliateWithdrawal
+    row: SubsiteWithdrawal
     reference: string
   } | null>(null)
   const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
-  const config = useQuery({
-    queryKey: subsiteKeys.withdrawalConfig(site.id, admin),
-    queryFn: ({ signal }) => subsites.withdrawalConfig(site.id, signal, admin),
-  })
+  const globalParams = {
+    ...params,
+    status: status === 'all' ? undefined : status,
+  }
   const list = useQuery({
-    queryKey: subsiteKeys.withdrawals(site.id, admin, params),
+    queryKey: site
+      ? subsiteKeys.withdrawals(site.id, admin, params)
+      : subsiteKeys.adminWithdrawals(globalParams),
     queryFn: ({ signal }) =>
-      subsites.withdrawals(site.id, admin, params, signal),
+      site
+        ? subsites.withdrawals(site.id, admin, params, signal)
+        : subsites.adminWithdrawals(globalParams, signal),
     placeholderData: keepPreviousData,
   })
   async function refresh() {
@@ -86,7 +151,7 @@ export function SubsiteWithdrawals({
   const cancel = useMutation({
     mutationFn: async ({ row, reference }: NonNullable<typeof cancelling>) => {
       const proof = await verification.authorize(
-        site.id,
+        row.site_id,
         `withdrawal_action/${row.id}`,
         {
           action: 'cancel',
@@ -95,7 +160,7 @@ export function SubsiteWithdrawals({
         }
       )
       if (!proof) return false
-      await subsites.actOnWithdrawal(site.id, row.id, false, proof)
+      await subsites.actOnWithdrawal(row.site_id, row.id, false, proof)
       return true
     },
     onSuccess: async (saved) => {
@@ -114,44 +179,93 @@ export function SubsiteWithdrawals({
     fail_retry: t('Confirm failure and retry'),
     correct: t('Add correction'),
   }
+  const statusOptions = [
+    { value: 'all' as const, label: t('All statuses') },
+    ...withdrawalStatuses.map((value) => ({
+      value,
+      label: affiliateWithdrawalStatusLabel(value, t),
+    })),
+  ]
   return (
-    <div className='grid gap-4'>
-      {config.isPending && <LoadingState />}
-      {config.isError && <ErrorState onRetry={() => void config.refetch()} />}
-      {config.isSuccess && admin && <WithdrawalRules config={config.data} />}
-      {config.isSuccess && !admin && (
-        <AffiliateWithdrawalCard
-          summary={{
-            config: config.data,
-            can_withdraw: config.data.withdrawal_enabled,
-            withdrawal_reason: '',
-          }}
-          previewWithdrawal={(input) => subsites.previewWithdrawal(site.id, input)}
-          submitWithdrawal={async (input) => {
-            const proof = await verification.authorize(site.id, 'withdrawal_create', input)
-            if (!proof) return false
-            await subsites.createWithdrawal(site.id, proof)
-            return true
-          }}
-          verificationActive={verification.isActive}
+    <div className='grid min-w-0 gap-4'>
+      {site && (
+        <SiteWithdrawalConfig
+          siteId={site.id}
+          admin={admin}
+          verification={verification}
           onChanged={refresh}
         />
       )}
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('Withdrawals')}</CardTitle>
-        </CardHeader>
+      <Card className='min-w-0'>
+        {site ? (
+          <CardHeader>
+            <CardTitle>{t('Withdrawals')}</CardTitle>
+          </CardHeader>
+        ) : (
+          <CardHeader className='flex flex-wrap items-center gap-2'>
+            <Select
+              items={statusOptions}
+              value={status}
+              onValueChange={(value) => {
+                setStatus(value ?? 'all')
+                setPagination((previous) => ({ ...previous, pageIndex: 0 }))
+              }}
+            >
+              <SelectTrigger aria-label={t('Withdrawal status')}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {statusOptions.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={list.isFetching}
+              onClick={() => {
+                void list.refetch()
+                void client.invalidateQueries({
+                  queryKey: subsiteKeys.adminWithdrawalSummary,
+                })
+              }}
+            >
+              {t('Refresh')}
+            </Button>
+          </CardHeader>
+        )}
         <CardContent>
           {list.isPending && <LoadingState />}
           {list.isError && <ErrorState onRetry={() => void list.refetch()} />}
           {list.isSuccess && (
-            <SubsiteTable
+            <SubsiteTable<SubsiteWithdrawal>
               page={list.data}
               pagination={pagination}
               onPaginationChange={setPagination}
               busy={list.isFetching}
               columns={[
                 { id: 'id', header: t('ID'), cell: (row) => row.id },
+                ...(!site
+                  ? [
+                      {
+                        id: 'site',
+                        header: t('Site Name'),
+                        cell: (row: SubsiteWithdrawal) => (
+                          <span>
+                            {row.site_name} #{row.site_id}
+                          </span>
+                        ),
+                      },
+                      {
+                        id: 'owner',
+                        header: t('Owner user ID'),
+                        cell: (row: SubsiteWithdrawal) => row.user_id,
+                      },
+                    ]
+                  : []),
                 {
                   id: 'amount',
                   header: t('Requested amount'),
@@ -167,6 +281,16 @@ export function SubsiteWithdrawals({
                   header: t('Expected payout'),
                   cell: (row) => formatUAmount(row.net_amount),
                 },
+                ...(!site
+                  ? [
+                      {
+                        id: 'actual',
+                        header: t('Actual payout'),
+                        cell: (row: SubsiteWithdrawal) =>
+                          formatUAmount(row.actual_amount),
+                      },
+                    ]
+                  : []),
                 {
                   id: 'status',
                   header: t('Status'),
@@ -240,12 +364,17 @@ export function SubsiteWithdrawals({
           label={labels[chosen.action]}
           submitAction={async (body) => {
             const proof = await verification.authorize(
-              site.id,
+              chosen.row.site_id,
               `withdrawal_review/${chosen.row.id}`,
               body
             )
             if (!proof) return false
-            await subsites.actOnWithdrawal(site.id, chosen.row.id, true, proof)
+            await subsites.actOnWithdrawal(
+              chosen.row.site_id,
+              chosen.row.id,
+              true,
+              proof
+            )
             await refresh()
             return true
           }}
@@ -268,6 +397,48 @@ export function SubsiteWithdrawals({
       />
       <SecureVerificationDialog {...verification.dialogProps} />
     </div>
+  )
+}
+
+function SiteWithdrawalConfig(props: {
+  siteId: number
+  admin: boolean
+  verification: ReturnType<typeof useSubsiteVerification>
+  onChanged: () => Promise<void>
+}) {
+  const config = useQuery({
+    queryKey: subsiteKeys.withdrawalConfig(props.siteId, props.admin),
+    queryFn: ({ signal }) =>
+      subsites.withdrawalConfig(props.siteId, signal, props.admin),
+  })
+  if (config.isPending) return <LoadingState />
+  if (config.isError) {
+    return <ErrorState onRetry={() => void config.refetch()} />
+  }
+  if (props.admin) return <WithdrawalRules config={config.data} />
+  return (
+    <AffiliateWithdrawalCard
+      summary={{
+        config: config.data,
+        can_withdraw: config.data.withdrawal_enabled,
+        withdrawal_reason: '',
+      }}
+      previewWithdrawal={(input) =>
+        subsites.previewWithdrawal(props.siteId, input)
+      }
+      submitWithdrawal={async (input) => {
+        const proof = await props.verification.authorize(
+          props.siteId,
+          'withdrawal_create',
+          input
+        )
+        if (!proof) return false
+        await subsites.createWithdrawal(props.siteId, proof)
+        return true
+      }}
+      verificationActive={props.verification.isActive}
+      onChanged={props.onChanged}
+    />
   )
 }
 
@@ -294,9 +465,18 @@ function WithdrawalRules({ config }: { config: AffiliateCashConfig }) {
     [t('Minimum withdrawal'), formatUAmount(config.minimum_withdrawal)],
     [t('Minimum withdrawal basis'), minimumBases[config.minimum_basis]],
     [t('Withdrawal fee mode'), feeModes[config.fee_mode]],
-    [t('Receiving network'), networks.map((network) => network.name).join(', ') || '—'],
-    [t('Fee policy for user cancellation'), feePolicies[config.cancel_fee_policy]],
-    [t('Fee policy after confirmed payment failure'), feePolicies[config.failed_fee_policy]],
+    [
+      t('Receiving network'),
+      networks.map((network) => network.name).join(', ') || '—',
+    ],
+    [
+      t('Fee policy for user cancellation'),
+      feePolicies[config.cancel_fee_policy],
+    ],
+    [
+      t('Fee policy after confirmed payment failure'),
+      feePolicies[config.failed_fee_policy],
+    ],
   ]
   if (config.fee_mode === 'fixed' || config.fee_mode === 'both') {
     rows.push([t('Fixed fee'), formatUAmount(config.fee_fixed)])
