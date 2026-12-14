@@ -481,6 +481,65 @@ func TestSubsiteWithdrawalHistoryReturnsFormattedAmountsForAuthorizedRows(t *tes
 	}
 }
 
+func TestAdminSubsiteWithdrawalQueueAcrossSites(t *testing.T) {
+	for _, dialect := range []struct{ name, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.name, func(t *testing.T) {
+			dsn := os.Getenv(dialect.env)
+			if dialect.env != "" && dsn == "" {
+				t.Skip(dialect.env + " is not configured")
+			}
+			db, _ := newAuditTestDatabase(t, dialect.name, dsn)
+			previous := model.DB
+			model.DB = db
+			t.Cleanup(func() { model.DB = previous })
+			require.NoError(t, db.AutoMigrate(&model.Subsite{}, &model.SubsiteWithdrawal{}))
+			empty, err := model.GetSubsiteWithdrawalSummary(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, &model.SubsiteWithdrawalSummary{CompletedNetAmount: "0", CompletedFee: "0"}, empty)
+			site := model.Subsite{Name: "旧站", Slug: "closed", OwnerID: 21, Status: model.SubsiteClosed}
+			require.NoError(t, db.Create(&site).Error)
+			orders := []model.SubsiteWithdrawal{
+				{SiteID: site.ID, TransferID: 1, AffiliateWithdrawal: model.AffiliateWithdrawal{UserID: 17, RequestID: "first", Status: "pending", AmountUnits: 2_500_000, NetUnits: 2_400_000, FeeUnits: 100_000}},
+				{SiteID: site.ID, TransferID: 2, AffiliateWithdrawal: model.AffiliateWithdrawal{UserID: 21, RequestID: "second", Status: "completed", AmountUnits: 2_000_000, NetUnits: 1_999_999, FeeUnits: 1}},
+				{SiteID: site.ID + 1, TransferID: 3, AffiliateWithdrawal: model.AffiliateWithdrawal{UserID: 42, RequestID: "third", Status: "pending", AmountUnits: 3_500_000}},
+			}
+			require.NoError(t, db.Create(&orders).Error)
+			totals, err := model.GetSubsiteWithdrawalSummary(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, &model.SubsiteWithdrawalSummary{CompletedNetAmount: "1.999999", CompletedFee: "0.000001", PendingCount: 2}, totals)
+			const path = "/api/admin/subsites/withdrawals"
+			router := gin.New()
+			router.GET(path, AdminListSubsiteWithdrawals)
+			for _, tc := range []struct {
+				query, siteName, amount string
+				total, index            int
+			}{
+				{"?page_size=1", "", "3.5", 3, 2},
+				{"?status=pending&p=2&page_size=1", "旧站", "2.5", 2, 0},
+			} {
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+tc.query, nil))
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				var result struct {
+					Data struct {
+						Total int
+						Items []model.AdminSubsiteWithdrawal
+					}
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				require.Len(t, result.Data.Items, 1)
+				row := result.Data.Items[0]
+				assert.Equal(t, tc.total, result.Data.Total)
+				assert.Equal(t, orders[tc.index].ID, row.ID)
+				assert.Equal(t, orders[tc.index].UserID, row.UserID)
+				assert.Equal(t, orders[tc.index].SiteID, row.SiteID)
+				assert.Equal(t, tc.siteName, row.SiteName)
+				assert.Equal(t, tc.amount, row.Amount)
+			}
+		})
+	}
+}
+
 func TestOwnerCommissionEntriesKeepOriginalBeneficiaryAndSubsite(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	previousDB := model.DB
