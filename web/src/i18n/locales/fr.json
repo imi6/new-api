@@ -7965,6 +7965,7 @@
     "Speculative decoding acceptance rate": "Taux d’acceptation du décodage spéculatif",
     "Spend limited": "Dépenses limitées",
     "Spin for a redemption code. Each winning code can be redeemed once.": "Gagnez un code de recharge en jouant. Chaque code gagnant ne peut être utilisé qu’une fois.",
+    "Spinning…": "Tirage en cours…",
     "Spread HTTP/2 traffic across multiple reusable connections to the same upstream origin (1-8).": "Répartit le trafic HTTP/2 sur plusieurs connexions réutilisables vers la même origine amont (1-8).",
     "SQLite stores all data in a single file. Make sure that file is persisted when running in containers.": "SQLite stocke toutes les données dans un seul fichier. Assurez-vous que ce fichier est persisté lors de l'exécution dans des conteneurs.",
     "SSL/TLS": "SSL/TLS",
