@@ -7652,6 +7652,7 @@
     "Speculative decoding acceptance rate": "推测解码接受率",
     "Spend limited": "消费受限",
     "Spin for a redemption code. Each winning code can be redeemed once.": "转盘中奖后可获得兑换码，每个兑换码只能兑换一次。",
+    "Spinning…": "抽奖中…",
     "Spread HTTP/2 traffic across multiple reusable connections to the same upstream origin (1-8).": "将 HTTP/2 流量分散到同一上游源站的多条可复用连接（1-8）。",
     "Stage": "阶段",
     "Standard": "标准",
