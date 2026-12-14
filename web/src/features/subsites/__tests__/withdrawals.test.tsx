@@ -17,14 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import type { AffiliateCashConfig } from '@/features/affiliate-cash/types'
 import { api } from '@/lib/api'
 
-import type { Subsite } from '../api'
-import { SubsiteWithdrawals } from '../components/withdrawals'
+import type { AdminSubsiteWithdrawal, Subsite } from '../api'
+import {
+  AdminSubsiteWithdrawalApplications,
+  SubsiteWithdrawals,
+} from '../components/withdrawals'
+import * as verification from '../lib/use-subsite-verification'
 
 const site: Subsite = {
   id: 7,
@@ -64,6 +69,80 @@ const withdrawalConfig: AffiliateCashConfig = {
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+it('reviews a withdrawal from the cross-site list against its original site and order version', async () => {
+  const user = userEvent.setup()
+  const order: AdminSubsiteWithdrawal = {
+    id: 32,
+    site_id: 7,
+    site_name: 'First site',
+    user_id: 1001,
+    version: 1,
+    amount: '3',
+    fee: '1',
+    net_amount: '2',
+    status: 'pending',
+    network: 'tron',
+    address: 'recipient',
+    config_version: 'v1',
+    transaction_id: '',
+    reason: '',
+    created_at: 100,
+    updated_at: 100,
+    paid_at: 0,
+    cancel_fee_policy: 'refund',
+    failed_fee_policy: 'refund',
+  }
+  const items = [
+    order,
+    { ...order, id: 43, site_id: 19, site_name: 'Second site', user_id: 1002, version: 3 },
+  ]
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url.endsWith('/summary')
+        ? { pending_count: 2, completed_net_amount: '0', completed_fee: '0' }
+        : { items, total: 2, page: 1, page_size: 20 },
+    },
+  }))
+  const authorize = vi.fn(async (_site: number, _action: string, input: object) => ({
+    body: JSON.stringify(input),
+    token: 'review-proof',
+  }))
+  vi.spyOn(verification, 'useSubsiteVerification').mockReturnValue({
+    authorize,
+    isActive: false,
+    dialogProps: {
+      state: { phase: 'idle' },
+      passkeyDomains: null,
+      onCancel: vi.fn(),
+      onRetry: vi.fn(),
+      onInputChange: vi.fn(),
+      onVerify: vi.fn(),
+    },
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <AdminSubsiteWithdrawalApplications />
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole('row', { name: /Second site/ })
+  await user.click(within(row).getByRole('button', { name: 'Approve' }))
+  const dialog = await screen.findByRole('alertdialog', { name: 'Approve' })
+  await user.click(within(dialog).getByRole('button', { name: 'Approve' }))
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(authorize).toHaveBeenCalledWith(
+    19,
+    'withdrawal_review/43',
+    expect.objectContaining({ action: 'approve', expected_version: 3 })
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/admin/subsites/19/withdrawals/43',
+    JSON.stringify(authorize.mock.calls[0][2]),
+    { headers: { 'Content-Type': 'application/json', 'X-Security-Proof': 'review-proof' } }
+  )
+})
 
 it('shows effective withdrawal rules to the administrator without a withdrawal form', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(async (path) => ({
