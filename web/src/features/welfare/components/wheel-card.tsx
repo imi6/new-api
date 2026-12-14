@@ -18,8 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
 import { Gift, LoaderCircle, Ticket } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -35,6 +37,7 @@ interface WheelCardProps {
 export function WheelCard(props: WheelCardProps) {
   const { t } = useTranslation()
   const draw = useWheelDraw()
+  const [choosingChance, setChoosingChance] = useState(false)
   const noPrizePercentage = props.status.no_prize_percentage ?? 50
   const { wheel_segments, prize_labels, segment_weights } = props.status
   let segments = wheel_segments
@@ -48,7 +51,35 @@ export function WheelCard(props: WheelCardProps) {
   const canDraw =
     props.status.enabled &&
     props.status.eligible &&
-    props.status.ip_draws_remaining > 0
+    props.status.ip_draws_remaining > 0 &&
+    draw.activeChance === null &&
+    draw.result === null
+  const chances = [
+    {
+      type: 'daily',
+      label: t('Use daily chance'),
+      remaining: props.status.free_draw_available ? 1 : 0,
+      variant: 'default',
+    },
+    {
+      type: 'invite',
+      label: t('Use invitation chance'),
+      remaining: props.status.invite_draw_count,
+      variant: 'outline',
+    },
+  ] as const
+  let choiceDescription: string | undefined
+  if (props.status.reason) {
+    choiceDescription = t(props.status.reason)
+  } else if (!chances.some((chance) => chance.remaining > 0)) {
+    choiceDescription = t('No draw chances available')
+  }
+
+  function startDraw(chance: (typeof chances)[number]) {
+    if (!canDraw || chance.remaining <= 0) return
+    setChoosingChance(false)
+    void draw.spin(chance.type)
+  }
 
   return (
     <Card className='overflow-hidden border-primary/15 bg-gradient-to-br from-primary/5 via-background to-amber-500/5'>
@@ -71,7 +102,7 @@ export function WheelCard(props: WheelCardProps) {
         </div>
       </CardHeader>
       <CardContent className='grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.8fr)] lg:items-center'>
-        <div className='mx-auto w-full max-w-[25rem]'>
+        <div className='relative mx-auto w-full max-w-[25rem]'>
           <WheelGraphic
             ref={draw.wheelRef}
             segments={visibleSegments.map((label) =>
@@ -79,6 +110,40 @@ export function WheelCard(props: WheelCardProps) {
             )}
             weights={visibleWeights}
           />
+          <Dialog
+            open={choosingChance}
+            onOpenChange={setChoosingChance}
+            title={t('Choose a chance to spin')}
+            description={choiceDescription}
+            contentClassName='sm:max-w-sm'
+            trigger={
+              <Button
+                type='button'
+                variant='ghost'
+                aria-label={t('Choose a chance to spin')}
+                title={t('Choose a chance to spin')}
+                disabled={draw.activeChance !== null || draw.result !== null}
+                className='absolute inset-0 z-30 h-full w-full cursor-pointer rounded-[1.75rem] p-0 hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent'
+              />
+            }
+          >
+            <div className='grid gap-2'>
+              {chances.map((chance) => (
+                <Button
+                  key={chance.type}
+                  variant={chance.variant}
+                  disabled={!canDraw || chance.remaining <= 0}
+                  className='h-auto min-h-11 flex-wrap justify-between gap-x-3 px-4 py-2'
+                  onClick={() => startDraw(chance)}
+                >
+                  {chance.label}
+                  <span className='text-xs font-normal'>
+                    {t('Remaining chances: {{count}}', { count: chance.remaining })}
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </Dialog>
         </div>
 
         <div className='grid gap-4'>
@@ -135,37 +200,21 @@ export function WheelCard(props: WheelCardProps) {
           )}
 
           <div className='grid gap-2 sm:grid-cols-2'>
-            <Button
-              disabled={
-                !canDraw ||
-                !props.status.free_draw_available ||
-                draw.activeChance !== null
-              }
-              onClick={() => void draw.spin('daily')}
-            >
-              {draw.activeChance === 'daily' ? (
-                <LoaderCircle className='motion-safe:animate-spin' aria-hidden='true' />
-              ) : (
-                <Gift aria-hidden='true' />
-              )}
-              {draw.activeChance === 'daily' ? t('Spinning…') : t('Use daily chance')}
-            </Button>
-            <Button
-              disabled={
-                !canDraw ||
-                props.status.invite_draw_count <= 0 ||
-                draw.activeChance !== null
-              }
-              onClick={() => void draw.spin('invite')}
-              variant='outline'
-            >
-              {draw.activeChance === 'invite' ? (
-                <LoaderCircle className='motion-safe:animate-spin' aria-hidden='true' />
-              ) : (
-                <Gift aria-hidden='true' />
-              )}
-              {draw.activeChance === 'invite' ? t('Spinning…') : t('Use invitation chance')}
-            </Button>
+            {chances.map((chance) => (
+              <Button
+                key={chance.type}
+                variant={chance.variant}
+                disabled={!canDraw || chance.remaining <= 0}
+                onClick={() => startDraw(chance)}
+              >
+                {draw.activeChance === chance.type ? (
+                  <LoaderCircle className='motion-safe:animate-spin' aria-hidden='true' />
+                ) : (
+                  <Gift aria-hidden='true' />
+                )}
+                {draw.activeChance === chance.type ? t('Spinning…') : chance.label}
+              </Button>
+            ))}
           </div>
 
           {draw.result && (
