@@ -21,8 +21,24 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 export const WELFARE_WHEEL_QUERY_KEY = ['welfare', 'wheel'] as const
 
+export type WelfareDrawType = 'daily' | 'invite' | 'task' | 'seasonal'
+
+export interface WelfareSpendTier {
+  threshold_usd: string
+  draws: number
+}
+
+export interface WelfareEvent {
+  id: string
+  title: string
+  start_date: string
+  end_date: string
+  daily_draws: number
+}
+
 export interface WelfareDrawHistoryItem {
-  draw_type: 'daily' | 'invite'
+  id?: number
+  draw_type: WelfareDrawType
   prize_name: string
   prize_quota: number
   redemption_code: string
@@ -39,7 +55,18 @@ export interface WelfareWheelStatus {
   paid_recharge_quota: number
   required_recharge_quota: number
   free_draw_available: boolean
+  daily_free_limit?: number
+  daily_invite_limit?: number
+  free_draw_remaining?: number
   invite_draw_count: number
+  spend_tiers?: (WelfareSpendTier & { threshold_quota: number })[]
+  daily_spend_quota?: number
+  task_draw_remaining?: number
+  task_draw_earned?: number
+  seasonal_draw_remaining?: number
+  business_date?: string
+  events?: WelfareEvent[]
+  ip_daily_limit?: number
   ip_draws_remaining: number
   is_admin: boolean
   no_prize_percentage?: number
@@ -50,7 +77,7 @@ export interface WelfareWheelStatus {
 }
 
 export interface WelfareWheelDrawResult {
-  draw_type: 'daily' | 'invite'
+  draw_type: WelfareDrawType
   won: boolean
   prize_name: string
   prize_quota: number
@@ -77,6 +104,10 @@ interface WelfareWheelPrizeAdminInput {
   no_prize_percentage: number
   required_registration_days: number
   required_recharge_usd: string
+  daily_free_limit: number
+  daily_invite_limit: number
+  spend_tiers?: WelfareSpendTier[]
+  events?: WelfareEvent[]
   prizes: WelfareWheelPrizeInput[]
 }
 
