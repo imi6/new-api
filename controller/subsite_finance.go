@@ -114,6 +114,24 @@ func ListSubsiteWithdrawals(c *gin.Context) {
 	common.ApiSuccess(c, page)
 }
 
+func AdminListSubsiteWithdrawals(c *gin.Context) {
+	page := affiliateCashPage(c)
+	if err := model.ListAllSubsiteWithdrawals(c.Request.Context(), c.Query("status"), page); err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, page)
+}
+
+func AdminGetSubsiteWithdrawalSummary(c *gin.Context) {
+	summary, err := model.GetSubsiteWithdrawalSummary(c.Request.Context())
+	if err != nil {
+		subsiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, summary)
+}
+
 func PreviewSubsiteWithdrawal(c *gin.Context) {
 	siteID := subsiteParam(c, "id")
 	if siteID == 0 {
