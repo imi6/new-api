@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -29,6 +30,18 @@ func GetAllRedemptions(c *gin.Context) {
 func SearchRedemptions(c *gin.Context) {
 	keyword := c.Query("keyword")
 	status := c.Query("status")
+	if c.Request.Method == http.MethodPost {
+		var request struct {
+			Keyword string `json:"keyword"`
+			Status  string `json:"status"`
+		}
+		if err := c.ShouldBindJSON(&request); err != nil {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		keyword = strings.TrimSpace(request.Keyword)
+		status = request.Status
+	}
 	pageInfo := common.GetPageQuery(c)
 	redemptions, total, err := model.SearchRedemptions(keyword, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {

@@ -21,14 +21,16 @@ import (
 
 const (
 	welfareWheelPrizePrefix              = "转盘奖品:"
-	welfareWheelRequiredDays             = 7
-	welfareWheelRequiredRecharge         = 300
+	welfareWheelDefaultRegistrationDays  = 7
+	welfareWheelDefaultRechargeUSD       = "300"
+	welfareWheelInviteeRequiredDays      = 7
 	welfareWheelIPDailyLimit             = 2
 	welfareWheelDefaultNoPrizePercentage = 50
 	welfareWheelDrawDaily                = "daily"
 	welfareWheelDrawInvite               = "invite"
 	welfareWheelPrizeOptionKey           = "welfare_wheel.prizes"
 	welfareWheelNoPrizeOptionKey         = "welfare_wheel.no_prize_percentage"
+	welfareWheelEligibilityOptionKey     = "welfare_wheel.eligibility"
 )
 
 type WelfareWheelDraw struct {
@@ -116,8 +118,21 @@ type WelfareWheelPrizeAdminItem struct {
 }
 
 type WelfareWheelPrizeAdminConfig struct {
+	WelfareWheelEligibilitySettings
 	NoPrizePercentage int                          `json:"no_prize_percentage"`
 	Prizes            []WelfareWheelPrizeAdminItem `json:"prizes"`
+}
+
+type WelfareWheelEligibilitySettings struct {
+	RequiredRegistrationDays int    `json:"required_registration_days"`
+	RequiredRechargeUSD      string `json:"required_recharge_usd"`
+}
+
+type welfareWheelConfiguration struct {
+	eligibility       WelfareWheelEligibilitySettings
+	prizes            []WelfareWheelPrizeSetting
+	prizesConfigured  bool
+	noPrizePercentage int
 }
 
 func validateWelfareWheelPrizeSettings(settings []WelfareWheelPrizeSetting) ([]WelfareWheelPrizeSetting, error) {
@@ -155,45 +170,54 @@ func validateWelfareWheelPrizeSettings(settings []WelfareWheelPrizeSetting) ([]W
 	return normalized, nil
 }
 
-func getWelfareWheelPrizeConfiguration(tx *gorm.DB) ([]WelfareWheelPrizeSetting, bool, int, error) {
+func getWelfareWheelConfiguration(tx *gorm.DB) (welfareWheelConfiguration, error) {
+	config := welfareWheelConfiguration{
+		eligibility: WelfareWheelEligibilitySettings{
+			RequiredRegistrationDays: welfareWheelDefaultRegistrationDays,
+			RequiredRechargeUSD:      welfareWheelDefaultRechargeUSD,
+		},
+		noPrizePercentage: welfareWheelDefaultNoPrizePercentage,
+	}
 	var options []Option
 	if err := tx.Where(commonKeyCol+" IN ?", []string{
+		welfareWheelEligibilityOptionKey,
 		welfareWheelNoPrizeOptionKey,
 		welfareWheelPrizeOptionKey,
 	}).Order(commonKeyCol + " ASC").Find(&options).Error; err != nil {
-		return nil, false, 0, err
+		return config, err
 	}
 
-	settings := []WelfareWheelPrizeSetting(nil)
-	configured := false
-	noPrizePercentage := welfareWheelDefaultNoPrizePercentage
 	for _, option := range options {
 		switch option.Key {
 		case welfareWheelPrizeOptionKey:
-			if err := common.UnmarshalJsonStr(option.Value, &settings); err != nil {
-				return nil, false, 0, err
+			if err := common.UnmarshalJsonStr(option.Value, &config.prizes); err != nil {
+				return config, err
 			}
-			configured = true
+			config.prizesConfigured = true
 		case welfareWheelNoPrizeOptionKey:
-			if err := common.UnmarshalJsonStr(option.Value, &noPrizePercentage); err != nil {
-				return nil, false, 0, err
+			if err := common.UnmarshalJsonStr(option.Value, &config.noPrizePercentage); err != nil {
+				return config, err
+			}
+		case welfareWheelEligibilityOptionKey:
+			if err := common.UnmarshalJsonStr(option.Value, &config.eligibility); err != nil {
+				return config, err
 			}
 		}
 	}
-	if noPrizePercentage < 0 || noPrizePercentage > 100 {
-		return nil, false, 0, common.NewMessage("No-prize probability must be between 0 and 100")
+	if config.noPrizePercentage < 0 || config.noPrizePercentage > 100 {
+		return config, common.NewMessage("No-prize probability must be between 0 and 100")
 	}
-	if configured {
+	if config.prizesConfigured {
 		var err error
-		settings, err = validateWelfareWheelPrizeSettings(settings)
+		config.prizes, err = validateWelfareWheelPrizeSettings(config.prizes)
 		if err != nil {
-			return nil, false, 0, err
+			return config, err
 		}
 	}
-	return settings, configured, noPrizePercentage, nil
+	return config, nil
 }
 
-func SaveWelfareWheelPrizeConfiguration(noPrizePercentage int, prizes []WelfareWheelPrizeInput) error {
+func SaveWelfareWheelPrizeConfiguration(noPrizePercentage int, prizes []WelfareWheelPrizeInput, requiredDays *int, requiredRechargeUSD *string) error {
 	if noPrizePercentage < 0 || noPrizePercentage > 100 {
 		return common.NewMessage("No-prize probability must be between 0 and 100")
 	}
@@ -219,18 +243,28 @@ func SaveWelfareWheelPrizeConfiguration(noPrizePercentage int, prizes []WelfareW
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
 		options := []Option{
+			{Key: welfareWheelEligibilityOptionKey, Value: "{}"},
 			{Key: welfareWheelNoPrizeOptionKey, Value: "50"},
 			{Key: welfareWheelPrizeOptionKey, Value: "[]"},
 		}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&options).Error; err != nil {
 			return err
 		}
-		var percentageOption Option
-		if err := lockForUpdate(tx).Where(commonKeyCol+" = ?", welfareWheelNoPrizeOptionKey).First(&percentageOption).Error; err != nil {
+		config, err := getWelfareWheelConfiguration(lockForUpdate(tx))
+		if err != nil {
 			return err
 		}
-		var prizeOption Option
-		if err := lockForUpdate(tx).Where(commonKeyCol+" = ?", welfareWheelPrizeOptionKey).First(&prizeOption).Error; err != nil {
+		if requiredDays != nil {
+			config.eligibility.RequiredRegistrationDays = *requiredDays
+		}
+		if requiredRechargeUSD != nil {
+			config.eligibility.RequiredRechargeUSD = strings.TrimSpace(*requiredRechargeUSD)
+		}
+		if _, err := config.eligibility.requiredRechargeQuota(); err != nil {
+			return err
+		}
+		encodedEligibility, err := common.Marshal(config.eligibility)
+		if err != nil {
 			return err
 		}
 		now := common.GetTimestamp()
@@ -253,10 +287,13 @@ func SaveWelfareWheelPrizeConfiguration(noPrizePercentage int, prizes []WelfareW
 		if err := replaceWelfareWheelManualStock(tx, manualCodes); err != nil {
 			return err
 		}
-		if err := tx.Model(&percentageOption).Update("value", string(encodedPercentage)).Error; err != nil {
+		if err := tx.Model(&Option{Key: welfareWheelEligibilityOptionKey}).Update("value", string(encodedEligibility)).Error; err != nil {
 			return err
 		}
-		return tx.Model(&prizeOption).Update("value", string(encodedPrizes)).Error
+		if err := tx.Model(&Option{Key: welfareWheelNoPrizeOptionKey}).Update("value", string(encodedPercentage)).Error; err != nil {
+			return err
+		}
+		return tx.Model(&Option{Key: welfareWheelPrizeOptionKey}).Update("value", string(encodedPrizes)).Error
 	})
 }
 
@@ -291,17 +328,17 @@ func welfarePrizeSelection(stock welfareWheelStock, settings []WelfareWheelPrize
 }
 
 func GetWelfareWheelPrizeAdminConfig() (*WelfareWheelPrizeAdminConfig, error) {
-	settings, configured, noPrizePercentage, err := getWelfareWheelPrizeConfiguration(DB)
+	config, err := getWelfareWheelConfiguration(DB)
 	if err != nil {
 		return nil, err
 	}
-	stock, err := loadWelfareWheelStock(DB, common.GetTimestamp(), settings, true)
+	stock, err := loadWelfareWheelStock(DB, common.GetTimestamp(), config.prizes, true)
 	if err != nil {
 		return nil, err
 	}
-	items := make([]WelfareWheelPrizeAdminItem, 0, len(settings)+len(stock))
-	configuredNames := make(map[string]struct{}, len(settings))
-	for _, item := range settings {
+	items := make([]WelfareWheelPrizeAdminItem, 0, len(config.prizes)+len(stock))
+	configuredNames := make(map[string]struct{}, len(config.prizes))
+	for _, item := range config.prizes {
 		configuredNames[item.Name] = struct{}{}
 		items = append(items, stock[item.Name].adminItem(item))
 	}
@@ -310,25 +347,44 @@ func GetWelfareWheelPrizeAdminConfig() (*WelfareWheelPrizeAdminConfig, error) {
 			continue
 		}
 		items = append(items, codes.adminItem(WelfareWheelPrizeSetting{
-			Name: label, Weight: 1, Enabled: !configured,
+			Name: label, Weight: 1, Enabled: !config.prizesConfigured,
 		}))
 	}
 	slices.SortFunc(items, func(left, right WelfareWheelPrizeAdminItem) int {
 		return strings.Compare(left.Name, right.Name)
 	})
 	return &WelfareWheelPrizeAdminConfig{
-		NoPrizePercentage: noPrizePercentage,
-		Prizes:            items,
+		WelfareWheelEligibilitySettings: config.eligibility,
+		NoPrizePercentage:               config.noPrizePercentage,
+		Prizes:                          items,
 	}, nil
 }
 
-func welfareRequiredRechargeQuota() (int, error) {
+func (settings WelfareWheelEligibilitySettings) requiredRechargeQuota() (int, error) {
+	if settings.RequiredRegistrationDays < 0 || settings.RequiredRegistrationDays > 36500 {
+		return 0, common.NewMessage("Registration days must be between 0 and 36500")
+	}
+	input := settings.RequiredRechargeUSD
+	if len(input) > 32 || strings.ContainsFunc(input, func(r rune) bool {
+		return (r < '0' || r > '9') && r != '.'
+	}) {
+		return 0, common.NewMessage("Enter a non-negative USD amount with up to two decimal places")
+	}
+	amount, err := decimal.NewFromString(input)
+	if err != nil || amount.Exponent() < -2 {
+		return 0, common.NewMessage("Enter a non-negative USD amount with up to two decimal places")
+	}
+	if amount.IsZero() {
+		return 0, nil
+	}
 	if common.QuotaPerUnit <= 0 || math.IsInf(common.QuotaPerUnit, 0) || math.IsNaN(common.QuotaPerUnit) {
 		return 0, errors.New("invalid quota conversion setting")
 	}
-	return common.WalletQuotaFromDecimalStrict(
-		decimal.NewFromInt(welfareWheelRequiredRecharge).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-	)
+	quota, err := common.WalletQuotaFromDecimalStrict(amount.Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
+	if err != nil {
+		return 0, common.NewMessage("The paid top-up threshold is too large")
+	}
+	return max(quota, 1), nil
 }
 
 func welfarePrizeLabel(name string) string {
@@ -409,7 +465,7 @@ func welfareEligibleInvitees(tx *gorm.DB, userID int, now time.Time) *gorm.DB {
 	usedInvites := tx.Model(&WelfareWheelDraw{}).Select("invitee_id").Where("draw_type = ?", welfareWheelDrawInvite)
 	return tx.Model(&User{}).
 		Where("inviter_id = ? AND id <> ? AND home_site_id = 0 AND status = ?", userID, userID, common.UserStatusEnabled).
-		Where("created_at > 0 AND created_at < ? AND paid_quota_consumed > 0", now.Add(-time.Duration(welfareWheelRequiredDays)*24*time.Hour).Unix()).
+		Where("created_at > 0 AND created_at < ? AND paid_quota_consumed > 0", now.Add(-time.Duration(welfareWheelInviteeRequiredDays)*24*time.Hour).Unix()).
 		Where("id NOT IN (?)", usedInvites)
 }
 
@@ -421,7 +477,7 @@ func welfareInviteDrawCount(tx *gorm.DB, userID int, now time.Time) (int, error)
 
 func welfareAccountAgeDays(createdAt int64, now time.Time) int {
 	if createdAt <= 0 {
-		return welfareWheelRequiredDays
+		return 0
 	}
 	days := int(now.Sub(time.Unix(createdAt, 0)).Hours() / 24)
 	return max(days, 0)
@@ -431,27 +487,30 @@ func welfarePaidRechargeTotal(tx *gorm.DB, userID int) (int, error) {
 	return subsiteApplicationRechargeTotal(tx, userID)
 }
 
-func welfareEligibility(user *User, requestSiteID, paidRechargeQuota, requiredRechargeQuota int, hasPrizes bool, now time.Time) (bool, string, int) {
+func welfareEligibility(user *User, requestSiteID, paidRechargeQuota, requiredRechargeQuota, requiredDays int, hasPrizes bool, now time.Time) (bool, string) {
 	if requestSiteID != 0 || user.HomeSiteID != 0 {
-		return false, "This activity is available to main-site accounts only", welfareAccountAgeDays(user.CreatedAt, now)
+		return false, "This activity is available to main-site accounts only"
 	}
 	if !hasPrizes {
-		return false, "The welfare wheel is waiting for prize codes", welfareAccountAgeDays(user.CreatedAt, now)
+		return false, "The welfare wheel is waiting for prize codes"
 	}
-	registrationDays := welfareAccountAgeDays(user.CreatedAt, now)
-	if user.CreatedAt <= 0 || now.Sub(time.Unix(user.CreatedAt, 0)) <= time.Duration(welfareWheelRequiredDays)*24*time.Hour {
-		return false, "Your account must be registered for more than 7 days to participate", registrationDays
+	if requiredDays > 0 && (user.CreatedAt <= 0 || now.Sub(time.Unix(user.CreatedAt, 0)) <= time.Duration(requiredDays)*24*time.Hour) {
+		return false, "Your account does not meet the minimum registration age"
 	}
-	if paidRechargeQuota <= requiredRechargeQuota {
-		return false, "Make successful payments totaling more than $300 to participate", registrationDays
+	if requiredRechargeQuota > 0 && paidRechargeQuota <= requiredRechargeQuota {
+		return false, "Your paid top-ups do not meet the minimum amount"
 	}
-	return true, "", registrationDays
+	return true, ""
 }
 
 func GetWelfareWheelStatus(userID, requestSiteID int, clientIP string) (*WelfareWheelStatus, error) {
 	now := time.Now()
 	date := CheckinBusinessDate(now)
-	requiredRechargeQuota, err := welfareRequiredRechargeQuota()
+	config, err := getWelfareWheelConfiguration(DB)
+	if err != nil {
+		return nil, err
+	}
+	requiredRechargeQuota, err := config.eligibility.requiredRechargeQuota()
 	if err != nil {
 		return nil, err
 	}
@@ -460,7 +519,8 @@ func GetWelfareWheelStatus(userID, requestSiteID int, clientIP string) (*Welfare
 		return nil, err
 	}
 	status := &WelfareWheelStatus{
-		RequiredRegistrationDays: welfareWheelRequiredDays,
+		RegistrationDays:         welfareAccountAgeDays(user.CreatedAt, now),
+		RequiredRegistrationDays: config.eligibility.RequiredRegistrationDays,
 		RequiredRechargeQuota:    requiredRechargeQuota,
 		FreeDrawAvailable:        false,
 		IsAdmin:                  user.Role >= common.RoleAdminUser,
@@ -472,20 +532,16 @@ func GetWelfareWheelStatus(userID, requestSiteID int, clientIP string) (*Welfare
 		return nil, err
 	}
 	status.PaidRechargeQuota = paidRechargeQuota
-	prizeSettings, configured, noPrizePercentage, err := getWelfareWheelPrizeConfiguration(DB)
+	stock, err := loadWelfareWheelStock(DB, now.Unix(), config.prizes, false)
 	if err != nil {
 		return nil, err
 	}
-	stock, err := loadWelfareWheelStock(DB, now.Unix(), prizeSettings, false)
-	if err != nil {
-		return nil, err
-	}
-	status.NoPrizePercentage = noPrizePercentage
+	status.NoPrizePercentage = config.noPrizePercentage
 	var prizeWeights map[string]int
-	status.PrizeLabels, prizeWeights = welfarePrizeSelection(stock, prizeSettings, configured)
+	status.PrizeLabels, prizeWeights = welfarePrizeSelection(stock, config.prizes, config.prizesConfigured)
 	status.WheelSegments, status.SegmentWeights = welfareWheelSegments(status.PrizeLabels, prizeWeights, status.NoPrizePercentage)
 	status.Enabled = len(status.PrizeLabels) > 0 && requestSiteID == 0 && user.HomeSiteID == 0
-	status.Eligible, status.Reason, status.RegistrationDays = welfareEligibility(&user, requestSiteID, paidRechargeQuota, requiredRechargeQuota, status.Enabled, now)
+	status.Eligible, status.Reason = welfareEligibility(&user, requestSiteID, paidRechargeQuota, requiredRechargeQuota, status.RequiredRegistrationDays, status.Enabled, now)
 
 	identityHashes := welfareDailyIdentityHashes(user.Id, user.Email)
 	var used int64
@@ -711,16 +767,16 @@ func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*
 	if ipHash == "" {
 		return nil, common.NewMessage("The welfare wheel is currently unavailable")
 	}
-	requiredRechargeQuota, err := welfareRequiredRechargeQuota()
-	if err != nil {
-		return nil, err
-	}
 	now := time.Now()
 	date := CheckinBusinessDate(now)
 	result := &WelfareWheelResult{DrawType: drawType}
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		// 与奖项保存按同一顺序锁定配置，避免使用正在调整的库存。
-		prizeSettings, configured, noPrizePercentage, err := getWelfareWheelPrizeConfiguration(lockForUpdate(tx))
+		config, err := getWelfareWheelConfiguration(lockForUpdate(tx))
+		if err != nil {
+			return err
+		}
+		requiredRechargeQuota, err := config.eligibility.requiredRechargeQuota()
 		if err != nil {
 			return err
 		}
@@ -735,19 +791,23 @@ func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*
 			Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&user).Error; err != nil {
 			return common.NewMessage("The welfare wheel is currently unavailable")
 		}
-		paidRechargeQuota, err := welfarePaidRechargeTotal(tx, userID)
+		var paidRechargeQuota int
+		if requiredRechargeQuota > 0 {
+			paidRechargeQuota, err = welfarePaidRechargeTotal(tx, userID)
+			if err != nil {
+				return err
+			}
+		}
+		stock, err := loadWelfareWheelStock(tx, now.Unix(), config.prizes, false)
 		if err != nil {
 			return err
 		}
-		stock, err := loadWelfareWheelStock(tx, now.Unix(), prizeSettings, false)
-		if err != nil {
-			return err
-		}
-		labels, prizeWeights := welfarePrizeSelection(stock, prizeSettings, configured)
-		eligible, reason, _ := welfareEligibility(&user, requestSiteID, paidRechargeQuota, requiredRechargeQuota, len(labels) > 0, now)
+		labels, prizeWeights := welfarePrizeSelection(stock, config.prizes, config.prizesConfigured)
+		eligible, reason := welfareEligibility(&user, requestSiteID, paidRechargeQuota, requiredRechargeQuota, config.eligibility.RequiredRegistrationDays, len(labels) > 0, now)
 		if !eligible {
 			return common.NewMessage(reason)
 		}
+		noPrizePercentage := config.noPrizePercentage
 		if drawType == welfareWheelDrawDaily {
 			identityHashes := welfareDailyIdentityHashes(user.Id, user.Email)
 			if err := lockWelfareDailyIdentities(tx, date, identityHashes); err != nil {
