@@ -23,7 +23,7 @@ func TestSearchRedemptionsFiltersAndPaginates(t *testing.T) {
 		{Id: 2, Name: "alpha-future", Key: "00000000000000000000000000000002", Status: common.RedemptionCodeStatusEnabled, ExpiredTime: now + 3600},
 		{Id: 3, Name: "alpha-expired", Key: "00000000000000000000000000000003", Status: common.RedemptionCodeStatusEnabled, ExpiredTime: now - 10},
 		{Id: 4, Name: "beta-disabled", Key: "00000000000000000000000000000004", Status: common.RedemptionCodeStatusDisabled, ExpiredTime: 0},
-		{Id: 5, Name: "beta-used", Key: "00000000000000000000000000000005", Status: common.RedemptionCodeStatusUsed, ExpiredTime: 0},
+		{Id: 5, Name: "beta-used", Key: "0000000000000000000000000000000a", Status: common.RedemptionCodeStatusUsed, ExpiredTime: 0},
 	}
 	require.NoError(t, DB.Create(&redemptions).Error)
 
@@ -48,6 +48,34 @@ func TestSearchRedemptionsFiltersAndPaginates(t *testing.T) {
 			num:       10,
 			wantTotal: 3,
 			wantIds:   []int{3, 2, 1},
+		},
+		{
+			name:      "keyword matches ID",
+			keyword:   "2",
+			num:       10,
+			wantTotal: 1,
+			wantIds:   []int{2},
+		},
+		{
+			name:      "keyword matches complete code",
+			keyword:   redemptions[4].Key,
+			status:    "3",
+			num:       10,
+			wantTotal: 1,
+			wantIds:   []int{5},
+		},
+		{
+			name:    "code match honors status filter",
+			keyword: redemptions[4].Key,
+			status:  "1",
+			num:     10,
+			wantIds: []int{},
+		},
+		{
+			name:    "code prefix does not match",
+			keyword: "0000000000000000000000000000000",
+			num:     10,
+			wantIds: []int{},
 		},
 		{
 			name:      "enabled status excludes expired rows",
