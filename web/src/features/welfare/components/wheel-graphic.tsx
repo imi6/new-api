@@ -17,12 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Sparkles } from 'lucide-react'
+import type { Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 
 interface WheelGraphicProps {
   segments: string[]
   weights: number[]
-  rotation: number
+  ref: Ref<SVGSVGElement>
 }
 
 const PRIZE_COLORS = [
@@ -75,12 +76,12 @@ export function WheelGraphic(props: WheelGraphicProps) {
       <div className='absolute inset-[5%] rounded-full border-[3px] border-fuchsia-200/70 shadow-[0_0_22px_rgba(251,207,232,0.65),inset_0_0_18px_rgba(251,207,232,0.4)]' />
 
       <svg
+        ref={props.ref}
         aria-label={t('Lucky wheel with {{count}} prize sections', {
           count: props.segments.length,
         })}
-        className='relative z-10 size-full overflow-visible transition-transform duration-[6500ms] ease-[cubic-bezier(0.12,0.72,0.08,1)] motion-reduce:transition-none'
+        className='relative z-10 size-full origin-center overflow-visible'
         role='img'
-        style={{ transform: `rotate(${props.rotation}deg)` }}
         viewBox='0 0 400 400'
       >
         <defs>
@@ -129,13 +130,17 @@ export function WheelGraphic(props: WheelGraphicProps) {
           const fontSize = Math.max(9, Math.min(15, 88 / labelLength))
 
           return (
-            <g key={`${index}-${label}`}>
-              <path
-                d={createSectorPath(startAngle, endAngle)}
-                fill={fill}
-                stroke='#f97316'
-                strokeWidth='3'
-              />
+            <g key={`${startAngle}-${label}`}>
+              {props.weights[index] === totalWeight ? (
+                <circle cx='200' cy='200' r='168' fill={fill} stroke='#f97316' strokeWidth='3' />
+              ) : (
+                <path
+                  d={createSectorPath(startAngle, endAngle)}
+                  fill={fill}
+                  stroke='#f97316'
+                  strokeWidth='3'
+                />
+              )}
               <text
                 dominantBaseline='middle'
                 fill={isEmpty ? '#9a3412' : '#fff'}

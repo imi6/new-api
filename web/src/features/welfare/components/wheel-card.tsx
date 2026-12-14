@@ -16,24 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Gift, LoaderCircle, Ticket } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { CopyButton } from '@/components/copy-button'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { drawWelfareWheel, WELFARE_WHEEL_QUERY_KEY } from '@/features/welfare/api'
-import type {
-  WelfareWheelDrawResult,
-  WelfareWheelStatus,
-} from '@/features/welfare/api'
+import type { WelfareWheelStatus } from '@/features/welfare/api'
 import { WheelGraphic } from '@/features/welfare/components/wheel-graphic'
-import { handleServerError } from '@/lib/handle-server-error'
-import { formatQuota } from '@/lib/format'
+import { WheelResultDialog } from '@/features/welfare/components/wheel-result-dialog'
+import { useWheelDraw, wheelSegmentWeights } from '@/features/welfare/use-wheel-draw'
 
 interface WheelCardProps {
   status: WelfareWheelStatus
@@ -41,108 +34,21 @@ interface WheelCardProps {
 
 export function WheelCard(props: WheelCardProps) {
   const { t } = useTranslation()
-  const queryClient = useQueryClient()
+  const draw = useWheelDraw()
   const noPrizePercentage = props.status.no_prize_percentage ?? 50
-  const [segments, setSegments] = useState<string[]>([])
-  const [rotation, setRotation] = useState(0)
-  const [isSpinning, setIsSpinning] = useState(false)
-  const [result, setResult] = useState<WelfareWheelDrawResult | null>(null)
-  const spinTimeout = useRef<number | null>(null)
-
-  useEffect(() => {
-    return () => {
-      if (spinTimeout.current !== null) {
-        window.clearTimeout(spinTimeout.current)
-      }
-    }
-  }, [])
-
-  const drawMutation = useMutation({
-    mutationFn: drawWelfareWheel,
-    onSuccess: (drawResult) => {
-      setIsSpinning(true)
-      if (spinTimeout.current !== null) {
-        window.clearTimeout(spinTimeout.current)
-      }
-      spinTimeout.current = window.setTimeout(
-        () => {
-          setIsSpinning(false)
-          spinTimeout.current = null
-        },
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 6500
-      )
-
-      const nextSegments = drawResult.segments?.length
-        ? drawResult.segments.map((segment) =>
-            segment === 'No prize' ? t('No prize') : segment
-          )
-        : [t('No prize')]
-      const nextWeights =
-        drawResult.segment_weights?.length === nextSegments.length
-          ? drawResult.segment_weights
-          : nextSegments.map(() => 1)
-      const normalizedResult = {
-        ...drawResult,
-        segment_weights: nextWeights,
-      }
-      setSegments(nextSegments)
-      setResult(normalizedResult)
-
-      const totalWeight = nextWeights.reduce(
-        (total, weight) => total + weight,
-        0
-      )
-      const weightBefore = nextWeights
-        .slice(0, drawResult.segment_index)
-        .reduce((total, weight) => total + weight, 0)
-      const selectedWeight = nextWeights[drawResult.segment_index]
-      const targetAngle =
-        360 - ((weightBefore + selectedWeight / 2) * 360) / totalWeight
-      setRotation((currentRotation) => {
-        const currentAngle = ((currentRotation % 360) + 360) % 360
-        const alignment = (targetAngle - currentAngle + 360) % 360
-        return currentRotation + 6 * 360 + alignment
-      })
-
-      void queryClient.invalidateQueries({ queryKey: WELFARE_WHEEL_QUERY_KEY })
-    },
-    onError: (error) => {
-      void queryClient.invalidateQueries({ queryKey: WELFARE_WHEEL_QUERY_KEY })
-      handleServerError(error, t('Failed to spin the wheel'))
-    },
-  })
-
-  const visibleSegments = useMemo(() => {
-    if (segments.length > 0) return segments
-    if (props.status.wheel_segments?.length > 0) {
-      return props.status.wheel_segments.map((segment) =>
-        segment === 'No prize' ? t('No prize') : segment
-      )
-    }
-    if (props.status.prize_labels.length > 0) {
-      return [
-        ...props.status.prize_labels.map(() => t('No prize')),
-        ...props.status.prize_labels,
-      ]
-    }
-    return [t('No prize'), t('Prize pool is being prepared')]
-  }, [props.status.wheel_segments, segments, t])
-  const visibleWeights = useMemo(() => {
-    if (segments.length > 0 && result) return result.segment_weights
-    if (props.status.segment_weights?.length === visibleSegments.length) {
-      return props.status.segment_weights
-    }
-    return visibleSegments.map(() => 1)
-  }, [props.status.segment_weights, result, segments.length, visibleSegments])
+  const { wheel_segments, prize_labels, segment_weights } = props.status
+  let segments = wheel_segments
+  if (!segments?.length) {
+    segments = prize_labels.length
+      ? [...prize_labels.map(() => 'No prize'), ...prize_labels]
+      : ['No prize', t('Prize pool is being prepared')]
+  }
+  const visibleSegments = draw.layout?.segments ?? segments
+  const visibleWeights = draw.layout?.weights ?? wheelSegmentWeights(segments, segment_weights)
   const canDraw =
     props.status.enabled &&
     props.status.eligible &&
     props.status.ip_draws_remaining > 0
-
-  function handleDraw(type: WelfareWheelDrawResult['draw_type']) {
-    setResult(null)
-    drawMutation.mutate(type)
-  }
 
   return (
     <Card className='overflow-hidden border-primary/15 bg-gradient-to-br from-primary/5 via-background to-amber-500/5'>
@@ -167,9 +73,11 @@ export function WheelCard(props: WheelCardProps) {
       <CardContent className='grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.8fr)] lg:items-center'>
         <div className='mx-auto w-full max-w-[25rem]'>
           <WheelGraphic
-            segments={visibleSegments}
+            ref={draw.wheelRef}
+            segments={visibleSegments.map((label) =>
+              label === 'No prize' ? t('No prize') : label
+            )}
             weights={visibleWeights}
-            rotation={rotation}
           />
         </div>
 
@@ -216,11 +124,11 @@ export function WheelCard(props: WheelCardProps) {
                 )}
               </p>
               <div className='mt-3 flex flex-wrap gap-2'>
-                <Button asChild size='sm'>
-                  <Link to='/welfare-prizes'>{t('Configure wheel prizes')}</Link>
+                <Button size='sm' render={<Link to='/welfare-prizes' />}>
+                  {t('Configure wheel prizes')}
                 </Button>
-                <Button asChild size='sm' variant='outline'>
-                  <Link to='/redemption-codes'>{t('Manage redemption codes')}</Link>
+                <Button size='sm' variant='outline' render={<Link to='/redemption-codes' />}>
+                  {t('Manage redemption codes')}
                 </Button>
               </div>
             </div>
@@ -231,71 +139,37 @@ export function WheelCard(props: WheelCardProps) {
               disabled={
                 !canDraw ||
                 !props.status.free_draw_available ||
-                isSpinning ||
-                drawMutation.isPending
+                draw.activeChance !== null
               }
-              onClick={() => handleDraw('daily')}
+              onClick={() => void draw.spin('daily')}
             >
-              {drawMutation.isPending ? (
-                <LoaderCircle className='animate-spin' aria-hidden='true' />
+              {draw.activeChance === 'daily' ? (
+                <LoaderCircle className='motion-safe:animate-spin' aria-hidden='true' />
               ) : (
                 <Gift aria-hidden='true' />
               )}
-              {t('Use daily chance')}
+              {draw.activeChance === 'daily' ? t('Spinning…') : t('Use daily chance')}
             </Button>
             <Button
               disabled={
                 !canDraw ||
                 props.status.invite_draw_count <= 0 ||
-                isSpinning ||
-                drawMutation.isPending
+                draw.activeChance !== null
               }
-              onClick={() => handleDraw('invite')}
+              onClick={() => void draw.spin('invite')}
               variant='outline'
             >
-              {drawMutation.isPending ? (
-                <LoaderCircle className='animate-spin' aria-hidden='true' />
+              {draw.activeChance === 'invite' ? (
+                <LoaderCircle className='motion-safe:animate-spin' aria-hidden='true' />
               ) : (
                 <Gift aria-hidden='true' />
               )}
-              {t('Use invitation chance')}
+              {draw.activeChance === 'invite' ? t('Spinning…') : t('Use invitation chance')}
             </Button>
           </div>
 
-          {result && (
-            <div
-              aria-live='polite'
-              className='rounded-xl border border-primary/20 bg-background p-4'
-            >
-              <div className='font-semibold'>
-                {result.won ? t('You won {{prize}}', { prize: result.prize_name }) : t('No prize this time')}
-              </div>
-              {result.won && (
-                <div className='mt-2 flex flex-wrap items-center gap-2'>
-                  <code className='min-w-0 max-w-full break-all rounded bg-muted px-2 py-1 text-sm'>
-                    {result.redemption_code}
-                  </code>
-                  <CopyButton
-                    aria-label={t('Copy redemption code')}
-                    value={result.redemption_code}
-                    variant='outline'
-                    size='sm'
-                  >
-                    {t('Copy code')}
-                  </CopyButton>
-                  {result.prize_quota > 0 && (
-                    <Button asChild size='sm' variant='ghost'>
-                      <Link to='/wallet'>{t('Go to wallet to redeem')}</Link>
-                    </Button>
-                  )}
-                </div>
-              )}
-              {result.won && result.prize_quota > 0 && (
-                <p className='mt-2 text-xs text-muted-foreground'>
-                  {t('Prize value')}: {formatQuota(result.prize_quota)}
-                </p>
-              )}
-            </div>
+          {draw.result && (
+            <WheelResultDialog result={draw.result} onClose={draw.closeResult} />
           )}
         </div>
       </CardContent>
