@@ -237,6 +237,21 @@ export type SubsitePage<T> = {
   page_size: number
 }
 export type PageParams = { p: number; page_size: number }
+type AdminWithdrawalParams = PageParams & {
+  status?: AffiliateWithdrawal['status']
+}
+export type SubsiteWithdrawal = AffiliateWithdrawal & {
+  site_id: number
+  site_name?: string
+}
+export type AdminSubsiteWithdrawal = SubsiteWithdrawal & {
+  site_name: string
+}
+type AdminWithdrawalSummary = {
+  pending_count: number
+  completed_net_amount: string
+  completed_fee: string
+}
 type AdminSubsiteUserParams = PageParams & { keyword: string }
 type SubsiteOrderParams = PageParams & {
   order_no?: string
@@ -609,6 +624,9 @@ export const subsiteKeys = {
     ['subsites', 'admin', 'sites', params] as const,
   adminApplications: (params: PageParams) =>
     ['subsites', 'admin', 'applications', params] as const,
+  adminWithdrawals: (params: AdminWithdrawalParams) =>
+    ['subsites', 'admin', 'withdrawals', params] as const,
+  adminWithdrawalSummary: ['subsites', 'admin', 'withdrawals', 'summary'] as const,
   adminSite: (id: number) => ['subsites', 'admin', 'detail', id] as const,
   adminUsers: (id: number, params: AdminSubsiteUserParams) =>
     ['subsites', 'admin', id, 'users', params] as const,
@@ -821,7 +839,7 @@ export const subsites = {
     params: PageParams,
     signal: AbortSignal
   ) =>
-    read<SubsitePage<AffiliateWithdrawal>>(
+    read<SubsitePage<SubsiteWithdrawal>>(
       api.get(`${admin ? `${adminPath}/${id}` : ownerPath(id)}/withdrawals`, {
         signal,
         params,
@@ -1148,6 +1166,14 @@ export const subsites = {
   adminApplications: (params: PageParams, signal: AbortSignal) =>
     read<SubsitePage<SubsiteApplication>>(
       api.get(`${adminPath}/applications`, { signal, params })
+    ),
+  adminWithdrawals: (params: AdminWithdrawalParams, signal: AbortSignal) =>
+    read<SubsitePage<AdminSubsiteWithdrawal>>(
+      api.get(`${adminPath}/withdrawals`, { signal, params })
+    ),
+  adminWithdrawalSummary: (signal: AbortSignal) =>
+    read<AdminWithdrawalSummary>(
+      api.get(`${adminPath}/withdrawals/summary`, { signal })
     ),
   reviewApplication: (id: number, proof: SubsiteProof) =>
     read(

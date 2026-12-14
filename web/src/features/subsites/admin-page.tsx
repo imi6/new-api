@@ -46,6 +46,7 @@ import { ApplicationReview } from './components/application-review'
 import { CreateSubsiteForm } from './components/site-identity-form'
 import { SubsiteStatusBadge } from './components/status-badge'
 import { SubsiteTable } from './components/subsite-table'
+import { AdminSubsiteWithdrawalApplications } from './components/withdrawals'
 import { useSubsiteVerification } from './lib/use-subsite-verification'
 
 export function SubsiteManagement() {
@@ -116,6 +117,9 @@ export function SubsiteManagement() {
             <TabsTrigger value='applications'>{t('Applications')}</TabsTrigger>
             <TabsTrigger value='fees'>
               {t('Subsite application fee')}
+            </TabsTrigger>
+            <TabsTrigger value='withdrawals'>
+              {t('Subsite withdrawal applications')}
             </TabsTrigger>
           </TabsList>
           <TabsContent value='sites'>
@@ -224,6 +228,9 @@ export function SubsiteManagement() {
           </TabsContent>
           <TabsContent value='fees'>
             <ApplicationFeePolicy />
+          </TabsContent>
+          <TabsContent value='withdrawals'>
+            <AdminSubsiteWithdrawalApplications />
           </TabsContent>
         </Tabs>
         <Dialog
