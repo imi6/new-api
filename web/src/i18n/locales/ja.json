@@ -7965,6 +7965,7 @@
     "Speculative decoding acceptance rate": "投機的デコードの受理率",
     "Spend limited": "支出制限中",
     "Spin for a redemption code. Each winning code can be redeemed once.": "当選すると交換コードを獲得できます。各コードは一度だけ使用できます。",
+    "Spinning…": "抽選中…",
     "Spread HTTP/2 traffic across multiple reusable connections to the same upstream origin (1-8).": "同一上流オリジンへの再利用可能な複数接続に HTTP/2 トラフィックを分散します（1-8）。",
     "SQLite stores all data in a single file. Make sure that file is persisted when running in containers.": "SQLite はすべてのデータを単一ファイルに保存します。コンテナで実行する場合は、ファイルが永続化されていることを確認してください。",
     "SSL/TLS": "SSL/TLS",
