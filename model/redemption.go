@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Redemption struct {
@@ -76,11 +77,14 @@ func SearchRedemptions(keyword string, status string, startIdx int, num int) (re
 	query := tx.Model(&Redemption{})
 
 	if keyword != "" {
-		if id, err := strconv.Atoi(keyword); err == nil {
-			query = query.Where("id = ? OR name LIKE ?", id, keyword+"%")
-		} else {
-			query = query.Where("name LIKE ?", keyword+"%")
+		matches := []clause.Expression{
+			clause.Like{Column: clause.Column{Name: "name"}, Value: keyword + "%"},
+			clause.Eq{Column: clause.Column{Name: "key"}, Value: keyword},
 		}
+		if id, err := strconv.Atoi(keyword); err == nil {
+			matches = append(matches, clause.Eq{Column: clause.Column{Name: "id"}, Value: id})
+		}
+		query = query.Where(clause.Or(matches...))
 	}
 
 	if status != "" {
