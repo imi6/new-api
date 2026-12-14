@@ -23,6 +23,7 @@ import { CopyButton } from '@/components/copy-button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import type { WelfareDrawHistoryItem } from '@/features/welfare/api'
+import { DrawChanceLabel } from '@/features/welfare/components/draw-chance-label'
 import { formatQuota, formatTimestampToDate } from '@/lib/format'
 
 interface HistoryCardProps {
@@ -50,14 +51,12 @@ export function HistoryCard(props: HistoryCardProps) {
             {props.history.map((item, index) => (
               <li
                 className='flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between'
-                key={`${item.created_at}-${index}`}
+                key={item.id ?? `${item.created_at}-${index}`}
               >
                 <div className='min-w-0'>
                   <div className='flex flex-wrap items-center gap-2'>
                     <Badge variant='outline'>
-                      {item.draw_type === 'daily'
-                        ? t('Daily free chance')
-                        : t('Invitation chance')}
+                      <DrawChanceLabel type={item.draw_type} />
                     </Badge>
                     <span className='font-medium'>
                       {item.won ? item.prize_name : t('No prize')}
