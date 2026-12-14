@@ -17,21 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { CalendarClock, Coins } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import { CalendarClock, Coins, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import {
   getWelfareWheelStatus,
   WELFARE_WHEEL_QUERY_KEY,
 } from '@/features/welfare/api'
-import { ActivityPlaceholders } from '@/features/welfare/components/activity-placeholders'
+import { DailySpendingChallenge } from '@/features/welfare/components/daily-spending-challenge'
 import { HistoryCard } from '@/features/welfare/components/history-card'
+import { WelfareEvents } from '@/features/welfare/components/welfare-events'
 import { WheelCard } from '@/features/welfare/components/wheel-card'
 import { formatQuota } from '@/lib/format'
 
@@ -40,6 +41,7 @@ export function WelfareCenterPage() {
   const statusQuery = useQuery({
     queryKey: WELFARE_WHEEL_QUERY_KEY,
     queryFn: ({ signal }) => getWelfareWheelStatus(signal),
+    refetchOnWindowFocus: true,
   })
   const requiredDays = statusQuery.data?.required_registration_days ?? 0
   const requiredRecharge = statusQuery.data?.required_recharge_quota ?? 0
@@ -47,6 +49,15 @@ export function WelfareCenterPage() {
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('Welfare center')}</SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <Button
+          variant='outline'
+          disabled={statusQuery.isFetching}
+          onClick={() => void statusQuery.refetch()}
+        >
+          {t('Refresh')}
+        </Button>
+      </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='mx-auto grid w-full max-w-7xl gap-4'>
           <section className='overflow-hidden rounded-2xl border bg-gradient-to-br from-amber-500/10 via-background to-primary/10 p-5 sm:p-7'>
@@ -86,7 +97,8 @@ export function WelfareCenterPage() {
           {statusQuery.data && (
             <>
               <WheelCard status={statusQuery.data} />
-              <ActivityPlaceholders />
+              <DailySpendingChallenge status={statusQuery.data} />
+              <WelfareEvents status={statusQuery.data} />
               <HistoryCard history={statusQuery.data.history} />
             </>
           )}

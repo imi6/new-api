@@ -490,7 +490,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if refusal.Refused && relayInfo.Billing != nil {
 		reservedQuota = relayInfo.Billing.GetPreConsumedQuota()
 	}
-	settleErr := SettleBilling(ctx, relayInfo, summary.Quota)
+	fundingApplied, settleErr := settleBillingWithFunding(ctx, relayInfo, summary.Quota)
 	if settleErr != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
 	}
@@ -500,7 +500,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 			logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 		} else if !subsitePending && !subsiteSettlesUsage && (settleErr == nil || !refusal.Refused) {
-			model.RecordUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota, relayInfo.BillingSource == BillingSourceWallet || relayInfo.BillingSource == "", model.IsGroupRebateEligible(relayInfo.UsingGroup))
+			walletFunded := fundingApplied && (relayInfo.BillingSource == BillingSourceWallet || relayInfo.BillingSource == "")
+			model.RecordUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota, walletFunded, model.IsGroupRebateEligible(relayInfo.UsingGroup))
 			model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 		}
 	}

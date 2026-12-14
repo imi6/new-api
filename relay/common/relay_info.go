@@ -116,6 +116,7 @@ type RelayInfo struct {
 	OutputAudioFormat    string
 	RealtimeTools        []dto.RealTimeTool
 	RealtimeSubsiteQuota int
+	RealtimeWalletPaid   int // 主站实时响应已经从钱包扣除的额度，用于会话结算失败时归属实付消费。
 	IsFirstRequest       bool
 	AudioUsage           bool
 	ReasoningEffort      string
