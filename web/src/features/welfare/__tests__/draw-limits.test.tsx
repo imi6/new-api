@@ -77,6 +77,33 @@ it('shows all remaining free draws and disables invitation draws when the daily 
   expect(choices.queryByRole('button', { name: /Use task chance/ })).toBeNull()
 })
 
+it('shows the three daily totals in the challenge header only while spending tiers are configured', () => {
+  const { rerender } = render(
+    <DailySpendingChallenge
+      status={{
+        ...status,
+        spend_tiers: [{ threshold_usd: '1', threshold_quota: 100, draws: 1 }],
+      }}
+    />
+  )
+  const header = screen
+    .getByText('Task challenges')
+    .closest('[data-slot="card-header"]')
+  for (const label of [
+    'Paid usage today',
+    'Task draws earned today',
+    'Task draws remaining today',
+  ]) {
+    expect(header).toContainElement(screen.getByText(label))
+  }
+
+  rerender(<DailySpendingChallenge status={{ ...status, spend_tiers: [] }} />)
+  expect(
+    screen.getByText('No spending challenge is active today.')
+  ).toBeVisible()
+  expect(screen.queryAllByRole('term')).toHaveLength(0)
+})
+
 it('shows progress for each spending tier and uses the selected task chance even with free chances available', async () => {
   const taskStatus = {
     ...status,
