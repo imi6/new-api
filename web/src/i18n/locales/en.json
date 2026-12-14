@@ -7965,6 +7965,7 @@
     "Speculative decoding acceptance rate": "Speculative decoding acceptance rate",
     "Spend limited": "Spend limited",
     "Spin for a redemption code. Each winning code can be redeemed once.": "Spin for a redemption code. Each winning code can be redeemed once.",
+    "Spinning…": "Spinning…",
     "Spread HTTP/2 traffic across multiple reusable connections to the same upstream origin (1-8).": "Spread HTTP/2 traffic across multiple reusable connections to the same upstream origin (1-8).",
     "SQLite stores all data in a single file. Make sure that file is persisted when running in containers.": "SQLite stores all data in a single file. Make sure that file is persisted when running in containers.",
     "SSL/TLS": "SSL/TLS",
