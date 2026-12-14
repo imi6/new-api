@@ -25,17 +25,20 @@ import { Dialog } from '@/components/dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import type { WelfareWheelStatus } from '@/features/welfare/api'
+import type { WelfareDrawType, WelfareWheelStatus } from '@/features/welfare/api'
 import { WheelGraphic } from '@/features/welfare/components/wheel-graphic'
 import { WheelResultDialog } from '@/features/welfare/components/wheel-result-dialog'
 import { useWheelDraw, wheelSegmentWeights } from '@/features/welfare/use-wheel-draw'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 interface WheelCardProps {
   status: WelfareWheelStatus
 }
 
 export function WheelCard(props: WheelCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const draw = useWheelDraw()
   const [choosingChance, setChoosingChance] = useState(false)
   const noPrizePercentage = props.status.no_prize_percentage ?? 50
@@ -48,17 +51,24 @@ export function WheelCard(props: WheelCardProps) {
   }
   const visibleSegments = draw.layout?.segments ?? segments
   const visibleWeights = draw.layout?.weights ?? wheelSegmentWeights(segments, segment_weights)
+  const freeRemaining =
+    props.status.free_draw_remaining ?? (props.status.free_draw_available ? 1 : 0)
   const canDraw =
     props.status.enabled &&
     props.status.eligible &&
     props.status.ip_draws_remaining > 0 &&
     draw.activeChance === null &&
     draw.result === null
-  const chances = [
+  const chances: {
+    type: WelfareDrawType
+    label: string
+    remaining: number
+    variant: 'default' | 'outline'
+  }[] = [
     {
       type: 'daily',
       label: t('Use daily chance'),
-      remaining: props.status.free_draw_available ? 1 : 0,
+      remaining: freeRemaining,
       variant: 'default',
     },
     {
@@ -67,7 +77,28 @@ export function WheelCard(props: WheelCardProps) {
       remaining: props.status.invite_draw_count,
       variant: 'outline',
     },
-  ] as const
+  ]
+  if (props.status.spend_tiers?.length) {
+    chances.push({
+      type: 'task',
+      label: t('Use task chance'),
+      remaining: props.status.task_draw_remaining ?? 0,
+      variant: 'outline',
+    })
+  }
+  const today = props.status.business_date
+  const hasSeasonalDraws = today && props.status.events?.some(
+    (event) =>
+      event.daily_draws > 0 && event.start_date <= today && today <= event.end_date
+  )
+  if (hasSeasonalDraws || (props.status.seasonal_draw_remaining ?? 0) > 0) {
+    chances.push({
+      type: 'seasonal',
+      label: t('Use seasonal chance'),
+      remaining: props.status.seasonal_draw_remaining ?? 0,
+      variant: 'outline',
+    })
+  }
   let choiceDescription: string | undefined
   if (props.status.reason) {
     choiceDescription = t(props.status.reason)
@@ -147,27 +178,38 @@ export function WheelCard(props: WheelCardProps) {
         </div>
 
         <div className='grid gap-4'>
-          <p className='text-sm leading-6 text-muted-foreground'>
-            {t(
-            'One free chance per account or email each day. An invited main-site account older than 7 days that has used paid quota adds one chance. Each IP can draw up to two times a day.'
+          {props.status.daily_free_limit !== undefined &&
+            props.status.daily_invite_limit !== undefined &&
+            props.status.ip_daily_limit !== undefined && (
+              <div className='grid gap-1 text-sm leading-6 text-muted-foreground'>
+                <p>
+                  {t(
+                    'Daily limits are {{daily}} free draws per account or email, {{invite}} invitation draws per user, and {{ip}} total draws per IP.',
+                    {
+                      daily: formatNumber(props.status.daily_free_limit, locale),
+                      invite: formatNumber(props.status.daily_invite_limit, locale),
+                      ip: formatNumber(props.status.ip_daily_limit, locale),
+                    }
+                  )}
+                </p>
+                <p>{t('Invited users must make a paid top-up before spinning the wheel')}</p>
+                <p>
+                  {t('An invited main-site account older than 7 days earns its inviter one chance after making a paid top-up and using paid quota.')}
+                </p>
+              </div>
             )}
-          </p>
           <div className='grid gap-3 sm:grid-cols-3 lg:grid-cols-1'>
             <ChanceSummary
               label={t('Daily free chance')}
-              value={
-                props.status.free_draw_available
-                  ? t('Available')
-                  : t('Used today')
-              }
+              value={formatNumber(freeRemaining, locale)}
             />
             <ChanceSummary
               label={t('Invitation chances')}
-              value={String(props.status.invite_draw_count)}
+              value={formatNumber(props.status.invite_draw_count, locale)}
             />
             <ChanceSummary
               label={t('Remaining chances from this IP today')}
-              value={String(props.status.ip_draws_remaining)}
+              value={formatNumber(props.status.ip_draws_remaining, locale)}
             />
           </div>
 
