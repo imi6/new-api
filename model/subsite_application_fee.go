@@ -123,43 +123,58 @@ func GetSubsiteApplicationFeeOffer(ctx context.Context, userID int) (SubsiteAppl
 	return subsiteApplicationFeeOffer(DB.WithContext(ctx), userID, true)
 }
 
-func subsiteApplicationRechargeTotal(tx *gorm.DB, userID int) (int, error) {
-	subscriptions := tx.Model(&SubscriptionOrder{}).Select("trade_no").
-		Where("user_id = ? AND trade_no IS NOT NULL", userID)
-	rows, err := tx.Model(&TopUp{}).
-		Where("user_id = ? AND site_id = ? AND status = ?", userID, 0, common.TopUpStatusSuccess).
+// 遍历这些主站用户的实付充值本金；找到所需数据后，调用方可提前停止。
+func visitPaidRecharges(tx *gorm.DB, forUsers func(*gorm.DB) *gorm.DB, visit func(userID, quota int) bool) error {
+	subscriptions := forUsers(tx.Model(&SubscriptionOrder{})).Select("user_id, trade_no").Where("trade_no IS NOT NULL")
+	rows, err := forUsers(tx.Model(&TopUp{})).
+		Where("site_id = ? AND status = ?", 0, common.TopUpStatusSuccess).
 		Where("(verified_paid_quota > 0 OR amount > 0 OR (money > 0 AND (payment_provider = ? OR (COALESCE(payment_provider, '') = '' AND payment_method = ?))))",
 			PaymentProviderStripe, PaymentMethodStripe).
-		Where("trade_no NOT IN (?)", subscriptions).
-		Select("COALESCE(amount, 0), COALESCE(money, 0), COALESCE(payment_provider, ''), COALESCE(payment_method, ''), verified_paid_quota").
-		Rows()
+		Where("(user_id, trade_no) NOT IN (?)", subscriptions).
+		Select("user_id, COALESCE(amount, 0), COALESCE(money, 0), COALESCE(payment_provider, ''), COALESCE(payment_method, ''), verified_paid_quota").
+		Order("user_id ASC").Rows()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer rows.Close()
 
-	total := 0
 	for rows.Next() {
 		var order TopUp
-		if err := rows.Scan(&order.Amount, &order.Money, &order.PaymentProvider, &order.PaymentMethod, &order.VerifiedPaidQuota); err != nil {
-			return 0, err
+		if err := rows.Scan(&order.UserId, &order.Amount, &order.Money, &order.PaymentProvider, &order.PaymentMethod, &order.VerifiedPaidQuota); err != nil {
+			return err
+		}
+		if order.PaymentProvider == PaymentProviderBalance || (order.PaymentProvider == "" && order.PaymentMethod == PaymentMethodBalance) {
+			continue
 		}
 		quota := order.VerifiedPaidQuota
 		if quota <= 0 {
 			quota = legacyRechargePrincipal(order)
 		}
-		total += min(quota, common.MaxWalletQuota-total)
-		if total == common.MaxWalletQuota {
+		if quota > 0 && !visit(order.UserId, quota) {
 			break
 		}
 	}
-	return total, rows.Err()
+	return rows.Err()
+}
+
+func subsiteApplicationRechargeTotal(tx *gorm.DB, userID int) (int, error) {
+	total := 0
+	err := visitPaidRecharges(tx, func(query *gorm.DB) *gorm.DB {
+		return query.Where("user_id = ?", userID)
+	}, func(_ int, quota int) bool {
+		total += min(quota, common.MaxWalletQuota-total)
+		return total < common.MaxWalletQuota
+	})
+	return total, err
+}
+
+func paidRedemptions(tx *gorm.DB) *gorm.DB {
+	// 清理兑换码会软删除已使用记录，已到账的历史额度仍应显示。
+	return tx.Unscoped().Model(&Redemption{}).Where("redeemed_time > 0 AND quota > 0 AND is_gift = ?", false)
 }
 
 func subsiteApplicationRedeemedQuota(tx *gorm.DB, userID int) (int, error) {
-	// 清理兑换码会软删除已使用记录，已到账的历史额度仍应显示。
-	rows, err := tx.Unscoped().Model(&Redemption{}).Select("quota").
-		Where("used_user_id = ? AND redeemed_time > 0 AND quota > 0 AND is_gift = ?", userID, false).
+	rows, err := paidRedemptions(tx).Select("quota").Where("used_user_id = ?", userID).
 		Rows()
 	if err != nil {
 		return 0, err

@@ -98,13 +98,11 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	}
 	isSubsiteWallet := s.funding.Source() == BillingSourceSubsiteWallet
 	isSubsiteSubscription := s.relayInfo.SubsiteID > 0 && s.funding.Source() == BillingSourceSubscription
-	if isSubsiteWallet || isSubsiteSubscription {
-		s.subsiteFinalUsage = true
-	}
 	delta := actualQuota - s.GetPreConsumedQuota()
-	if s.settlementDelta != 0 && delta != s.settlementDelta {
+	if (s.settlementDelta != 0 || s.subsiteFinalUsage) && delta != s.settlementDelta {
 		return errors.New("cannot change quota during settlement retry")
 	}
+	s.subsiteFinalUsage = isSubsiteWallet || isSubsiteSubscription
 	if delta == 0 && !s.subsiteFinalUsage {
 		s.settled = true
 		return nil
@@ -236,7 +234,7 @@ func RepriceSubsiteReservation(info *relaycommon.RelayInfo, target int) error {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	funding, ok := session.funding.(*subsiteFunding)
-	if !ok || session.settled || session.refunded {
+	if !ok || session.settled || session.refunded || session.subsiteFinalUsage {
 		return model.ErrSubsiteFinanceConflict
 	}
 	if err := funding.resize(target); err != nil {
@@ -282,7 +280,7 @@ func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) er
 		_, imageRequest := s.relayInfo.Request.(*dto.ImageRequest)
 		requireAvailableQuota = requireAvailableQuota || imageRequest || s.relayInfo.ImageRequestCount > 0
 	}
-	if s.settled || s.refunded || s.settlementDelta != 0 || s.trusted && !requireAvailableQuota || targetQuota <= s.preConsumedQuota {
+	if s.settled || s.refunded || s.settlementDelta != 0 || s.subsiteFinalUsage || s.trusted && !requireAvailableQuota || targetQuota <= s.preConsumedQuota {
 		return nil
 	}
 

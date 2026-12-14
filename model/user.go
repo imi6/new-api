@@ -1645,12 +1645,17 @@ func RecordUserUsedQuota(id int, quota int, walletFunded bool, rebateEligible bo
 }
 
 func recordUserUsedQuota(id int, quota int, requestDelta int, walletFunded bool, rebateEligible bool) {
-	if quota == 0 && requestDelta == 0 {
-		return
-	}
 	walletDelta := 0
 	if walletFunded {
 		walletDelta = quota
+	}
+	RecordAttributedUserUsage(id, quota, walletDelta, requestDelta, rebateEligible)
+}
+
+// RecordAttributedUserUsage 分开记录请求总用量和已由钱包支付的用量，后者参与实付与返利统计。
+func RecordAttributedUserUsage(id, quota, walletDelta, requestDelta int, rebateEligible bool) {
+	if quota == 0 && requestDelta == 0 && walletDelta == 0 {
+		return
 	}
 	rebateDelta := 0
 	if rebateEligible {
