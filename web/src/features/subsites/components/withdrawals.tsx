@@ -62,6 +62,7 @@ import {
   type SubsiteWithdrawal,
 } from '../api'
 import { useSubsiteVerification } from '../lib/use-subsite-verification'
+import { SubsiteWithdrawalDetailDialog } from './subsite-withdrawal-detail-dialog'
 import { SubsiteTable } from './subsite-table'
 
 const withdrawalStatuses = [
@@ -130,6 +131,7 @@ export function SubsiteWithdrawals({
     row: SubsiteWithdrawal
     reference: string
   } | null>(null)
+  const [detail, setDetail] = useState<SubsiteWithdrawal | null>(null)
   const params = { p: pagination.pageIndex + 1, page_size: pagination.pageSize }
   const globalParams = {
     ...params,
@@ -321,6 +323,14 @@ export function SubsiteWithdrawals({
                   header: t('Actions'),
                   cell: (row) => (
                     <div className='flex flex-wrap gap-1'>
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        disabled={list.isPlaceholderData}
+                        onClick={() => setDetail(row)}
+                      >
+                        {t('Details')}
+                      </Button>
                       {admin &&
                         withdrawalActions(row.status).map((action) => (
                           <Button
@@ -395,6 +405,14 @@ export function SubsiteWithdrawals({
           if (cancelling) cancel.mutate(cancelling)
         }}
       />
+      {detail && (
+        <SubsiteWithdrawalDetailDialog
+          siteId={detail.site_id}
+          withdrawalId={detail.id}
+          admin={admin}
+          onClose={() => setDetail(null)}
+        />
+      )}
       <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
@@ -455,11 +473,7 @@ function WithdrawalRules({ config }: { config: AffiliateCashConfig }) {
     requested: t('Requested amount'),
     net: t('Net payout amount'),
   }
-  const feePolicies = {
-    '': '—',
-    refund: t('Refund the full reserved amount'),
-    retain: t('Retain the quoted fee'),
-  }
+  const fullRefund = t('Refund the full reserved amount')
   const networks = config.networks.filter((network) => network.enabled)
   const rows = [
     [t('Minimum withdrawal'), formatUAmount(config.minimum_withdrawal)],
@@ -471,11 +485,11 @@ function WithdrawalRules({ config }: { config: AffiliateCashConfig }) {
     ],
     [
       t('Fee policy for user cancellation'),
-      feePolicies[config.cancel_fee_policy],
+      fullRefund,
     ],
     [
       t('Fee policy after confirmed payment failure'),
-      feePolicies[config.failed_fee_policy],
+      fullRefund,
     ],
   ]
   if (config.fee_mode === 'fixed' || config.fee_mode === 'both') {

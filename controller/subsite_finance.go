@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"net/http"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
@@ -114,6 +116,30 @@ func ListSubsiteWithdrawals(c *gin.Context) {
 	common.ApiSuccess(c, page)
 }
 
+func GetSubsiteWithdrawalDetail(admin bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		siteID := subsiteParam(c, "id")
+		orderID := subsiteParam(c, "orderId")
+		if siteID == 0 || orderID == 0 {
+			return
+		}
+		ownerID := 0
+		if !admin {
+			ownerID = c.GetInt("id")
+			if ownerID <= 0 {
+				common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("You do not have permission to perform this action."))
+				return
+			}
+		}
+		detail, err := model.GetSubsiteWithdrawalDetail(c.Request.Context(), siteID, int64(orderID), ownerID, admin)
+		if err != nil {
+			subsiteError(c, err)
+			return
+		}
+		common.ApiSuccess(c, detail)
+	}
+}
+
 func AdminListSubsiteWithdrawals(c *gin.Context) {
 	page := affiliateCashPage(c)
 	if err := model.ListAllSubsiteWithdrawals(c.Request.Context(), c.Query("status"), page); err != nil {
@@ -177,7 +203,7 @@ func getSubsiteWithdrawalConfig(c *gin.Context, admin bool) {
 		subsiteError(c, err)
 		return
 	}
-	config.WithdrawalEnabled = config.WithdrawalEnabled && site.AllowsCommissionWithdrawals()
+	config.WithdrawalEnabled = config.SubsiteWithdrawalAvailable() && site.AllowsCommissionWithdrawals()
 	common.ApiSuccess(c, config)
 }
 
