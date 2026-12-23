@@ -216,6 +216,40 @@ func telegramOAuthCallback(state, code string, identity service.AuthIdentity) *h
 	})
 }
 
+func TestTelegramOAuthBindRejectsMismatchedCallbackOriginBeforeConsumingProof(t *testing.T) {
+	fixture := setupTelegramOAuthTest(t)
+	const body = `{"provider":"telegram","intent":"bind"}`
+	proof := issueSecurityEnrollmentProof(t, fixture.identity, service.VerificationOperation{
+		Scope: service.VerificationScopeAccountBind, Context: []byte(`{"provider":"telegram"}`),
+	}, service.VerificationMethodPassword)
+	start := func(host, origin string) *httptest.ResponseRecorder {
+		return securityEnrollmentRequest(http.MethodPost, "/api/oauth/state", body, proof, fixture.identity, func(c *gin.Context) {
+			if host != "" {
+				c.Request = c.Request.WithContext(model.WithSubsiteRequest(c.Request.Context(), model.SubsiteRequest{Host: host}))
+			}
+			if origin != "" {
+				c.Request.Header.Set("Origin", origin)
+			}
+			GenerateOAuthCode(c)
+		})
+	}
+	for _, tc := range []struct{ host, origin string }{
+		{host: "alias.example.com", origin: "https://example.com"},
+		{host: "example.com", origin: "https://alias.example.com"},
+		{host: "alias.example.com"},
+		{origin: "http://example.com"},
+	} {
+		response := start(tc.host, tc.origin)
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), "Open Security on the site address configured for Telegram, then try again.")
+		assert.NotContains(t, response.Body.String(), "flow_token")
+	}
+	response := start("example.com", "https://example.com:443")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), `"success":true`)
+	assert.Contains(t, response.Body.String(), "flow_token")
+}
+
 func TestSubsiteTelegramOAuthRequiresMainSessionAndActiveSitePermission(t *testing.T) {
 	fixture := setupTelegramOAuthTest(t)
 	t.Setenv("SUBSITE_COMMERCE_ENABLED", "true")

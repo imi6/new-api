@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,6 +82,31 @@ func requireSubsiteTelegramOAuth(tx *gorm.DB, siteID int) error {
 	return nil
 }
 
+// telegramOAuthStartMatchesCallbackOrigin 检查需要返回原页面的 Telegram 授权是否保持同源。
+func telegramOAuthStartMatchesCallbackOrigin(c *gin.Context, redirectURI string) bool {
+	callback, err := url.Parse(redirectURI)
+	if err != nil || callback.User != nil {
+		return false
+	}
+	callbackOrigin, err := common.NormalizeOrigin(callback.Scheme + "://" + callback.Host)
+	if err != nil {
+		return false
+	}
+	if host := middleware.SubsiteRequestHost(c); host != "" && callbackOrigin != "https://"+host {
+		return false
+	}
+	origins := c.Request.Header.Values("Origin")
+	if len(origins) == 0 {
+		// 保留旧部署的客户端兼容性，绑定及验证仍须检查原会话与安全凭证。
+		return true
+	}
+	if len(origins) != 1 || strings.Contains(origins[0], ",") {
+		return false
+	}
+	origin, err := common.NormalizeOrigin(origins[0])
+	return err == nil && origin == callbackOrigin
+}
+
 // GenerateOAuthCode generates a state code for OAuth CSRF protection
 func GenerateOAuthCode(c *gin.Context) {
 	var request oauthStateRequest
@@ -130,6 +156,10 @@ func GenerateOAuthCode(c *gin.Context) {
 		}
 		if _, err := authorizeOAuthSession(c, identity, request.Provider, request.Intent); err != nil {
 			writeSecurityOperationError(c, err)
+			return
+		}
+		if flowPayload.Telegram != nil && !telegramOAuthStartMatchesCallbackOrigin(c, flowPayload.Telegram.RedirectURI) {
+			writeAccountStatusError(c, http.StatusBadRequest, "Open Security on the site address configured for Telegram, then try again.")
 			return
 		}
 		userID = identity.UserID

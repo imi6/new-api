@@ -131,6 +131,39 @@ describe('resolveOAuthCallbackMode', () => {
     ).toBe('login')
   })
 
+  test.each([
+    ['', openOpener],
+    ['unmatched-state', openOpener],
+    [bindState, null],
+    [bindState, { closed: true }],
+  ] as const)(
+    'an interrupted Telegram popup does not switch to login (%s, %j)',
+    (state, opener) => {
+      const storage = fakeStorage()
+      markOAuthPopup(storage, 'telegram', bindState, 'bind')
+
+      expect(
+        resolveOAuthCallbackMode('telegram', state, { opener, storage })
+      ).toBe('popup-error')
+    }
+  )
+
+  test('Telegram login and valid popup callbacks keep their own modes', () => {
+    const storage = fakeStorage()
+    const context = { opener: openOpener, storage }
+    expect(resolveOAuthCallbackMode('telegram', bindState, context)).toBe(
+      'login'
+    )
+
+    markOAuthPopup(storage, 'telegram', bindState, 'bind')
+    expect(resolveOAuthCallbackMode('telegram', bindState, context)).toBe('bind')
+
+    markOAuthPopup(storage, 'telegram', bindState, 'verify')
+    expect(resolveOAuthCallbackMode('telegram', bindState, context)).toBe(
+      'verify'
+    )
+  })
+
   test('missing storage degrades to login instead of throwing', () => {
     expect(
       resolveOAuthCallbackMode('oidc', bindState, {
