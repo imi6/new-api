@@ -1897,6 +1897,7 @@
     "Configure a new custom OAuth provider for user authentication.": "設定新的自訂 OAuth 供應商用於用戶認證。",
     "Configure a payment method for user recharge options.": "設定用於用戶儲值選項的支付方式。",
     "Configure a positive U exchange rate before enabling exchange": "啟用兌換前，請先設定大於零的 U 兌換比例",
+    "Configure a positive U exchange rate before enabling withdrawals or exchange": "啟用提領或兌換前，請設定有效的 U 匯率",
     "Configure a predefined chat link for end users.": "為終端用戶設定預先定義的聊天連結。",
     "Configure a Resend API key before enabling Resend": "請先設定 Resend API 金鑰，再啟用 Resend",
     "Configure a stable CRYPTO_SECRET or SESSION_SECRET before saving upstream credentials.": "儲存上游憑證前，請設定固定的 CRYPTO_SECRET 或 SESSION_SECRET。",

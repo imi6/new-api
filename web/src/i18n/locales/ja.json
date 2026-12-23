@@ -1897,6 +1897,7 @@
     "Configure a new custom OAuth provider for user authentication.": "ユーザー認証のための新しいカスタムOAuthプロバイダーを設定します。",
     "Configure a payment method for user recharge options.": "ユーザーのチャージオプションのための支払い方法を設定します。",
     "Configure a positive U exchange rate before enabling exchange": "交換を有効にする前に0より大きいU交換レートを設定してください",
+    "Configure a positive U exchange rate before enabling withdrawals or exchange": "出金または交換を有効にする前に、有効なU交換レートを設定してください",
     "Configure a predefined chat link for end users.": "エンドユーザー向けの事前定義されたチャットリンクを設定します。",
     "Configure a Resend API key before enabling Resend": "Resend を有効にする前に API キーを設定してください",
     "Configure a stable CRYPTO_SECRET or SESSION_SECRET before saving upstream credentials.": "上流の認証情報を保存する前に、CRYPTO_SECRET または SESSION_SECRET に固定値を設定してください。",
