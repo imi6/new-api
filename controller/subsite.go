@@ -59,6 +59,15 @@ func subsiteError(c *gin.Context, err error) {
 	case errors.Is(err, model.ErrSubsiteConflict), errors.Is(err, model.ErrSubsiteFinanceConflict), errors.Is(err, gorm.ErrDuplicatedKey):
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("The data has changed. Please refresh and try again."))
 	default:
+		var message *common.Message
+		if errors.As(err, &message) {
+			status := http.StatusBadRequest
+			if message.Key == "Unauthorized, insufficient privileges" || message.Key == "You do not have permission to perform this action." {
+				status = http.StatusForbidden
+			}
+			common.ApiErrorStatus(c, status, message)
+			return
+		}
 		_ = c.Error(err)
 		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Please try again later."))
 	}

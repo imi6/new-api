@@ -646,11 +646,25 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			})
 			currentSettings, err := GetAffiliateCashSettings()
 			require.NoError(t, err)
+			invalidWithdrawalSettings := AffiliateCashSettings{WithdrawalEnabled: true, MinimumWithdrawal: "1",
+				MinimumBasis: "requested", FeeMode: "fixed", FeeFixed: "0.1", CancelFeePolicy: "refund", FailedFeePolicy: "refund",
+				Currency: "USDT", Precision: 6, Version: currentSettings.Version,
+				Networks: []AffiliateCashNetwork{{ID: "ethereum", Name: "Ethereum", Enabled: true}}}
+			assert.False(t, invalidWithdrawalSettings.SubsiteWithdrawalAvailable())
+			_, err = SaveAffiliateCashSettings(invalidWithdrawalSettings)
+			require.Error(t, err)
 			settings, err := SaveAffiliateCashSettings(AffiliateCashSettings{WithdrawalEnabled: true, ExchangeRate: "1.5", MinimumWithdrawal: "1",
 				MinimumBasis: "requested", FeeMode: "fixed", FeeFixed: "0.1", CancelFeePolicy: "refund", FailedFeePolicy: "refund",
-				Currency: "USDT", Precision: 6, Version: currentSettings.Version, Networks: []AffiliateCashNetwork{{ID: "ethereum", Name: "Ethereum", Enabled: true}}})
+				Currency: "USDT", Precision: 6, Version: currentSettings.Version, Networks: []AffiliateCashNetwork{
+					{ID: "ethereum", Name: "Ethereum", Enabled: true},
+					{ID: "subsite-only", Name: "Subsite network", Enabled: true},
+				}})
 			require.NoError(t, err)
-			request := AffiliateWithdrawalRequest{Amount: "1.5", Network: "ethereum", Address: "account", RequestID: "payout", ConfigVersion: settings.Version}
+			assert.True(t, settings.SubsiteWithdrawalAvailable())
+			invalidFeeSettings := settings
+			invalidFeeSettings.FeeMode = ""
+			assert.False(t, invalidFeeSettings.SubsiteWithdrawalAvailable())
+			request := AffiliateWithdrawalRequest{Amount: "1.5", Network: "subsite-only", Address: "account", RequestID: "payout", ConfigVersion: settings.Version}
 			require.NoError(t, db.Model(&site).Update("status", SubsitePending).Error)
 			_, err = PreviewSubsiteWithdrawal(site.ID, owner.Id, request)
 			require.ErrorIs(t, err, ErrSubsiteInvalidFinance)
@@ -667,12 +681,30 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			replay, err := CreateSubsiteWithdrawal(site.ID, owner.Id, request)
 			require.NoError(t, err)
 			assert.Equal(t, order.ID, replay.ID)
+			renamedNetworkSettings := settings
+			renamedNetworkSettings.Networks = append([]AffiliateCashNetwork(nil), settings.Networks...)
+			renamedNetworkSettings.Networks[1].AddressKind = "TRC20"
+			_, err = SaveAffiliateCashSettings(renamedNetworkSettings)
+			require.Error(t, err)
+			renamedNetworkSettings.Networks[1].AddressKind = ""
+			renamedNetworkSettings.Networks[1].Name = "A different chain"
+			_, err = SaveAffiliateCashSettings(renamedNetworkSettings)
+			require.Error(t, err)
 			approve := AffiliateWithdrawalAction{Action: "approve", RequestID: "approve", ExpectedVersion: order.Version}
 			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, approve)
 			require.NoError(t, err)
 			start := AffiliateWithdrawalAction{Action: "start", RequestID: "start", ExpectedVersion: order.Version}
 			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, start)
 			require.NoError(t, err)
+			detail, err := GetSubsiteWithdrawalDetail(context.Background(), site.ID, order.ID, owner.Id, false)
+			require.NoError(t, err)
+			assert.Len(t, detail.Attempts, 2)
+			_, err = GetSubsiteWithdrawalDetail(context.Background(), site.ID, order.ID, 0, true)
+			require.NoError(t, err)
+			_, err = GetSubsiteWithdrawalDetail(context.Background(), site.ID, order.ID, owner.Id+1, false)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			_, err = GetSubsiteWithdrawalDetail(context.Background(), site.ID, order.ID, 0, false)
+			assert.ErrorIs(t, err, ErrSubsiteInvalidFinance)
 			summary, err = GetSubsiteCommissionSummary(site.ID, owner.Id)
 			require.NoError(t, err)
 			assert.EqualValues(t, 1_000_000, summary.TransferredUnits)
@@ -680,10 +712,20 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			assert.Zero(t, summary.WithdrawalPaidUnits)
 			_, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, false, AffiliateWithdrawalAction{Action: "cancel", RequestID: "cancel", ExpectedVersion: order.Version})
 			assert.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+			retry := AffiliateWithdrawalAction{Action: "fail_retry", RequestID: "retry", Reason: "verified unpaid", UnpaidConfirmed: true, ExpectedVersion: order.Version}
+			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, retry)
+			require.NoError(t, err)
+			assert.Equal(t, "approved", order.Status)
+			_, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, start)
+			assert.ErrorIs(t, err, ErrSubsiteFinanceConflict)
+			startAgain := AffiliateWithdrawalAction{Action: "start", RequestID: "start-again", ExpectedVersion: order.Version}
+			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, startAgain)
+			require.NoError(t, err)
 			failure := AffiliateWithdrawalAction{Action: "fail_release", RequestID: "failed", Reason: "verified", UnpaidConfirmed: true, ExpectedVersion: order.Version}
 			order, err = ActOnSubsiteWithdrawal(site.ID, order.ID, owner.Id, true, failure)
 			require.NoError(t, err)
 			assert.Equal(t, "failed", order.Status)
+			assert.Equal(t, "verified", order.Reason)
 			summary, err = GetSubsiteCommissionSummary(site.ID, owner.Id)
 			require.NoError(t, err)
 			assert.EqualValues(t, 1_600_000, summary.AvailableUnits)
@@ -719,7 +761,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			summary, err = GetSubsiteCommissionSummary(site.ID, owner.Id)
 			require.NoError(t, err)
 			assert.Zero(t, summary.WithdrawalFrozenUnits)
-			assert.EqualValues(t, 1_400_000, summary.WithdrawalPaidUnits)
+			assert.EqualValues(t, SubsiteMoneyScale, summary.WithdrawalPaidUnits)
 			require.NoError(t, db.Model(&site).Update("status", SubsiteActive).Error)
 			verifySubsitePaymentDisputes(t, db, settings.Version)
 			verifySubsiteOwnershipAndQuoteImpact(t, db)

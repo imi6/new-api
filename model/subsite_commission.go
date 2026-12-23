@@ -270,7 +270,7 @@ func readSubsiteCommissionSummary(tx *gorm.DB, siteID, ownerID int, summary *Sub
 	}
 	if err := tx.Model(&SubsiteWithdrawal{}).Where("site_id = ? AND user_id = ?", siteID, ownerID).
 		Select(`COALESCE(SUM(CASE WHEN status IN ('pending', 'approved', 'paying') THEN commission_debit_units ELSE 0 END), 0) AS withdrawal_frozen_units,
-			COALESCE(SUM(CASE WHEN status = 'completed' THEN net_units ELSE 0 END), 0) AS withdrawal_paid_units`).Scan(&withdrawals).Error; err != nil {
+			COALESCE(SUM(CASE WHEN status = 'completed' THEN commission_debit_units ELSE 0 END), 0) AS withdrawal_paid_units`).Scan(&withdrawals).Error; err != nil {
 		return err
 	}
 	summary.WithdrawalFrozenUnits = withdrawals.WithdrawalFrozenUnits
