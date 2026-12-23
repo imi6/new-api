@@ -28,6 +28,12 @@ type SubsiteWithdrawalPreview struct {
 	CommissionDebitUnits int64 `json:"commission_debit_units"`
 }
 
+type SubsiteWithdrawalDetail struct {
+	Withdrawal  SubsiteWithdrawal          `json:"withdrawal"`
+	Attempts    []AffiliateWithdrawalEvent `json:"attempts"`
+	Corrections []AffiliateWithdrawalEvent `json:"corrections"`
+}
+
 func (site *Subsite) AllowsCommissionWithdrawals() bool {
 	return site.WithdrawalsEnabled && slices.Contains([]string{SubsiteActive, SubsiteSuspended, SubsiteClosed}, site.Status)
 }
@@ -206,6 +212,9 @@ func ActOnSubsiteWithdrawal(siteID int, orderID int64, actorID int, admin bool, 
 			if existing.RequestHash != hash || existing.OperatorID != actorID {
 				return ErrSubsiteFinanceConflict
 			}
+			if existing.OrderVersion != order.Version {
+				return ErrSubsiteFinanceConflict
+			}
 			return nil
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -295,8 +304,13 @@ func ActOnSubsiteWithdrawal(siteID int, orderID int64, actorID int, admin bool, 
 		}
 		order.Version++
 		order.UpdatedAt = common.GetTimestamp()
+		updates := map[string]any{"status": order.Status, "version": order.Version, "paid_at": order.PaidAt, "transaction_id": order.TransactionID, "updated_at": order.UpdatedAt}
+		if req.Action != "correct" {
+			order.Reason = req.Reason
+			updates["reason"] = order.Reason
+		}
 		result := tx.Model(&SubsiteWithdrawal{}).Where("site_id = ? AND id = ? AND status = ? AND version = ?", siteID, order.ID, before, req.ExpectedVersion).
-			Updates(map[string]any{"status": order.Status, "version": order.Version, "paid_at": order.PaidAt, "transaction_id": order.TransactionID, "updated_at": order.UpdatedAt})
+			Updates(updates)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -330,6 +344,35 @@ func ListSubsiteWithdrawals(siteID, ownerID int, page *common.PageInfo) ([]Subsi
 		orders[i].amountsForDisplay()
 	}
 	return orders, total, nil
+}
+
+func GetSubsiteWithdrawalDetail(ctx context.Context, siteID int, orderID int64, ownerID int, admin bool) (*SubsiteWithdrawalDetail, error) {
+	if siteID <= 0 || orderID <= 0 || (!admin && ownerID <= 0) {
+		return nil, ErrSubsiteInvalidFinance
+	}
+	db := DB.WithContext(ctx)
+	detail := &SubsiteWithdrawalDetail{Attempts: []AffiliateWithdrawalEvent{}, Corrections: []AffiliateWithdrawalEvent{}}
+	query := db.Where("site_id = ? AND id = ?", siteID, orderID)
+	if !admin {
+		ownedSite := db.Model(&Subsite{}).Select("id").Where("id = ? AND owner_id = ?", siteID, ownerID)
+		query = query.Where("user_id = ? AND site_id IN (?)", ownerID, ownedSite)
+	}
+	if err := query.First(&detail.Withdrawal).Error; err != nil {
+		return nil, err
+	}
+	detail.Withdrawal.amountsForDisplay()
+	var events []SubsiteWithdrawalEvent
+	if err := db.Where("withdrawal_id = ?", orderID).Order("id ASC").Find(&events).Error; err != nil {
+		return nil, err
+	}
+	for _, event := range events {
+		if event.Action == "correct" {
+			detail.Corrections = append(detail.Corrections, event.AffiliateWithdrawalEvent)
+		} else {
+			detail.Attempts = append(detail.Attempts, event.AffiliateWithdrawalEvent)
+		}
+	}
+	return detail, nil
 }
 
 type AdminSubsiteWithdrawal struct {

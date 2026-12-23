@@ -49,6 +49,8 @@ import type {
   AffiliateWithdrawalPreview,
   AffiliateWithdrawalRequest,
 } from '@/features/affiliate-cash/types'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 interface AffiliateWithdrawalCardProps {
@@ -66,7 +68,8 @@ interface AffiliateWithdrawalCardProps {
 }
 
 export function AffiliateWithdrawalCard(props: AffiliateWithdrawalCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const id = useId()
   const [confirmation, setConfirmation] = useState<{
     preview: AffiliateWithdrawalPreview
@@ -277,11 +280,28 @@ export function AffiliateWithdrawalCard(props: AffiliateWithdrawalCardProps) {
           {confirmation && (
             <dl className='space-y-3 text-sm'>
               <div className='flex justify-between gap-4'>
-                <dt>{t('Amount to freeze')}</dt>
+                <dt>
+                  {t(
+                    confirmation.preview.commission_debit_units === undefined
+                      ? 'Amount to freeze'
+                      : 'Withdrawal amount'
+                  )}
+                </dt>
                 <dd className='font-semibold'>
                   {formatUAmount(confirmation.preview.amount)}
                 </dd>
               </div>
+              {confirmation.preview.commission_debit_units !== undefined && (
+                <div className='flex justify-between gap-4'>
+                  <dt>{t('Commission used')}</dt>
+                  <dd className='font-semibold'>
+                    {formatBillingCurrencyFromUSD(
+                      confirmation.preview.commission_debit_units / 1_000_000,
+                      { locale, digitsLarge: 6, digitsSmall: 6 }
+                    )}
+                  </dd>
+                </div>
+              )}
               <div className='flex justify-between gap-4'>
                 <dt>{t('Withdrawal fee')}</dt>
                 <dd>{formatUAmount(confirmation.preview.fee)}</dd>

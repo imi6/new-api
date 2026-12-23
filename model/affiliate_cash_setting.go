@@ -96,6 +96,10 @@ func GetAffiliateCashSettings() (AffiliateCashSettings, error) {
 	return readAffiliateCashSettings(DB)
 }
 
+func (settings AffiliateCashSettings) SubsiteWithdrawalAvailable() bool {
+	return settings.WithdrawalEnabled && affiliateCashNetworkAvailable(settings) && validateAffiliateCashSettings(settings) == nil
+}
+
 func validateAffiliateCashSettings(settings AffiliateCashSettings) error {
 	if settings.Currency != "USDT" || settings.Precision != 6 || len(settings.Networks) > 20 {
 		return common.NewMessage("The U withdrawal configuration is invalid")
@@ -133,10 +137,10 @@ func validateAffiliateCashSettings(settings AffiliateCashSettings) error {
 		}
 		seen[network.ID] = true
 	}
-	if settings.ExchangeEnabled {
+	if settings.ExchangeEnabled || settings.WithdrawalEnabled {
 		rate, err := parseAffiliateCashAmount(settings.ExchangeRate)
 		if err != nil || rate <= 0 {
-			return common.NewMessage("Configure a positive U exchange rate before enabling exchange")
+			return common.NewMessage("Configure a positive U exchange rate before enabling withdrawals or exchange")
 		}
 	}
 	if settings.WithdrawalEnabled || settings.ExchangeEnabled {
@@ -198,23 +202,11 @@ func SaveAffiliateCashSettings(settings AffiliateCashSettings) (AffiliateCashSet
 			return common.NewMessage("The configuration changed. Refresh and confirm again")
 		}
 		// 已经用于提现的网络标识不能重新指向另一条链；允许停用或移除。
-		for _, network := range settings.Networks {
-			var historical AffiliateWithdrawal
-			err := tx.Where("network = ?", network.ID).Order("id ASC").First(&historical).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			var snapshot AffiliateCashSettings
-			if err = common.UnmarshalJsonStr(historical.ConfigSnapshot, &snapshot); err != nil {
-				return err
-			}
-			index := slices.IndexFunc(snapshot.Networks, func(n AffiliateCashNetwork) bool { return n.ID == network.ID })
-			if index < 0 || snapshot.Networks[index].Name != network.Name {
-				return common.NewMessage("A network used by withdrawals cannot be renamed or reassigned. Create a new network ID instead")
-			}
+		if err := validateAffiliateCashNetworkSnapshots(tx, &AffiliateWithdrawal{}, settings.Networks); err != nil {
+			return err
+		}
+		if err := validateAffiliateCashNetworkSnapshots(tx, &SubsiteWithdrawal{}, settings.Networks); err != nil {
+			return err
 		}
 		settings.Version = ""
 		encoded, err := common.Marshal(settings)
@@ -239,4 +231,44 @@ func SaveAffiliateCashSettings(settings AffiliateCashSettings) (AffiliateCashSet
 
 func affiliateCashNetworkAvailable(settings AffiliateCashSettings) bool {
 	return slices.ContainsFunc(settings.Networks, func(network AffiliateCashNetwork) bool { return network.Enabled })
+}
+
+func validateAffiliateCashNetworkSnapshots(tx *gorm.DB, withdrawalModel any, networks []AffiliateCashNetwork) error {
+	if len(networks) == 0 {
+		return nil
+	}
+	networkByID := make(map[string]AffiliateCashNetwork, len(networks))
+	networkIDs := make([]string, 0, len(networks))
+	for _, network := range networks {
+		networkByID[network.ID] = network
+		networkIDs = append(networkIDs, network.ID)
+	}
+	rows, err := tx.Model(withdrawalModel).Where("network IN ?", networkIDs).Select("network, config_snapshot").Rows()
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var networkID string
+		var configSnapshot string
+		if err := rows.Scan(&networkID, &configSnapshot); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		network := networkByID[networkID]
+		var snapshot AffiliateCashSettings
+		if err := common.UnmarshalJsonStr(configSnapshot, &snapshot); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		index := slices.IndexFunc(snapshot.Networks, func(previous AffiliateCashNetwork) bool { return previous.ID == network.ID })
+		if index < 0 || snapshot.Networks[index].Name != network.Name || snapshot.Networks[index].AddressKind != network.AddressKind {
+			_ = rows.Close()
+			return common.NewMessage("A network used by withdrawals cannot be renamed or reassigned. Create a new network ID instead")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	return rows.Close()
 }

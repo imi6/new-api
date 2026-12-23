@@ -22,6 +22,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import type { AffiliateCashConfig } from '@/features/affiliate-cash/types'
+import { AffiliateWithdrawalCard } from '@/features/referral/components/affiliate-withdrawal-card'
 import { api } from '@/lib/api'
 
 import type { AdminSubsiteWithdrawal, Subsite } from '../api'
@@ -149,7 +150,13 @@ it('shows effective withdrawal rules to the administrator without a withdrawal f
     data: {
       success: true,
       data: path === '/api/admin/subsites/7/withdrawals/config'
-        ? { ...withdrawalConfig, fee_mode: 'percent', fee_percent: '0.5' }
+        ? {
+            ...withdrawalConfig,
+            fee_mode: 'percent',
+            fee_percent: '0.5',
+            cancel_fee_policy: 'retain',
+            failed_fee_policy: 'retain',
+          }
         : { items: [], total: 0, page: 1, page_size: 20 },
     },
   }))
@@ -161,8 +168,116 @@ it('shows effective withdrawal rules to the administrator without a withdrawal f
   expect(await screen.findByText('Ethereum')).toBeVisible()
   expect(screen.getByText('0.5%')).toBeVisible()
   expect(screen.getByText('1 U')).toBeVisible()
+  expect(screen.getAllByText('Refund the full reserved amount')).toHaveLength(2)
   expect(screen.queryByRole('button', { name: 'Review withdrawal' })).toBeNull()
   expect(get.mock.calls.every(([url]) => url.startsWith('/api/admin/subsites/7/'))).toBe(true)
+})
+
+it('opens withdrawal history with the original reason and payment attempts', async () => {
+  const user = userEvent.setup()
+  const order: AdminSubsiteWithdrawal = {
+    id: 32,
+    site_id: 7,
+    site_name: 'First site',
+    user_id: 1001,
+    version: 2,
+    amount: '3',
+    fee: '1',
+    net_amount: '2',
+    status: 'completed',
+    network: 'tron',
+    address: 'recipient',
+    config_version: 'v1',
+    transaction_id: '0x' + 'a'.repeat(64),
+    reason: '',
+    created_at: 100,
+    updated_at: 110,
+    paid_at: 0,
+    cancel_fee_policy: 'refund',
+    failed_fee_policy: 'refund',
+    commission_debit_units: 2_000_000,
+  }
+  const get = vi.spyOn(api, 'get').mockImplementation(async (path) => ({
+    data: {
+      success: true,
+      data: path.endsWith('/withdrawals/config')
+        ? withdrawalConfig
+        : path.endsWith('/withdrawals/32')
+          ? {
+              withdrawal: order,
+              attempts: [
+                {
+                  id: 3,
+                  operator_id: 1,
+                  action: 'complete',
+                  status: 'completed',
+                  reason: 'Payment completed',
+                  transaction_id: '0x' + 'a'.repeat(64),
+                  actual_amount: '',
+                  network: 'tron',
+                  address: 'recipient',
+                  created_at: 110,
+                },
+              ],
+              corrections: [],
+            }
+          : { items: [order], total: 1, page: 1, page_size: 20 },
+    },
+  }))
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SubsiteWithdrawals site={site} admin />
+    </QueryClientProvider>
+  )
+
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+
+  expect(await screen.findByText('Payment completed')).toBeVisible()
+  expect(screen.getByText('Complete payout')).toBeVisible()
+  expect(screen.getAllByText('0x' + 'a'.repeat(64))).toHaveLength(2)
+  expect(screen.getByText('Commission used')).toBeVisible()
+  expect(get).toHaveBeenCalledWith(
+    '/api/admin/subsites/7/withdrawals/32',
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  )
+})
+
+it('shows both the U payout and the USD commission debit in the subsite confirmation', async () => {
+  const user = userEvent.setup()
+  const previewWithdrawal = vi.fn(async () => ({
+    amount: '1.5',
+    fee: '0.1',
+    net_amount: '1.4',
+    network: 'ethereum',
+    address: 'recipient',
+    config_version: 'test',
+    cancel_fee_policy: 'refund' as const,
+    failed_fee_policy: 'refund' as const,
+    can_submit: true,
+    reason: '',
+    commission_debit_units: 1_234_567,
+  }))
+  render(
+    <AffiliateWithdrawalCard
+      summary={{
+        config: withdrawalConfig,
+        can_withdraw: true,
+        withdrawal_reason: '',
+      }}
+      previewWithdrawal={previewWithdrawal}
+      onChanged={async () => {}}
+    />
+  )
+
+  await user.type(screen.getByLabelText('Withdrawal amount (U)'), '1.5')
+  await user.click(screen.getByRole('combobox', { name: 'Receiving network' }))
+  await user.click(await screen.findByRole('option', { name: 'Ethereum' }))
+  await user.type(screen.getByLabelText('Receiving address'), 'recipient')
+  await user.click(screen.getByRole('button', { name: 'Review withdrawal' }))
+
+  expect(await screen.findByText('Withdrawal amount')).toBeVisible()
+  expect(screen.getByText('Commission used')).toBeVisible()
+  expect(screen.getByText(/\$1\.234567/)).toBeVisible()
 })
 
 it.each([
