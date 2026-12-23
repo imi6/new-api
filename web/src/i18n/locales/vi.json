@@ -1896,6 +1896,7 @@
     "Configure a new custom OAuth provider for user authentication.": "Cấu hình nhà cung cấp OAuth tùy chỉnh mới để xác thực người dùng.",
     "Configure a payment method for user recharge options.": "Cấu hình phương thức thanh toán cho các tùy chọn nạp tiền của người dùng.",
     "Configure a positive U exchange rate before enabling exchange": "Cấu hình tỷ lệ đổi U lớn hơn không trước khi bật đổi",
+    "Configure a positive U exchange rate before enabling withdrawals or exchange": "Thiết lập tỷ giá U dương trước khi bật rút tiền hoặc quy đổi",
     "Configure a predefined chat link for end users.": "Cấu hình một liên kết trò chuyện được xác định trước cho người dùng cuối.",
     "Configure a Resend API key before enabling Resend": "Cấu hình khóa API Resend trước khi bật Resend",
     "Configure a stable CRYPTO_SECRET or SESSION_SECRET before saving upstream credentials.": "Hãy đặt giá trị cố định cho CRYPTO_SECRET hoặc SESSION_SECRET trước khi lưu thông tin xác thực thượng nguồn.",

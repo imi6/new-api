@@ -1896,6 +1896,7 @@
     "Configure a new custom OAuth provider for user authentication.": "Configure a new custom OAuth provider for user authentication.",
     "Configure a payment method for user recharge options.": "Configure a payment method for user recharge options.",
     "Configure a positive U exchange rate before enabling exchange": "Configure a positive U exchange rate before enabling exchange",
+    "Configure a positive U exchange rate before enabling withdrawals or exchange": "Configure a positive U exchange rate before enabling withdrawals or exchange",
     "Configure a predefined chat link for end users.": "Configure a predefined chat link for end users.",
     "Configure a Resend API key before enabling Resend": "Configure a Resend API key before enabling Resend",
     "Configure a stable CRYPTO_SECRET or SESSION_SECRET before saving upstream credentials.": "Configure a stable CRYPTO_SECRET or SESSION_SECRET before saving upstream credentials.",

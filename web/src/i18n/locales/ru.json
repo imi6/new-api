@@ -1896,6 +1896,7 @@
     "Configure a new custom OAuth provider for user authentication.": "Настройка нового пользовательского OAuth-провайдера для аутентификации пользователей.",
     "Configure a payment method for user recharge options.": "Настройте способ оплаты для опций пополнения счета пользователя.",
     "Configure a positive U exchange rate before enabling exchange": "Перед включением обмена задайте положительный курс U",
+    "Configure a positive U exchange rate before enabling withdrawals or exchange": "Укажите положительный курс U перед включением вывода средств или обмена",
     "Configure a predefined chat link for end users.": "Настройте предопределенную ссылку для чата для конечных пользователей.",
     "Configure a Resend API key before enabling Resend": "Настройте API-ключ Resend перед включением Resend",
     "Configure a stable CRYPTO_SECRET or SESSION_SECRET before saving upstream credentials.": "Перед сохранением учётных данных провайдера задайте постоянное значение CRYPTO_SECRET или SESSION_SECRET.",
