@@ -243,9 +243,27 @@ type AdminWithdrawalParams = PageParams & {
 export type SubsiteWithdrawal = AffiliateWithdrawal & {
   site_id: number
   site_name?: string
+  commission_debit_units?: number
 }
 export type AdminSubsiteWithdrawal = SubsiteWithdrawal & {
   site_name: string
+}
+export type SubsiteWithdrawalEvent = {
+  id: number
+  operator_id: number
+  action: string
+  status: AffiliateWithdrawal['status']
+  reason: string
+  transaction_id: string
+  actual_amount: string
+  network: string
+  address: string
+  created_at: number
+}
+export type SubsiteWithdrawalDetail = {
+  withdrawal: SubsiteWithdrawal
+  attempts: SubsiteWithdrawalEvent[]
+  corrections: SubsiteWithdrawalEvent[]
 }
 type AdminWithdrawalSummary = {
   pending_count: number
@@ -611,6 +629,8 @@ export const subsiteKeys = {
     ['subsites', 'withdrawal-config', id, admin] as const,
   withdrawals: (id: number, admin: boolean, params: PageParams) =>
     ['subsites', 'withdrawals', id, admin, params] as const,
+  withdrawalDetail: (id: number, orderId: number, admin: boolean) =>
+    ['subsites', 'withdrawal-detail', id, orderId, admin] as const,
   all: ['subsites'] as const,
   application: (userId: number | undefined) =>
     ['subsites', 'application', userId] as const,
@@ -844,6 +864,18 @@ export const subsites = {
         signal,
         params,
       })
+    ),
+  withdrawalDetail: (
+    id: number,
+    orderId: number,
+    admin: boolean,
+    signal: AbortSignal
+  ) =>
+    read<SubsiteWithdrawalDetail>(
+      api.get(
+        `${admin ? `${adminPath}/${id}` : ownerPath(id)}/withdrawals/${orderId}`,
+        { signal }
+      )
     ),
   previewWithdrawal: (id: number, input: AffiliateWithdrawalInput) =>
     read<AffiliateWithdrawalPreview>(

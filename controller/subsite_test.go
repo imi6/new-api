@@ -23,6 +23,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSubsiteBusinessMessageReturnsBadRequest(t *testing.T) {
+	router := gin.New()
+	router.GET("/withdrawal", func(c *gin.Context) {
+		subsiteError(c, common.NewMessage("The withdrawal amount is below the configured minimum"))
+	})
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/withdrawal", nil))
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+}
+
+func TestSubsiteAuthorizationMessageReturnsForbidden(t *testing.T) {
+	router := gin.New()
+	router.GET("/withdrawal", func(c *gin.Context) {
+		subsiteError(c, common.NewMessage("Unauthorized, insufficient privileges"))
+	})
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/withdrawal", nil))
+
+	assert.Equal(t, http.StatusForbidden, response.Code)
+}
+
+func TestSubsiteWithdrawalDetailRejectsMissingOwnerIdentity(t *testing.T) {
+	router := gin.New()
+	router.GET("/api/subsites/:id/owner/withdrawals/:orderId", GetSubsiteWithdrawalDetail(false))
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/subsites/7/owner/withdrawals/32", nil))
+
+	assert.Equal(t, http.StatusForbidden, response.Code)
+}
+
 func TestAdminSubsiteCodeReportsIncludeHistoricalCodesAndExcludeOtherSites(t *testing.T) {
 	db, _ := newAuditTestDatabase(t, "sqlite", "")
 	previous := model.DB

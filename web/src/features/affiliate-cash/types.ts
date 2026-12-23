@@ -98,6 +98,7 @@ export interface AffiliateWithdrawalInput {
 }
 
 export interface AffiliateWithdrawalPreview extends AffiliateWithdrawalInput {
+  commission_debit_units?: number
   fee: string
   net_amount: string
   config_version: string
