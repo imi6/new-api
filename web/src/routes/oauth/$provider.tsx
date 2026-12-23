@@ -47,6 +47,7 @@ import {
   getOAuthSessionStorage,
   consumeOAuthLoginRedirect,
   resolveOAuthCallbackMode,
+  type OAuthCallbackMode,
 } from '@/features/auth/lib/oauth-callback-mode'
 import type { LoginResponse } from '@/features/auth/types'
 import { api } from '@/lib/api'
@@ -103,7 +104,7 @@ function OAuthCallback() {
   const isTelegramBindCallback =
     provider === 'telegram' &&
     (search.telegram_bind === 'success' || search.telegram_bind === 'error')
-  let mode: 'login' | 'bind' | 'verify' = 'login'
+  let mode: OAuthCallbackMode = 'login'
   if (isTelegramBindCallback) {
     mode = 'bind'
   } else if (typeof window !== 'undefined') {
@@ -114,7 +115,7 @@ function OAuthCallback() {
   }
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || mode === 'popup-error') return
 
     const code =
       search.code ?? (provider === 'dingtalk' ? search.authCode : '') ?? ''

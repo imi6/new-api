@@ -63,7 +63,7 @@ export interface OAuthCallbackModeContext {
   storage: OAuthModeStorage | null | undefined
 }
 
-export type OAuthCallbackMode = 'login' | 'bind' | 'verify'
+export type OAuthCallbackMode = 'login' | 'bind' | 'verify' | 'popup-error'
 
 /**
  * Access `sessionStorage` without letting browser privacy settings crash the
@@ -104,17 +104,15 @@ export function markOAuthPopup(
 /**
  * Resolve how a callback on `/oauth/:provider` should be handled.
  *
- * A bind requires all three pieces of evidence: our own stamp for this exact
- * provider and state, plus a live opener to hand the result back to. Anything
- * else is a login, which is also the safe default — a login callback recovers
- * on its own, while a wrongly assumed bind can only time out.
+ * 绑定和验证需要同一提供商的流程标记、匹配的 state 和可用的原窗口。
+ * Telegram 的绑定弹窗无法继续时，应留在弹窗显示错误。
  */
 export function resolveOAuthCallbackMode(
   provider: string,
   state: string,
   { opener, storage }: OAuthCallbackModeContext
 ): OAuthCallbackMode {
-  if (!opener || opener.closed || !storage || !state) return 'login'
+  if (!storage) return 'login'
 
   try {
     const value = storage.getItem(`${OAUTH_POPUP_FLOW_KEY_PREFIX}${provider}`)
@@ -124,16 +122,18 @@ export function resolveOAuthCallbackMode(
       !marker ||
       typeof marker !== 'object' ||
       !('state' in marker) ||
-      !('intent' in marker)
+      !('intent' in marker) ||
+      typeof marker.state !== 'string' ||
+      !marker.state ||
+      (marker.intent !== 'bind' && marker.intent !== 'verify')
     ) {
       return 'login'
     }
-    if (marker.state !== state) return 'login'
-    if (marker.intent === 'bind' || marker.intent === 'verify') {
-      return marker.intent
+    if (marker.state !== state || !opener || opener.closed) {
+      return provider === 'telegram' ? 'popup-error' : 'login'
     }
+    return marker.intent
   } catch {
     return 'login'
   }
-  return 'login'
 }
