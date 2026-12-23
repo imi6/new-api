@@ -21,12 +21,14 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { IconGithub, IconLinuxDo, IconWeChat } from '@/assets/brand-icons'
+import { Button } from '@/components/ui/button'
 
 import { AuthLayout } from '../auth-layout'
+import type { OAuthCallbackMode } from '../lib/oauth-callback-mode'
 
 type OAuthCallbackScreenProps = {
   provider: string
-  mode: 'login' | 'bind' | 'verify'
+  mode: OAuthCallbackMode
 }
 
 type ProviderMeta = {
@@ -97,6 +99,11 @@ export function OAuthCallbackScreen({
   if (mode !== 'login') {
     secondaryNote = t('Return to the original window to continue.')
   }
+  const popupFailed = mode === 'popup-error'
+  if (popupFailed) {
+    headline = t('OAuth failed')
+    description = t('Telegram authorization failed. Please try again.')
+  }
 
   return (
     <AuthLayout>
@@ -105,7 +112,7 @@ export function OAuthCallbackScreen({
           <div className='bg-muted flex h-16 w-16 items-center justify-center rounded-2xl'>
             <Icon className='h-8 w-8' />
           </div>
-          <div className='space-y-2'>
+          <div className='space-y-2' role={popupFailed ? 'alert' : undefined}>
             <h2 className='text-center text-2xl font-semibold tracking-tight'>
               {headline}
             </h2>
@@ -116,16 +123,24 @@ export function OAuthCallbackScreen({
         </div>
 
         <div className='space-y-4 text-center'>
-          <div className='flex items-center justify-center gap-2 text-sm font-medium'>
-            <Loader2 className='h-4 w-4 animate-spin' />
-            <span>{t('Processing OAuth response...')}</span>
-          </div>
+          {!popupFailed && (
+            <div className='flex items-center justify-center gap-2 text-sm font-medium'>
+              <Loader2 className='h-4 w-4 animate-spin' />
+              <span>{t('Processing OAuth response...')}</span>
+            </div>
+          )}
           <p className='text-muted-foreground text-sm'>{secondaryNote}</p>
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'This may take a few moments while we validate the request and update your session.'
-            )}
-          </p>
+          {popupFailed ? (
+            <Button variant='outline' onClick={() => window.close()}>
+              {t('Close')}
+            </Button>
+          ) : (
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'This may take a few moments while we validate the request and update your session.'
+              )}
+            </p>
+          )}
         </div>
       </div>
     </AuthLayout>
