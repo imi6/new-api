@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -33,21 +34,23 @@ const (
 	welfareWheelPrizeOptionKey           = "welfare_wheel.prizes"
 	welfareWheelNoPrizeOptionKey         = "welfare_wheel.no_prize_percentage"
 	welfareWheelEligibilityOptionKey     = "welfare_wheel.eligibility"
+	welfareWheelPauseOptionKey           = "welfare_wheel.paused"
 )
 
 type WelfareWheelDraw struct {
-	ID           int64  `json:"id" gorm:"primaryKey"`
-	UserID       int    `json:"user_id" gorm:"not null;index"`
-	DrawType     string `json:"draw_type" gorm:"size:16;not null;index:idx_welfare_invitee,priority:1"`
-	BusinessDate string `json:"business_date" gorm:"size:10;not null;index"`
-	SourceKey    string `json:"-" gorm:"size:64;not null;uniqueIndex"`
-	InviteeID    int    `json:"invitee_id" gorm:"not null;default:0;index:idx_welfare_invitee,priority:2"`
-	IPHash       string `json:"-" gorm:"size:64;not null;index:idx_welfare_draw_ip,priority:1"`
-	PrizeName    string `json:"prize_name" gorm:"size:191;not null;default:''"`
-	PrizeQuota   int    `json:"prize_quota" gorm:"type:bigint;not null;default:0"`
-	RedemptionID int    `json:"redemption_id" gorm:"not null;default:0;index"`
-	Won          bool   `json:"won" gorm:"not null"`
-	CreatedAt    int64  `json:"created_at" gorm:"not null;index"`
+	ID           int64   `json:"id" gorm:"primaryKey"`
+	UserID       int     `json:"user_id" gorm:"not null;index;uniqueIndex:,composite:wheel_request,priority:1"`
+	RequestID    *string `json:"-" gorm:"size:36;uniqueIndex:,composite:wheel_request,priority:2"`
+	DrawType     string  `json:"draw_type" gorm:"size:16;not null;index:idx_welfare_invitee,priority:1"`
+	BusinessDate string  `json:"business_date" gorm:"size:10;not null;index"`
+	SourceKey    string  `json:"-" gorm:"size:64;not null;uniqueIndex"`
+	InviteeID    int     `json:"invitee_id" gorm:"not null;default:0;index:idx_welfare_invitee,priority:2"`
+	IPHash       string  `json:"-" gorm:"size:64;not null;index:idx_welfare_draw_ip,priority:1"`
+	PrizeName    string  `json:"prize_name" gorm:"size:191;not null;default:''"`
+	PrizeQuota   int     `json:"prize_quota" gorm:"type:bigint;not null;default:0"`
+	RedemptionID int     `json:"redemption_id" gorm:"not null;default:0;index"`
+	Won          bool    `json:"won" gorm:"not null"`
+	CreatedAt    int64   `json:"created_at" gorm:"not null;index"`
 }
 
 type WelfareWheelDailyIdentity struct {
@@ -78,8 +81,10 @@ type WelfareWheelStatus struct {
 	TaskDrawRemaining        int                        `json:"task_draw_remaining"`
 	Events                   []WelfareEvent             `json:"events"`
 	BusinessDate             string                     `json:"business_date"`
+	NextResetAt              int64                      `json:"next_reset_at"`
 	SeasonalDrawRemaining    int                        `json:"seasonal_draw_remaining"`
 	Enabled                  bool                       `json:"enabled"`
+	Paused                   bool                       `json:"paused"`
 	Eligible                 bool                       `json:"eligible"`
 	Reason                   string                     `json:"reason"`
 	RegistrationDays         int                        `json:"registration_days"`
@@ -112,6 +117,7 @@ type WelfareWheelHistory struct {
 }
 
 type WelfareWheelResult struct {
+	DrawID         int64    `json:"draw_id"`
 	DrawType       string   `json:"draw_type"`
 	Won            bool     `json:"won"`
 	PrizeName      string   `json:"prize_name"`
@@ -142,6 +148,7 @@ type WelfareWheelPrizeAdminItem struct {
 
 type WelfareWheelPrizeAdminConfig struct {
 	WelfareWheelEligibilitySettings
+	Paused            bool                         `json:"paused"`
 	NoPrizePercentage int                          `json:"no_prize_percentage"`
 	Prizes            []WelfareWheelPrizeAdminItem `json:"prizes"`
 }
@@ -156,6 +163,7 @@ type WelfareWheelEligibilitySettings struct {
 }
 
 type WelfareWheelEligibilityUpdate struct {
+	Paused                   *bool               `json:"paused"`
 	SpendTiers               *[]WelfareSpendTier `json:"spend_tiers"`
 	Events                   *[]WelfareEvent     `json:"events"`
 	RequiredRegistrationDays *int                `json:"required_registration_days"`
@@ -178,6 +186,7 @@ type welfareWheelConfiguration struct {
 	prizes            []WelfareWheelPrizeSetting
 	prizesConfigured  bool
 	noPrizePercentage int
+	paused            bool
 }
 
 func validateWelfareWheelPrizeSettings(settings []WelfareWheelPrizeSetting) ([]WelfareWheelPrizeSetting, error) {
@@ -231,6 +240,7 @@ func getWelfareWheelConfiguration(tx *gorm.DB) (welfareWheelConfiguration, error
 	if err := tx.Where(commonKeyCol+" IN ?", []string{
 		welfareWheelEligibilityOptionKey,
 		welfareWheelNoPrizeOptionKey,
+		welfareWheelPauseOptionKey,
 		welfareWheelPrizeOptionKey,
 	}).Order(commonKeyCol + " ASC").Find(&options).Error; err != nil {
 		return config, err
@@ -249,6 +259,10 @@ func getWelfareWheelConfiguration(tx *gorm.DB) (welfareWheelConfiguration, error
 			}
 		case welfareWheelEligibilityOptionKey:
 			if err := common.UnmarshalJsonStr(option.Value, &config.eligibility); err != nil {
+				return config, err
+			}
+		case welfareWheelPauseOptionKey:
+			if err := common.UnmarshalJsonStr(option.Value, &config.paused); err != nil {
 				return config, err
 			}
 		}
@@ -373,8 +387,26 @@ func SaveWelfareWheelPrizeConfiguration(noPrizePercentage int, prizes []WelfareW
 		if err := tx.Model(&Option{Key: welfareWheelNoPrizeOptionKey}).Update("value", string(encodedPercentage)).Error; err != nil {
 			return err
 		}
-		return tx.Model(&Option{Key: welfareWheelPrizeOptionKey}).Update("value", string(encodedPrizes)).Error
+		if err := tx.Model(&Option{Key: welfareWheelPrizeOptionKey}).Update("value", string(encodedPrizes)).Error; err != nil {
+			return err
+		}
+		if update.Paused != nil {
+			return saveWelfareWheelPause(tx, *update.Paused)
+		}
+		return nil
 	})
+}
+
+func SetWelfareWheelPaused(paused bool) error {
+	return saveWelfareWheelPause(DB, paused)
+}
+
+func saveWelfareWheelPause(tx *gorm.DB, paused bool) error {
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "key"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value"}),
+	}).
+		Create(&Option{Key: welfareWheelPauseOptionKey, Value: strconv.FormatBool(paused)}).Error
 }
 
 func welfarePrizeSelection(stock welfareWheelStock, settings []WelfareWheelPrizeSetting, configured bool) ([]string, map[string]int) {
@@ -435,6 +467,7 @@ func GetWelfareWheelPrizeAdminConfig() (*WelfareWheelPrizeAdminConfig, error) {
 	})
 	return &WelfareWheelPrizeAdminConfig{
 		WelfareWheelEligibilitySettings: config.eligibility,
+		Paused:                          config.paused,
 		NoPrizePercentage:               config.noPrizePercentage,
 		Prizes:                          items,
 	}, nil
@@ -668,6 +701,7 @@ func welfareEligibility(tx *gorm.DB, user *User, requestSiteID, paidRechargeQuot
 func GetWelfareWheelStatus(userID, requestSiteID int, clientIP string) (*WelfareWheelStatus, error) {
 	now := time.Now()
 	date := CheckinBusinessDate(now)
+	local := now.In(time.Local)
 	config, err := activeWelfareWheelConfiguration(DB)
 	if err != nil {
 		return nil, err
@@ -688,6 +722,7 @@ func GetWelfareWheelStatus(userID, requestSiteID int, clientIP string) (*Welfare
 		DailyInviteLimit:         config.eligibility.DailyInviteLimit,
 		IPDailyLimit:             config.eligibility.ipDailyLimit(date),
 		BusinessDate:             date,
+		NextResetAt:              time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, local.Location()).Unix(),
 		SpendTiers:               config.spendTiers,
 		Events:                   []WelfareEvent{},
 		IsAdmin:                  user.Role >= common.RoleAdminUser,
@@ -704,13 +739,18 @@ func GetWelfareWheelStatus(userID, requestSiteID int, clientIP string) (*Welfare
 		return nil, err
 	}
 	status.NoPrizePercentage = config.noPrizePercentage
+	status.Paused = config.paused
 	var prizeWeights map[string]int
 	status.PrizeLabels, prizeWeights = welfarePrizeSelection(stock, config.prizes, config.prizesConfigured)
 	status.WheelSegments, status.SegmentWeights = welfareWheelSegments(status.PrizeLabels, prizeWeights, status.NoPrizePercentage)
-	status.Enabled = len(status.PrizeLabels) > 0 && requestSiteID == 0 && user.HomeSiteID == 0
-	status.Eligible, status.Reason, err = welfareEligibility(DB, &user, requestSiteID, paidRechargeQuota, requiredRechargeQuota, status.RequiredRegistrationDays, status.Enabled, now)
-	if err != nil {
-		return nil, err
+	status.Enabled = !config.paused && len(status.PrizeLabels) > 0 && requestSiteID == 0 && user.HomeSiteID == 0
+	if config.paused && requestSiteID == 0 && user.HomeSiteID == 0 {
+		status.Reason = "The welfare wheel is paused"
+	} else {
+		status.Eligible, status.Reason, err = welfareEligibility(DB, &user, requestSiteID, paidRechargeQuota, requiredRechargeQuota, status.RequiredRegistrationDays, len(status.PrizeLabels) > 0, now)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	identityHashes := welfareDailyIdentityHashes(user.Id, user.Email)
@@ -768,11 +808,13 @@ func GetWelfareWheelStatus(userID, requestSiteID int, clientIP string) (*Welfare
 		status.Reason = "This IP address has reached today's draw limit"
 	}
 
-	draws, err := getWelfareWheelHistory(userID)
-	if err != nil {
-		return nil, err
+	if requestSiteID == 0 && user.HomeSiteID == 0 {
+		draws, err := getWelfareWheelHistory(userID)
+		if err != nil {
+			return nil, err
+		}
+		status.History = draws
 	}
-	status.History = draws
 	return status, nil
 }
 
@@ -966,24 +1008,127 @@ func weightedWelfarePrizeOrder(labels []string, weights map[string]int) ([]strin
 	return order, nil
 }
 
+func welfareWheelRequestID(value string) (string, error) {
+	id, err := uuid.Parse(value)
+	if err != nil || len(value) != 36 || id == uuid.Nil {
+		return "", common.NewMessage("Invalid draw request ID")
+	}
+	return id.String(), nil
+}
+
+func GetWelfareWheelDrawResult(userID, requestSiteID int, requestID string) (*WelfareWheelResult, error) {
+	if requestSiteID != 0 || userID <= 0 {
+		return nil, common.NewMessage("This activity is available to main-site accounts only")
+	}
+	normalized, err := welfareWheelRequestID(requestID)
+	if err != nil {
+		return nil, err
+	}
+	return getWelfareWheelDrawResult(DB, userID, normalized, "")
+}
+
+func getWelfareWheelDrawResult(tx *gorm.DB, userID int, requestID, drawType string) (*WelfareWheelResult, error) {
+	account := tx.Model(&User{}).Select("id").Where("id = ? AND home_site_id = 0 AND status = ?", userID, common.UserStatusEnabled)
+	var draw WelfareWheelDraw
+	err := tx.Where("user_id = ? AND request_id = ? AND user_id IN (?)", userID, requestID, account).First(&draw).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if drawType != "" && draw.DrawType != drawType {
+		return nil, common.NewMessage("This draw request ID was already used for a different chance")
+	}
+	result := &WelfareWheelResult{
+		DrawID: draw.ID, DrawType: draw.DrawType, Won: draw.Won, PrizeName: draw.PrizeName, PrizeQuota: draw.PrizeQuota,
+		Segments: []string{draw.PrizeName}, SegmentWeights: []int{100},
+	}
+	if !draw.Won {
+		return result, nil
+	}
+	if draw.RedemptionID > 0 {
+		var code Redemption
+		err = tx.Select("key").Where("id = ? AND reserved_user_id = ?", draw.RedemptionID, userID).Find(&code).Error
+		result.RedemptionCode = code.Key
+	} else {
+		var code WelfareWheelManualCode
+		err = tx.Select("code").Where("draw_id = ?", draw.ID).Find(&code).Error
+		result.RedemptionCode = code.Code
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*WelfareWheelResult, error) {
+	return DoWelfareWheelDrawWithRequest(userID, requestSiteID, drawType, clientIP, "")
+}
+
+func DoWelfareWheelDrawWithRequest(userID, requestSiteID int, drawType, clientIP, requestID string) (*WelfareWheelResult, error) {
 	switch drawType {
 	case welfareWheelDrawDaily, welfareWheelDrawInvite, welfareWheelDrawTask, welfareWheelDrawSeasonal:
 	default:
 		return nil, common.NewMessage("Invalid draw type")
+	}
+	if requestSiteID != 0 || userID <= 0 {
+		return nil, common.NewMessage("This activity is available to main-site accounts only")
+	}
+	var normalizedRequestID *string
+	if requestID != "" {
+		normalized, err := welfareWheelRequestID(requestID)
+		if err != nil {
+			return nil, err
+		}
+		normalizedRequestID = &normalized
+		previous, err := getWelfareWheelDrawResult(DB, userID, normalized, drawType)
+		if err != nil {
+			return nil, err
+		}
+		if previous != nil {
+			return previous, nil
+		}
 	}
 	ipHash := welfareIPHash(clientIP)
 	if ipHash == "" {
 		return nil, common.NewMessage("The welfare wheel is currently unavailable")
 	}
 	result := &WelfareWheelResult{DrawType: drawType}
+	var replayed bool
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// 与奖项保存按同一顺序锁定配置，避免使用正在调整的库存。
-		config, err := activeWelfareWheelConfiguration(lockForUpdate(tx))
+		config, err := getWelfareWheelConfiguration(lockForUpdate(tx))
 		if err != nil {
 			return err
 		}
-		// 排队等待配置锁可能跨过午夜，按实际开始处理时的日期核算机会。
+		var user User
+		if err := lockForUpdate(tx).Select("id", "inviter_id", "home_site_id", "email", "created_at", "status", "quota", "unpaid_quota_balance").
+			Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&user).Error; err != nil {
+			return common.NewMessage("The welfare wheel is currently unavailable")
+		}
+		if user.HomeSiteID != 0 {
+			return common.NewMessage("This activity is available to main-site accounts only")
+		}
+		if normalizedRequestID != nil {
+			// 用户锁使排队的同一请求先读取已提交的结果。唯一索引也保护不支持行锁的 SQLite。
+			previous, err := getWelfareWheelDrawResult(tx, userID, *normalizedRequestID, drawType)
+			if err != nil {
+				return err
+			}
+			if previous != nil {
+				result, replayed = previous, true
+				return nil
+			}
+		}
+		if config.paused {
+			return common.NewMessage("The welfare wheel is paused")
+		}
+		config.spendTiers, err = config.eligibility.activityRules()
+		if err != nil {
+			return err
+		}
+		// 排队等待事务锁可能跨过午夜，按实际开始处理时的日期核算机会。
 		now := time.Now()
 		date := CheckinBusinessDate(now)
 		requiredRechargeQuota, err := config.eligibility.requiredRechargeQuota()
@@ -995,11 +1140,6 @@ func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*
 		}
 		if err := tx.Where("business_date < ?", date).Delete(&WelfareWheelIPUsage{}).Error; err != nil {
 			return err
-		}
-		var user User
-		if err := lockForUpdate(tx).Select("id", "inviter_id", "home_site_id", "email", "created_at", "status", "quota", "unpaid_quota_balance").
-			Where("id = ? AND status = ?", userID, common.UserStatusEnabled).First(&user).Error; err != nil {
-			return common.NewMessage("The welfare wheel is currently unavailable")
 		}
 		var paidRechargeQuota int
 		if requiredRechargeQuota > 0 || user.InviterId > 0 {
@@ -1044,10 +1184,21 @@ func DoWelfareWheelDraw(userID, requestSiteID int, drawType, clientIP string) (*
 			return err
 		}
 		result.Segments, result.SegmentWeights = welfareWheelSegments(labels, prizeWeights, config.noPrizePercentage)
-		return executeWelfareDraw(tx, result, sourceKey, userID, inviteeID, drawType, date, ipHash, stock, labels, prizeWeights, config.noPrizePercentage, now.Unix())
+		return executeWelfareDraw(tx, result, normalizedRequestID, sourceKey, userID, inviteeID, drawType, date, ipHash, stock, labels, prizeWeights, config.noPrizePercentage, now.Unix())
 	})
 	if err != nil {
+		var message *common.Message
+		if normalizedRequestID != nil && !errors.As(err, &message) {
+			// 写事务冲突或提交结果不明时，尝试找回已提交的同一笔抽奖。
+			previous, lookupErr := getWelfareWheelDrawResult(DB, userID, *normalizedRequestID, drawType)
+			if lookupErr == nil && previous != nil {
+				return previous, nil
+			}
+		}
 		return nil, err
+	}
+	if replayed {
+		return result, nil
 	}
 	if result.Won {
 		RecordLog(userID, LogTypeSystem, common.NewMessage("Welfare wheel prize won: {{prize}}", map[string]any{"prize": result.PrizeName}))
@@ -1084,7 +1235,7 @@ func welfareWheelSegments(labels []string, weights map[string]int, noPrizePercen
 	return segments, segmentWeights
 }
 
-func executeWelfareDraw(tx *gorm.DB, result *WelfareWheelResult, sourceKey string, userID, inviteeID int, drawType, date, ipHash string, stock welfareWheelStock, labels []string, weights map[string]int, noPrizePercentage int, now int64) error {
+func executeWelfareDraw(tx *gorm.DB, result *WelfareWheelResult, requestID *string, sourceKey string, userID, inviteeID int, drawType, date, ipHash string, stock welfareWheelStock, labels []string, weights map[string]int, noPrizePercentage int, now int64) error {
 	if len(labels) == 0 {
 		return common.NewMessage("The welfare wheel is currently unavailable")
 	}
@@ -1093,7 +1244,7 @@ func executeWelfareDraw(tx *gorm.DB, result *WelfareWheelResult, sourceKey strin
 		return err
 	}
 	draw := WelfareWheelDraw{
-		UserID: userID, DrawType: drawType, BusinessDate: date, SourceKey: sourceKey,
+		UserID: userID, RequestID: requestID, DrawType: drawType, BusinessDate: date, SourceKey: sourceKey,
 		InviteeID: inviteeID, IPHash: ipHash, CreatedAt: now,
 	}
 	var manualID int64
@@ -1103,20 +1254,17 @@ func executeWelfareDraw(tx *gorm.DB, result *WelfareWheelResult, sourceKey strin
 			return err
 		}
 		if prize == nil {
-			draw.PrizeName = "No prize"
-			result.PrizeName, result.SegmentIndex = "No prize", 0
-			result.Segments = []string{"No prize"}
-			result.SegmentWeights = []int{100}
-		} else {
-			prizeIndex := slices.Index(labels, label)
-			draw.Won, draw.PrizeName, draw.PrizeQuota, draw.RedemptionID = true, label, prize.redemption.Quota, prize.redemption.Id
-			result.Won, result.PrizeName, result.PrizeQuota, result.RedemptionCode = true, label, prize.redemption.Quota, prize.redemption.Key
-			if prize.manual.ID > 0 {
-				manualID = prize.manual.ID
-				result.RedemptionCode = prize.manual.Code
-			}
-			result.SegmentIndex = prizeIndex + 1
+			// 中奖时库存若恰好耗尽，回滚本次机会与 IP 次数。
+			return common.NewMessage("The welfare wheel is waiting for prize codes")
 		}
+		prizeIndex := slices.Index(labels, label)
+		draw.Won, draw.PrizeName, draw.PrizeQuota, draw.RedemptionID = true, label, prize.redemption.Quota, prize.redemption.Id
+		result.Won, result.PrizeName, result.PrizeQuota, result.RedemptionCode = true, label, prize.redemption.Quota, prize.redemption.Key
+		if prize.manual.ID > 0 {
+			manualID = prize.manual.ID
+			result.RedemptionCode = prize.manual.Code
+		}
+		result.SegmentIndex = prizeIndex + 1
 	} else {
 		draw.PrizeName = "No prize"
 		result.PrizeName, result.SegmentIndex = "No prize", 0
@@ -1124,6 +1272,7 @@ func executeWelfareDraw(tx *gorm.DB, result *WelfareWheelResult, sourceKey strin
 	if err := tx.Create(&draw).Error; err != nil {
 		return err
 	}
+	result.DrawID = draw.ID
 	if manualID > 0 {
 		claim := tx.Model(&WelfareWheelManualCode{}).Where("id = ? AND draw_id IS NULL", manualID).UpdateColumn("draw_id", draw.ID)
 		if claim.Error != nil {
