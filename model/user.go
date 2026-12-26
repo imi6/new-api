@@ -107,6 +107,8 @@ type User struct {
 	UnpaidQuotaBalance     int                        `json:"-" gorm:"type:int;default:0;column:unpaid_quota_balance"`        // 尚未消耗的赠送额度
 	PaidQuotaConsumed      int                        `json:"-" gorm:"type:int;default:0;column:paid_quota_consumed"`         // 已消耗的充值额度
 	AffiliateRebateClaimed int                        `json:"-" gorm:"type:int;default:0;column:affiliate_rebate_claimed"`    // 已提取的消费返利
+	AffiliateRebateCovered int                        `json:"-" gorm:"type:int;default:0;column:affiliate_rebate_covered"`    // 作为受邀人已结算过返利的充值消费
+	AffiliateRebateEarned  int                        `json:"-" gorm:"type:int;default:0;column:affiliate_rebate_earned"`     // 作为受邀人为邀请人产生的返利
 	InviterId              int                        `json:"inviter_id" gorm:"type:int;column:inviter_id;index"`
 	DeletedAt              gorm.DeletedAt             `gorm:"index"`
 	LinuxDOId              string                     `json:"linux_do_id" gorm:"column:linux_do_id;index"`
