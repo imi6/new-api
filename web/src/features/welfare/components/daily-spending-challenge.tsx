@@ -43,6 +43,7 @@ export function DailySpendingChallenge({
   if (!tiers) return null
 
   const spend = status.daily_spend_quota ?? 0
+  const nextTier = tiers.find((tier) => tier.threshold_quota > spend)
   return (
     <Card>
       <CardHeader className='flex flex-col gap-3 md:flex-row md:justify-between'>
@@ -86,34 +87,47 @@ export function DailySpendingChallenge({
             {t('No spending challenge is active today.')}
           </p>
         ) : (
-          <ul className='grid gap-4 sm:grid-cols-2'>
-            {tiers.map((tier) => {
-              const reached = spend >= tier.threshold_quota
-              const label = t('Spend {{amount}} for {{draws}} extra draws', {
-                amount: formatQuota(tier.threshold_quota),
-                draws: formatNumber(tier.draws, locale),
-              })
-              return (
-                <li key={tier.threshold_usd} className='grid gap-2'>
-                  <div className='flex flex-wrap items-center justify-between gap-2 text-sm'>
-                    <span>{label}</span>
-                    <Badge variant={reached ? 'secondary' : 'outline'}>
-                      {reached ? t('Completed') : t('In Progress')}
-                    </Badge>
-                  </div>
-                  <Progress
-                    aria-label={label}
-                    aria-valuetext={formatQuota(
-                      Math.min(spend, tier.threshold_quota)
-                    )}
-                    locale={locale}
-                    value={Math.min(spend, tier.threshold_quota)}
-                    max={tier.threshold_quota}
-                  />
-                </li>
-              )
-            })}
-          </ul>
+          <div className='space-y-4'>
+            {nextTier && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Spend {{amount}} more to earn {{draws}} extra draws today',
+                  {
+                    amount: formatQuota(nextTier.threshold_quota - spend),
+                    draws: formatNumber(nextTier.draws, locale),
+                  }
+                )}
+              </p>
+            )}
+            <ul className='grid gap-4 sm:grid-cols-2'>
+              {tiers.map((tier) => {
+                const reached = spend >= tier.threshold_quota
+                const label = t('Spend {{amount}} for {{draws}} extra draws', {
+                  amount: formatQuota(tier.threshold_quota),
+                  draws: formatNumber(tier.draws, locale),
+                })
+                return (
+                  <li key={tier.threshold_usd} className='grid gap-2'>
+                    <div className='flex flex-wrap items-center justify-between gap-2 text-sm'>
+                      <span>{label}</span>
+                      <Badge variant={reached ? 'secondary' : 'outline'}>
+                        {reached ? t('Completed') : t('In Progress')}
+                      </Badge>
+                    </div>
+                    <Progress
+                      aria-label={label}
+                      aria-valuetext={formatQuota(
+                        Math.min(spend, tier.threshold_quota)
+                      )}
+                      locale={locale}
+                      value={Math.min(spend, tier.threshold_quota)}
+                      max={tier.threshold_quota}
+                    />
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
         )}
       </CardContent>
     </Card>

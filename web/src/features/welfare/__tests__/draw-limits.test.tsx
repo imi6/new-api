@@ -153,5 +153,93 @@ it('shows progress for each spending tier and uses the selected task chance even
     name: 'No prize this time',
   })
   expect(result).toHaveAccessibleDescription('Task chance')
-  expect(post).toHaveBeenCalledWith('/api/user/welfare/wheel', { type: 'task' })
+  expect(post).toHaveBeenCalledWith(
+    '/api/user/welfare/wheel',
+    { type: 'task', request_id: expect.any(String) },
+    expect.any(Object)
+  )
+})
+
+it('recovers a committed draw after the response is lost without sending a second draw', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockRejectedValue(new Error('network lost'))
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        draw_id: 27,
+        draw_type: 'daily',
+        won: true,
+        prize_name: 'Coupon',
+        prize_quota: 0,
+        redemption_code: 'demo-prize',
+        segment_index: 0,
+        segments: ['Coupon'],
+        segment_weights: [100],
+      },
+    },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WheelCard status={status} />
+    </QueryClientProvider>
+  )
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Use daily chance' }))
+
+  expect(
+    await screen.findByRole('dialog', { name: 'You won Coupon' })
+  ).toBeVisible()
+  expect(screen.getByText('demo-prize')).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(get).toHaveBeenCalledWith(
+    '/api/user/welfare/wheel/result',
+    expect.objectContaining({
+      params: { request_id: post.mock.calls[0][1].request_id },
+    })
+  )
+})
+
+it('uses the same request ID when a pending draw has no result to recover yet', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockRejectedValueOnce(new Error('network lost'))
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          draw_type: 'daily',
+          won: false,
+          prize_name: 'No prize',
+          prize_quota: 0,
+          redemption_code: '',
+          segment_index: 0,
+          segments: ['No prize'],
+        },
+      },
+    })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: null },
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WheelCard status={status} />
+    </QueryClientProvider>
+  )
+
+  await user.click(screen.getByRole('button', { name: 'Use daily chance' }))
+  const retry = await screen.findByRole('button', { name: 'Retry this draw' })
+  expect(
+    screen.getByRole('button', { name: 'Use daily chance' })
+  ).toBeDisabled()
+  await user.click(retry)
+
+  expect(
+    await screen.findByRole('dialog', { name: 'No prize this time' })
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(post.mock.calls[1][1]).toEqual(post.mock.calls[0][1])
 })

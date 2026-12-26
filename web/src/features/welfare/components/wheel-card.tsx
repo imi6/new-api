@@ -25,21 +25,28 @@ import { Dialog } from '@/components/dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import type { WelfareDrawType, WelfareWheelStatus } from '@/features/welfare/api'
+import type {
+  WelfareDrawType,
+  WelfareWheelStatus,
+} from '@/features/welfare/api'
 import { WheelGraphic } from '@/features/welfare/components/wheel-graphic'
 import { WheelResultDialog } from '@/features/welfare/components/wheel-result-dialog'
-import { useWheelDraw, wheelSegmentWeights } from '@/features/welfare/use-wheel-draw'
+import {
+  useWheelDraw,
+  wheelSegmentWeights,
+} from '@/features/welfare/use-wheel-draw'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
 interface WheelCardProps {
   status: WelfareWheelStatus
+  userId?: number
 }
 
 export function WheelCard(props: WheelCardProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const draw = useWheelDraw()
+  const draw = useWheelDraw(props.userId)
   const [choosingChance, setChoosingChance] = useState(false)
   const noPrizePercentage = props.status.no_prize_percentage ?? 50
   const { wheel_segments, prize_labels, segment_weights } = props.status
@@ -50,14 +57,17 @@ export function WheelCard(props: WheelCardProps) {
       : ['No prize', t('Prize pool is being prepared')]
   }
   const visibleSegments = draw.layout?.segments ?? segments
-  const visibleWeights = draw.layout?.weights ?? wheelSegmentWeights(segments, segment_weights)
+  const visibleWeights =
+    draw.layout?.weights ?? wheelSegmentWeights(segments, segment_weights)
   const freeRemaining =
-    props.status.free_draw_remaining ?? (props.status.free_draw_available ? 1 : 0)
+    props.status.free_draw_remaining ??
+    (props.status.free_draw_available ? 1 : 0)
   const canDraw =
     props.status.enabled &&
     props.status.eligible &&
     props.status.ip_draws_remaining > 0 &&
     draw.activeChance === null &&
+    !draw.pendingChance &&
     draw.result === null
   const chances: {
     type: WelfareDrawType
@@ -87,10 +97,14 @@ export function WheelCard(props: WheelCardProps) {
     })
   }
   const today = props.status.business_date
-  const hasSeasonalDraws = today && props.status.events?.some(
-    (event) =>
-      event.daily_draws > 0 && event.start_date <= today && today <= event.end_date
-  )
+  const hasSeasonalDraws =
+    today &&
+    props.status.events?.some(
+      (event) =>
+        event.daily_draws > 0 &&
+        event.start_date <= today &&
+        today <= event.end_date
+    )
   if (hasSeasonalDraws || (props.status.seasonal_draw_remaining ?? 0) > 0) {
     chances.push({
       type: 'seasonal',
@@ -113,23 +127,27 @@ export function WheelCard(props: WheelCardProps) {
   }
 
   return (
-    <Card className='overflow-hidden border-primary/15 bg-gradient-to-br from-primary/5 via-background to-amber-500/5'>
+    <Card className='border-primary/15 from-primary/5 via-background overflow-hidden bg-gradient-to-br to-amber-500/5'>
       <CardHeader>
         <div className='flex items-center justify-between gap-3'>
           <div>
             <CardTitle className='flex items-center gap-2'>
-              <Gift className='size-5 text-primary' aria-hidden='true' />
+              <Gift className='text-primary size-5' aria-hidden='true' />
               {t('Lucky wheel')}
             </CardTitle>
-            <p className='mt-1 text-sm text-muted-foreground'>
-              {t('Spin for a redemption code. Each winning code can be redeemed once.')}
+            <p className='text-muted-foreground mt-1 text-sm'>
+              {t(
+                'Spin for a redemption code. Each winning code can be redeemed once.'
+              )}
             </p>
           </div>
-          <Badge variant='secondary'>
-            {t('Win chance {{percent}}%', {
-              percent: 100 - noPrizePercentage,
-            })}
-          </Badge>
+          {props.status.enabled && (
+            <Badge variant='secondary'>
+              {t('Win chance {{percent}}%', {
+                percent: 100 - noPrizePercentage,
+              })}
+            </Badge>
+          )}
         </div>
       </CardHeader>
       <CardContent className='grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.8fr)] lg:items-center'>
@@ -153,7 +171,11 @@ export function WheelCard(props: WheelCardProps) {
                 variant='ghost'
                 aria-label={t('Choose a chance to spin')}
                 title={t('Choose a chance to spin')}
-                disabled={draw.activeChance !== null || draw.result !== null}
+                disabled={
+                  draw.activeChance !== null ||
+                  !!draw.pendingChance ||
+                  draw.result !== null
+                }
                 className='absolute inset-0 z-30 h-full w-full cursor-pointer rounded-[1.75rem] p-0 hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent'
               />
             }
@@ -169,7 +191,9 @@ export function WheelCard(props: WheelCardProps) {
                 >
                   {chance.label}
                   <span className='text-xs font-normal'>
-                    {t('Remaining chances: {{count}}', { count: chance.remaining })}
+                    {t('Remaining chances: {{count}}', {
+                      count: chance.remaining,
+                    })}
                   </span>
                 </Button>
               ))}
@@ -181,20 +205,32 @@ export function WheelCard(props: WheelCardProps) {
           {props.status.daily_free_limit !== undefined &&
             props.status.daily_invite_limit !== undefined &&
             props.status.ip_daily_limit !== undefined && (
-              <div className='grid gap-1 text-sm leading-6 text-muted-foreground'>
+              <div className='text-muted-foreground grid gap-1 text-sm leading-6'>
                 <p>
                   {t(
                     'Daily limits are {{daily}} free draws per account or email, {{invite}} invitation draws per user, and {{ip}} total draws per IP.',
                     {
-                      daily: formatNumber(props.status.daily_free_limit, locale),
-                      invite: formatNumber(props.status.daily_invite_limit, locale),
+                      daily: formatNumber(
+                        props.status.daily_free_limit,
+                        locale
+                      ),
+                      invite: formatNumber(
+                        props.status.daily_invite_limit,
+                        locale
+                      ),
                       ip: formatNumber(props.status.ip_daily_limit, locale),
                     }
                   )}
                 </p>
-                <p>{t('Invited users must make a paid top-up before spinning the wheel')}</p>
                 <p>
-                  {t('An invited main-site account older than 7 days earns its inviter one chance after making a paid top-up and using paid quota.')}
+                  {t(
+                    'Invited users must make a paid top-up before spinning the wheel'
+                  )}
+                </p>
+                <p>
+                  {t(
+                    'An invited main-site account older than 7 days earns its inviter one chance after making a paid top-up and using paid quota.'
+                  )}
                 </p>
               </div>
             )}
@@ -207,21 +243,46 @@ export function WheelCard(props: WheelCardProps) {
               label={t('Invitation chances')}
               value={formatNumber(props.status.invite_draw_count, locale)}
             />
+            {!!props.status.spend_tiers?.length && (
+              <ChanceSummary
+                label={t('Task draws remaining today')}
+                value={formatNumber(
+                  props.status.task_draw_remaining ?? 0,
+                  locale
+                )}
+              />
+            )}
+            {hasSeasonalDraws && (
+              <ChanceSummary
+                label={t('Seasonal chances')}
+                value={formatNumber(
+                  props.status.seasonal_draw_remaining ?? 0,
+                  locale
+                )}
+              />
+            )}
             <ChanceSummary
               label={t('Remaining chances from this IP today')}
               value={formatNumber(props.status.ip_draws_remaining, locale)}
             />
           </div>
+          {!!props.status.next_reset_at && (
+            <p className='text-muted-foreground text-sm'>
+              {t('Daily limits reset at {{time}} (your local time)', {
+                time: formatTimestampToDate(props.status.next_reset_at),
+              })}
+            </p>
+          )}
 
           {props.status.reason && (
-            <p className='rounded-lg border border-border/70 bg-background/80 p-3 text-sm text-muted-foreground'>
+            <p className='border-border/70 bg-background/80 text-muted-foreground rounded-lg border p-3 text-sm'>
               {t(props.status.reason)}
             </p>
           )}
 
           {props.status.is_admin && (
-            <div className='rounded-lg border border-dashed p-3 text-sm text-muted-foreground'>
-              <div className='flex items-center gap-2 font-medium text-foreground'>
+            <div className='text-muted-foreground rounded-lg border border-dashed p-3 text-sm'>
+              <div className='text-foreground flex items-center gap-2 font-medium'>
                 <Ticket className='size-4' aria-hidden='true' />
                 {t('Configure wheel prizes')}
               </div>
@@ -234,7 +295,11 @@ export function WheelCard(props: WheelCardProps) {
                 <Button size='sm' render={<Link to='/welfare-prizes' />}>
                   {t('Configure wheel prizes')}
                 </Button>
-                <Button size='sm' variant='outline' render={<Link to='/redemption-codes' />}>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  render={<Link to='/redemption-codes' />}
+                >
                   {t('Manage redemption codes')}
                 </Button>
               </div>
@@ -250,17 +315,51 @@ export function WheelCard(props: WheelCardProps) {
                 onClick={() => startDraw(chance)}
               >
                 {draw.activeChance === chance.type ? (
-                  <LoaderCircle className='motion-safe:animate-spin' aria-hidden='true' />
+                  <LoaderCircle
+                    className='motion-safe:animate-spin'
+                    aria-hidden='true'
+                  />
                 ) : (
                   <Gift aria-hidden='true' />
                 )}
-                {draw.activeChance === chance.type ? t('Spinning…') : chance.label}
+                {draw.activeChance === chance.type
+                  ? t('Spinning…')
+                  : chance.label}
               </Button>
             ))}
           </div>
 
+          {draw.pendingChance && !draw.activeChance && !draw.result && (
+            <div
+              className='space-y-2 rounded-lg border p-3 text-sm'
+              role='status'
+            >
+              <p>
+                {draw.checkingResult
+                  ? t('Checking your last draw')
+                  : t(
+                      'The last result is unconfirmed. Retry to resume the same draw.'
+                    )}
+              </p>
+              {!draw.checkingResult && (
+                <Button
+                  variant='outline'
+                  size='sm'
+                  onClick={() => {
+                    if (draw.pendingChance) void draw.spin(draw.pendingChance)
+                  }}
+                >
+                  {t('Retry this draw')}
+                </Button>
+              )}
+            </div>
+          )}
+
           {draw.result && (
-            <WheelResultDialog result={draw.result} onClose={draw.closeResult} />
+            <WheelResultDialog
+              result={draw.result}
+              onClose={draw.closeResult}
+            />
           )}
         </div>
       </CardContent>
@@ -270,8 +369,8 @@ export function WheelCard(props: WheelCardProps) {
 
 function ChanceSummary(props: { label: string; value: string }) {
   return (
-    <div className='rounded-lg border bg-background/80 p-3'>
-      <div className='text-xs text-muted-foreground'>{props.label}</div>
+    <div className='bg-background/80 rounded-lg border p-3'>
+      <div className='text-muted-foreground text-xs'>{props.label}</div>
       <div className='mt-1 font-semibold tabular-nums'>{props.value}</div>
     </div>
   )
