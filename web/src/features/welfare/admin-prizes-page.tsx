@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Plus, Save, Trash2 } from 'lucide-react'
+import { CirclePause, Play, Plus, Save, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -26,16 +26,20 @@ import { toast } from 'sonner'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   getAdminWelfareWheelPrizes,
   saveAdminWelfareWheelPrizes,
+  setAdminWelfareWheelPaused,
   WELFARE_WHEEL_QUERY_KEY,
   type WelfareEvent,
+  type WelfareWheelPrizeAdminConfig,
   type WelfareWheelPrizeSetting,
 } from '@/features/welfare/api'
 import { toIntlLocale } from '@/i18n/languages'
@@ -44,6 +48,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import { PrizeCodesDialog } from './components/prize-codes-dialog'
 import { SpendTierEditor } from './components/spend-tier-editor'
+import { WelfareDrawLedger } from './components/welfare-draw-ledger'
 import { WelfareEventEditor } from './components/welfare-events'
 import { isValidWelfareEvents } from './event-settings'
 import { validSpendTiers, type SpendTierDraft } from './lib/spend-tiers'
@@ -51,6 +56,7 @@ import { validSpendTiers, type SpendTierDraft } from './lib/spend-tiers'
 const ADMIN_PRIZES_QUERY_KEY = ['welfare', 'admin', 'prizes'] as const
 const MAX_REGISTRATION_DAYS = 36500
 const MAX_DAILY_DRAWS = 10000
+const LOW_STOCK_THRESHOLD = 5
 type DraftPrize = WelfareWheelPrizeSetting & { rowKey: string }
 
 export function WelfareWheelPrizeManagementPage() {
@@ -70,11 +76,30 @@ export function WelfareWheelPrizeManagementPage() {
     queryKey: ADMIN_PRIZES_QUERY_KEY,
     queryFn: ({ signal }) => getAdminWelfareWheelPrizes(signal),
   })
+  const paused = prizes.data?.paused === true
+
+  const pause = useMutation({
+    mutationFn: setAdminWelfareWheelPaused,
+    onSuccess: async (_result, nextPaused) => {
+      await queryClient.cancelQueries({ queryKey: ADMIN_PRIZES_QUERY_KEY })
+      queryClient.setQueryData<WelfareWheelPrizeAdminConfig>(
+        ADMIN_PRIZES_QUERY_KEY,
+        (config) => (config ? { ...config, paused: nextPaused } : config)
+      )
+      await queryClient.invalidateQueries({ queryKey: WELFARE_WHEEL_QUERY_KEY })
+      toast.success(t('Saved successfully'))
+    },
+    onError: (error) =>
+      handleServerError(error, t('Could not change wheel availability')),
+  })
 
   useEffect(() => {
     if (prizes.data && !dirty) {
       setDraft(
-        prizes.data.prizes.map((prize) => ({ ...prize, rowKey: `saved:${prize.name}` }))
+        prizes.data.prizes.map((prize) => ({
+          ...prize,
+          rowKey: `saved:${prize.name}`,
+        }))
       )
       setNoPrizePercentage(String(prizes.data.no_prize_percentage))
       setRegistrationDays(String(prizes.data.required_registration_days))
@@ -126,10 +151,14 @@ export function WelfareWheelPrizeManagementPage() {
       setDirty(false)
       toast.success(t('Saved successfully'))
     },
-    onError: (error) => handleServerError(error, t('Failed to save prize settings')),
+    onError: (error) =>
+      handleServerError(error, t('Failed to save prize settings')),
   })
 
-  function updatePrize(index: number, changes: Partial<WelfareWheelPrizeSetting>) {
+  function updatePrize(
+    index: number,
+    changes: Partial<WelfareWheelPrizeSetting>
+  ) {
     setDirty(true)
     setDraft((current) =>
       current.map((prize, prizeIndex) =>
@@ -149,7 +178,9 @@ export function WelfareWheelPrizeManagementPage() {
 
   function removePrize(index: number) {
     setDirty(true)
-    setDraft((current) => current.filter((_, prizeIndex) => prizeIndex !== index))
+    setDraft((current) =>
+      current.filter((_, prizeIndex) => prizeIndex !== index)
+    )
   }
 
   const parsedRegistrationDays = Number(registrationDays)
@@ -165,40 +196,103 @@ export function WelfareWheelPrizeManagementPage() {
   ] as const
   const validDailyLimit = (value: string) =>
     /^\d+$/.test(value) && Number(value) <= MAX_DAILY_DRAWS
+  const noPrizeRate = Number(noPrizePercentage)
+  const noPrizeRateValid =
+    noPrizePercentage.trim() !== '' &&
+    Number.isInteger(noPrizeRate) &&
+    noPrizeRate >= 0 &&
+    noPrizeRate <= 100
+  const validPrizeWeights = draft.every(
+    (prize) =>
+      Number.isInteger(prize.weight) &&
+      prize.weight >= 1 &&
+      prize.weight <= 10000
+  )
+  const validPrizeNames =
+    draft.every((prize) => prize.name.trim()) &&
+    new Set(draft.map((prize) => prize.name.trim())).size === draft.length
+  const availablePrizes = draft.filter(
+    (prize) => prize.enabled && prize.stock_count > 0
+  )
+  const availableWeight = availablePrizes.reduce(
+    (sum, prize) => sum + prize.weight,
+    0
+  )
+  const oddsFormatter = new Intl.NumberFormat(locale, {
+    style: 'percent',
+    maximumFractionDigits: 2,
+  })
+
+  function prizeOdds(prize: DraftPrize) {
+    if (
+      availableWeight <= 0 ||
+      !noPrizeRateValid ||
+      !validPrizeWeights ||
+      !validPrizeNames
+    ) {
+      return '—'
+    }
+    if (!prize.enabled || prize.stock_count <= 0) return oddsFormatter.format(0)
+    const odds = ((100 - noPrizeRate) * prize.weight) / (100 * availableWeight)
+    if (odds > 0 && odds < 0.0001) {
+      return `< ${oddsFormatter.format(0.0001)}`
+    }
+    return oddsFormatter.format(odds)
+  }
+
   const canSave =
     dirty &&
     !save.isPending &&
+    !pause.isPending &&
     registrationDaysValid &&
     rechargeUsdValid &&
     validSpendTiers(spendTiers) &&
     isValidWelfareEvents(events) &&
     dailyLimitFields.every(({ name }) => validDailyLimit(dailyLimits[name])) &&
-    noPrizePercentage.trim() !== '' &&
-    Number.isInteger(Number(noPrizePercentage)) &&
-    Number(noPrizePercentage) >= 0 &&
-    Number(noPrizePercentage) <= 100 &&
-    draft.every(
-      (prize) =>
-        prize.name.trim() &&
-        Number.isInteger(prize.weight) &&
-        prize.weight >= 1 &&
-        prize.weight <= 10000
-    )
+    noPrizeRateValid &&
+    validPrizeWeights &&
+    validPrizeNames
 
   return (
-    <SectionPageLayout>
-      <SectionPageLayout.Title>{t('Wheel prize settings')}</SectionPageLayout.Title>
+    <SectionPageLayout stackActionsOnMobile>
+      <SectionPageLayout.Title>
+        {t('Wheel prize settings')}
+      </SectionPageLayout.Title>
       <SectionPageLayout.Actions>
+        {prizes.isSuccess && (
+          <Button
+            aria-busy={pause.isPending}
+            variant={paused ? 'default' : 'outline'}
+            disabled={pause.isPending || save.isPending}
+            onClick={() => pause.mutate(!paused)}
+          >
+            {paused ? (
+              <Play aria-hidden='true' />
+            ) : (
+              <CirclePause aria-hidden='true' />
+            )}
+            {paused ? t('Resume wheel') : t('Pause wheel')}
+          </Button>
+        )}
         <Button render={<Link to='/redemption-codes' />} variant='outline'>
           {t('Manage redemption codes')}
         </Button>
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='mx-auto grid w-full max-w-7xl gap-4'>
-          <Card>
+        <Tabs
+          className='mx-auto w-full max-w-7xl gap-4'
+          defaultValue='settings'
+        >
+          <TabsList>
+            <TabsTrigger value='settings'>
+              {t('Wheel prize settings')}
+            </TabsTrigger>
+            <TabsTrigger value='ledger'>{t('Draw ledger')}</TabsTrigger>
+          </TabsList>
+          <TabsContent render={<Card />} value='settings'>
             <CardHeader>
               <CardTitle>{t('Configure prizes and weights')}</CardTitle>
-              <p className='text-sm text-muted-foreground'>
+              <p className='text-muted-foreground text-sm'>
                 {t('Only enabled prizes with available codes can be won.')}
               </p>
             </CardHeader>
@@ -209,6 +303,14 @@ export function WelfareWheelPrizeManagementPage() {
               )}
               {prizes.isSuccess && (
                 <>
+                  {paused && (
+                    <Alert>
+                      <CirclePause aria-hidden='true' />
+                      <AlertDescription>
+                        {t('The welfare wheel is paused')}
+                      </AlertDescription>
+                    </Alert>
+                  )}
                   <div className='grid gap-1.5 sm:max-w-xs'>
                     <label
                       className='text-sm font-medium'
@@ -217,6 +319,7 @@ export function WelfareWheelPrizeManagementPage() {
                       {t('No-prize probability (%)')}
                     </label>
                     <Input
+                      disabled={save.isPending}
                       id='welfare-wheel-no-prize-percentage'
                       max={100}
                       min={0}
@@ -228,7 +331,7 @@ export function WelfareWheelPrizeManagementPage() {
                       type='number'
                       value={noPrizePercentage}
                     />
-                    <p className='text-xs text-muted-foreground'>
+                    <p className='text-muted-foreground text-xs'>
                       {t(
                         'The remaining probability is distributed among enabled prizes according to their relative weights.'
                       )}
@@ -240,10 +343,12 @@ export function WelfareWheelPrizeManagementPage() {
                     </legend>
                     <p
                       id='welfare-wheel-threshold-hint'
-                      className='text-xs text-muted-foreground'
+                      className='text-muted-foreground text-xs'
                     >
                       {t('Set either threshold to 0 to disable it.')}{' '}
-                      {t('Invited users must make a paid top-up before spinning the wheel')}
+                      {t(
+                        'Invited users must make a paid top-up before spinning the wheel'
+                      )}
                     </p>
                     <div className='grid gap-3 sm:grid-cols-2'>
                       <div className='grid gap-1.5'>
@@ -270,7 +375,7 @@ export function WelfareWheelPrizeManagementPage() {
                         />
                         <p
                           id='welfare-wheel-registration-error'
-                          className='text-xs text-destructive'
+                          className='text-destructive text-xs'
                         >
                           {dirty &&
                             !registrationDaysValid &&
@@ -299,7 +404,7 @@ export function WelfareWheelPrizeManagementPage() {
                         />
                         <p
                           id='welfare-wheel-recharge-error'
-                          className='text-xs text-destructive'
+                          className='text-destructive text-xs'
                         >
                           {dirty &&
                             !rechargeUsdValid &&
@@ -314,7 +419,10 @@ export function WelfareWheelPrizeManagementPage() {
                     <div className='grid gap-3 sm:grid-cols-2'>
                       {dailyLimitFields.map(({ name, label }) => (
                         <div className='grid gap-1.5' key={name}>
-                          <label className='text-sm font-medium' htmlFor={`wheel-limit-${name}`}>
+                          <label
+                            className='text-sm font-medium'
+                            htmlFor={`wheel-limit-${name}`}
+                          >
                             {label}
                           </label>
                           <Input
@@ -324,24 +432,37 @@ export function WelfareWheelPrizeManagementPage() {
                             max={MAX_DAILY_DRAWS}
                             step={1}
                             disabled={save.isPending}
-                            aria-invalid={dirty && !validDailyLimit(dailyLimits[name])}
+                            aria-invalid={
+                              dirty && !validDailyLimit(dailyLimits[name])
+                            }
                             aria-describedby={`wheel-limits-hint wheel-limit-${name}-error`}
                             value={dailyLimits[name]}
                             onChange={(event) => {
                               const value = event.target.value
                               setDirty(true)
-                              setDailyLimits((current) => ({ ...current, [name]: value }))
+                              setDailyLimits((current) => ({
+                                ...current,
+                                [name]: value,
+                              }))
                             }}
                           />
-                          <div id={`wheel-limit-${name}-error`} className='empty:hidden text-xs text-destructive'>
+                          <div
+                            id={`wheel-limit-${name}-error`}
+                            className='text-destructive text-xs empty:hidden'
+                          >
                             {dirty &&
                               !validDailyLimit(dailyLimits[name]) &&
-                              t('Daily draw limits must be between 0 and 10000')}
+                              t(
+                                'Daily draw limits must be between 0 and 10000'
+                              )}
                           </div>
                         </div>
                       ))}
                     </div>
-                    <p id='wheel-limits-hint' className='text-xs text-muted-foreground'>
+                    <p
+                      id='wheel-limits-hint'
+                      className='text-muted-foreground text-xs'
+                    >
                       {t('Set a limit to 0 to disable that type of draw.')}
                     </p>
                   </div>
@@ -366,15 +487,29 @@ export function WelfareWheelPrizeManagementPage() {
                     />
                   )}
                   {draft.length === 0 ? (
-                    <p className='rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground'>
+                    <p className='text-muted-foreground rounded-lg border border-dashed p-6 text-center text-sm'>
                       {t('No wheel prizes configured')}
                     </p>
                   ) : (
                     <div className='grid gap-3'>
+                      <p className='text-muted-foreground text-sm'>
+                        {t(
+                          'Odds use the available stock shown here. When a prize sells out, its share goes to the other in-stock prizes.'
+                        )}
+                      </p>
+                      {availablePrizes.length === 0 && (
+                        <Alert variant='destructive'>
+                          <AlertDescription>
+                            {t('No enabled prizes in stock.')}
+                          </AlertDescription>
+                        </Alert>
+                      )}
                       {draft.map((prize, index) => (
                         <div
-                          className='grid gap-3 rounded-xl border p-3 sm:grid-cols-[minmax(0,1fr)_7rem_auto_auto_auto] sm:items-end'
+                          aria-label={prize.name || t('Prize name')}
+                          className='grid gap-3 rounded-xl border p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_7rem_auto_auto_auto_auto] lg:items-end'
                           key={prize.rowKey}
+                          role='group'
                         >
                           <div className='grid gap-1.5'>
                             <label
@@ -386,7 +521,8 @@ export function WelfareWheelPrizeManagementPage() {
                             <Input
                               disabled={
                                 save.isPending ||
-                                (prize.legacy_stock_count ?? prize.stock_count) > 0
+                                (prize.legacy_stock_count ??
+                                  prize.stock_count) > 0
                               }
                               id={`wheel-prize-name-${index}`}
                               maxLength={80}
@@ -420,28 +556,52 @@ export function WelfareWheelPrizeManagementPage() {
                             />
                           </div>
                           <div className='grid gap-1.5'>
-                            <span className='flex items-center gap-2 text-sm font-medium'>
+                            <span className='text-muted-foreground text-sm'>
+                              {t('Estimated chance per draw')}
+                            </span>
+                            <span className='text-sm font-medium tabular-nums'>
+                              {prizeOdds(prize)}
+                            </span>
+                          </div>
+                          <div className='grid gap-1.5'>
+                            <span className='flex flex-wrap items-center gap-2 text-sm font-medium'>
                               {t('Available codes')}
                               <Badge variant='secondary'>
                                 {formatNumber(prize.stock_count, locale)}
                               </Badge>
+                              {prize.enabled && prize.stock_count === 0 && (
+                                <Badge variant='destructive'>
+                                  {t('Out of stock')}
+                                </Badge>
+                              )}
+                              {prize.enabled &&
+                                prize.stock_count > 0 &&
+                                prize.stock_count <= LOW_STOCK_THRESHOLD && (
+                                  <Badge variant='warning'>
+                                    {t('Low stock')}
+                                  </Badge>
+                                )}
                             </span>
                             <PrizeCodesDialog
                               prize={prize}
                               disabled={save.isPending}
                               excludedIds={draft.flatMap((other, otherIndex) =>
-                                otherIndex === index ? [] : (other.redemption_ids ?? [])
+                                otherIndex === index
+                                  ? []
+                                  : (other.redemption_ids ?? [])
                               )}
                               onApply={(manualCodes, redemptionIds) =>
                                 updatePrize(index, {
                                   manual_codes: manualCodes,
                                   redemption_ids: redemptionIds,
                                   stock_count:
-                                    (prize.legacy_stock_count ?? prize.stock_count) +
+                                    (prize.legacy_stock_count ??
+                                      prize.stock_count) +
                                     manualCodes.length +
                                     redemptionIds.length,
                                   legacy_stock_count:
-                                    prize.legacy_stock_count ?? prize.stock_count,
+                                    prize.legacy_stock_count ??
+                                    prize.stock_count,
                                 })
                               }
                             />
@@ -462,7 +622,8 @@ export function WelfareWheelPrizeManagementPage() {
                             })}
                             disabled={
                               save.isPending ||
-                              (prize.legacy_stock_count ?? prize.stock_count) > 0
+                              (prize.legacy_stock_count ?? prize.stock_count) >
+                                0
                             }
                             onClick={() => removePrize(index)}
                             size='icon'
@@ -484,10 +645,7 @@ export function WelfareWheelPrizeManagementPage() {
                       <Plus aria-hidden='true' />
                       {t('Add prize')}
                     </Button>
-                    <Button
-                      disabled={!canSave}
-                      onClick={() => save.mutate()}
-                    >
+                    <Button disabled={!canSave} onClick={() => save.mutate()}>
                       <Save aria-hidden='true' />
                       {save.isPending ? t('Saving...') : t('Save changes')}
                     </Button>
@@ -495,8 +653,11 @@ export function WelfareWheelPrizeManagementPage() {
                 </>
               )}
             </CardContent>
-          </Card>
-        </div>
+          </TabsContent>
+          <TabsContent value='ledger'>
+            <WelfareDrawLedger />
+          </TabsContent>
+        </Tabs>
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

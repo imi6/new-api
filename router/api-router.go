@@ -254,6 +254,9 @@ func SetApiRouter(router *gin.Engine) {
 
 				// 福利中心路由
 				selfRoute.GET("/welfare/wheel", middleware.DisableCache(), controller.GetWelfareWheel)
+				selfRoute.GET("/welfare/wheel/result", middleware.DisableCache(), controller.GetWelfareWheelDrawResult)
+				selfRoute.GET("/welfare/wheel/prizes", middleware.DisableCache(), controller.ListMyWelfareWheelPrizes)
+				selfRoute.POST("/welfare/wheel/prizes/:id/redeem", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("welfare-prize-redeem"), middleware.DisableCache(), controller.RedeemMyWelfareWheelPrize)
 				selfRoute.POST("/welfare/wheel", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("welfare-wheel"), middleware.DisableCache(), controller.DoWelfareWheelDraw)
 
 				// Custom OAuth bindings
@@ -540,6 +543,7 @@ func SetApiRouter(router *gin.Engine) {
 		welfarePrizeAdminRoute := apiRouter.Group("/welfare/admin/prizes", middleware.AdminAuth(), middleware.DisableCache())
 		{
 			welfarePrizeAdminRoute.GET("", controller.AdminGetWelfareWheelPrizes)
+			welfarePrizeAdminRoute.GET("/draws", controller.AdminListWelfareWheelDraws)
 			welfarePrizeAdminRoute.PUT("", controller.AdminSaveWelfareWheelPrizes)
 		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)

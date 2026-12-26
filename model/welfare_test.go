@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -100,8 +101,155 @@ func TestWelfareFreeDrawLimitAfterUpgrade(t *testing.T) {
 			nextDay, err := reserve(10, email, "2026-12-15", 1)
 			require.NoError(t, err)
 			assert.NotEqual(t, third, nextDay)
+
+			t.Run("recover draw after upgrade", func(t *testing.T) {
+				verifyWelfareDrawRequestRecovery(t, db)
+			})
 		})
 	}
+}
+
+func verifyWelfareDrawRequestRecovery(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	oldDB, oldLogDB, redisEnabled := DB, LOG_DB, common.RedisEnabled
+	oldKeyCol := commonKeyCol
+	DB, LOG_DB, common.RedisEnabled = db, db, false
+	commonKeyCol = "`key`"
+	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+		commonKeyCol = `"key"`
+	}
+	models := []any{&WelfareWheelDraw{}, &WelfareWheelIPUsage{}, &WelfareWheelManualCode{}, &Redemption{}, &Option{}, &User{}, &Log{}}
+	t.Cleanup(func() {
+		DB, LOG_DB, common.RedisEnabled = oldDB, oldLogDB, redisEnabled
+		commonKeyCol = oldKeyCol
+		assert.NoError(t, db.Migrator().DropTable(models...))
+	})
+
+	type legacyDraw struct {
+		ID           int64  `gorm:"primaryKey"`
+		UserID       int    `gorm:"not null;index"`
+		DrawType     string `gorm:"size:16;not null;index:idx_welfare_invitee,priority:1"`
+		BusinessDate string `gorm:"size:10;not null;index"`
+		SourceKey    string `gorm:"size:64;not null;uniqueIndex"`
+		InviteeID    int    `gorm:"not null;default:0;index:idx_welfare_invitee,priority:2"`
+		IPHash       string `gorm:"size:64;not null;index:idx_welfare_draw_ip,priority:1"`
+		PrizeName    string `gorm:"size:191;not null;default:''"`
+		PrizeQuota   int    `gorm:"type:bigint;not null;default:0"`
+		RedemptionID int    `gorm:"not null;default:0;index"`
+		Won          bool   `gorm:"not null"`
+		CreatedAt    int64  `gorm:"not null;index"`
+	}
+	table := db.NamingStrategy.TableName("WelfareWheelDraw")
+	require.NoError(t, db.Table(table).AutoMigrate(&legacyDraw{}))
+	const legacyDate = "2026-12-13"
+	require.NoError(t, db.Table(table).Create(&[]legacyDraw{
+		{UserID: 41, DrawType: welfareWheelDrawDaily, BusinessDate: legacyDate, SourceKey: "legacy-first"},
+		{UserID: 41, DrawType: welfareWheelDrawDaily, BusinessDate: legacyDate, SourceKey: "legacy-second"},
+	}).Error)
+	for range 2 {
+		require.NoError(t, db.AutoMigrate(models...))
+	}
+	var legacyCount int64
+	require.NoError(t, db.Model(&WelfareWheelDraw{}).Where("request_id IS NULL AND user_id = ?", 41).Count(&legacyCount).Error)
+	assert.EqualValues(t, 2, legacyCount)
+
+	owner := User{Id: 41, Username: "wheel-winner", AffCode: "wheel-winner"}
+	other := User{Id: 42, Username: "wheel-viewer", AffCode: "wheel-viewer"}
+	require.NoError(t, db.Create(&owner).Error)
+	require.NoError(t, db.Create(&other).Error)
+	days, dailyLimit, recharge := 0, 2, "0"
+	const voucher = "external-reward"
+	require.NoError(t, SaveWelfareWheelPrizeConfiguration(0, []WelfareWheelPrizeInput{{
+		WelfareWheelPrizeSetting: WelfareWheelPrizeSetting{Name: "Test prize", Weight: 1, Enabled: true},
+		ManualCodes:              []string{voucher},
+	}}, WelfareWheelEligibilityUpdate{RequiredRegistrationDays: &days, RequiredRechargeUSD: &recharge, DailyFreeLimit: &dailyLimit}))
+
+	const requestID = "17c87578-ac43-4fce-aaa1-247a53654a91"
+	const otherRequestID = "17c87578-ac43-4fce-aaa1-247a53654a92"
+	const ip = "192.0.2.10"
+	first, err := DoWelfareWheelDrawWithRequest(owner.Id, 0, welfareWheelDrawDaily, ip, requestID)
+	require.NoError(t, err)
+	require.True(t, first.Won)
+	assert.Equal(t, voucher, first.RedemptionCode)
+	// 业务日期变化、库存耗尽或活动暂停后仍应恢复同一条记录。
+	require.NoError(t, db.Model(&WelfareWheelDraw{}).Where("id = ?", first.DrawID).Update("business_date", legacyDate).Error)
+	require.NoError(t, SetWelfareWheelPaused(true))
+	config, err := GetWelfareWheelPrizeAdminConfig()
+	require.NoError(t, err)
+	assert.True(t, config.Paused)
+	assert.Zero(t, config.Prizes[0].StockCount)
+	recovered, err := GetWelfareWheelDrawResult(owner.Id, 0, requestID)
+	require.NoError(t, err)
+	require.NotNil(t, recovered)
+	assert.Equal(t, first.DrawID, recovered.DrawID)
+	assert.Equal(t, voucher, recovered.RedemptionCode)
+	replay, err := DoWelfareWheelDrawWithRequest(owner.Id, 0, welfareWheelDrawDaily, "", requestID)
+	require.NoError(t, err)
+	assert.Equal(t, recovered, replay)
+	_, err = DoWelfareWheelDrawWithRequest(owner.Id, 0, welfareWheelDrawTask, ip, requestID)
+	assert.Error(t, err)
+	_, err = DoWelfareWheelDrawWithRequest(owner.Id, 0, welfareWheelDrawDaily, ip, otherRequestID)
+	assert.EqualError(t, err, "The welfare wheel is paused")
+	_, err = GetWelfareWheelDrawResult(owner.Id, 3, requestID)
+	assert.Error(t, err)
+	unowned, err := GetWelfareWheelDrawResult(other.Id, 0, requestID)
+	require.NoError(t, err)
+	assert.Nil(t, unowned)
+
+	duplicateID := requestID
+	require.Error(t, db.Create(&WelfareWheelDraw{
+		UserID: owner.Id, RequestID: &duplicateID, DrawType: welfareWheelDrawTask, BusinessDate: legacyDate, SourceKey: "duplicate-request",
+	}).Error)
+	var drawCount, logCount int64
+	require.NoError(t, db.Model(&WelfareWheelDraw{}).Where("request_id = ?", requestID).Count(&drawCount).Error)
+	assert.EqualValues(t, 1, drawCount)
+	require.NoError(t, db.Model(&Log{}).Where("user_id = ?", owner.Id).Count(&logCount).Error)
+	assert.EqualValues(t, 1, logCount)
+
+	ctx := context.Background()
+	platformCode := Redemption{Key: "abcd0000abcd0000abcd0000abcd0000", Name: "Platform prize", Quota: 5000,
+		Status: common.RedemptionCodeStatusEnabled, ReservedUserID: owner.Id, IsGift: true}
+	require.NoError(t, db.Create(&platformCode).Error)
+	platformDraw := WelfareWheelDraw{UserID: owner.Id, DrawType: welfareWheelDrawDaily, BusinessDate: legacyDate,
+		SourceKey: "wallet-prize", Won: true, RedemptionID: platformCode.Id, PrizeName: platformCode.Name, PrizeQuota: platformCode.Quota}
+	require.NoError(t, db.Create(&platformDraw).Error)
+	page := &common.PageInfo{Page: 1, PageSize: 1}
+	require.NoError(t, ListWelfareWheelPrizes(ctx, owner.Id, 0, page))
+	assert.Equal(t, 2, page.Total)
+	items := page.Items.([]WelfareWheelPrizeRecord)
+	require.Len(t, items, 1)
+	assert.Equal(t, "available", items[0].RedemptionStatus)
+	assert.Equal(t, platformCode.Key, items[0].RedemptionCode)
+	page.Page = 2
+	require.NoError(t, ListWelfareWheelPrizes(ctx, owner.Id, 0, page))
+	items = page.Items.([]WelfareWheelPrizeRecord)
+	require.Len(t, items, 1)
+	assert.Equal(t, "external", items[0].RedemptionStatus)
+	assert.Equal(t, voucher, items[0].RedemptionCode)
+
+	_, err = RedeemWelfareWheelPrize(ctx, other.Id, 0, platformDraw.ID)
+	require.Error(t, err)
+	_, err = RedeemWelfareWheelPrize(ctx, owner.Id, 0, first.DrawID)
+	require.Error(t, err)
+	for range 2 {
+		quota, err := RedeemWelfareWheelPrize(ctx, owner.Id, 0, platformDraw.ID)
+		require.NoError(t, err)
+		assert.Equal(t, platformCode.Quota, quota)
+	}
+	var updated User
+	require.NoError(t, db.First(&updated, owner.Id).Error)
+	assert.Equal(t, owner.Quota+platformCode.Quota, updated.Quota)
+	assert.Equal(t, owner.UnpaidQuotaBalance+platformCode.Quota, updated.UnpaidQuotaBalance)
+	ledger, err := ListWelfareWheelDraws(ctx, WelfareWheelLedgerFilter{StartDate: legacyDate, EndDate: legacyDate,
+		UserID: owner.Id, DrawType: welfareWheelDrawDaily, PrizeName: platformCode.Name}, &common.PageInfo{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	assert.Equal(t, 1, ledger.Participants)
+	assert.Equal(t, 1, ledger.Draws)
+	assert.Equal(t, 1, ledger.Awarded)
+	assert.Equal(t, 1, ledger.Redeemed)
+	ledgerRows := ledger.Records.Items.([]WelfareWheelLedgerRow)
+	require.Len(t, ledgerRows, 1)
+	assert.Equal(t, "redeemed", ledgerRows[0].RedemptionStatus)
 }
 
 func TestWelfareInvitedUserNeedsPaidRecharge(t *testing.T) {

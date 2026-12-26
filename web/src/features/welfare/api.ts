@@ -48,6 +48,7 @@ export interface WelfareDrawHistoryItem {
 
 export interface WelfareWheelStatus {
   enabled: boolean
+  paused?: boolean
   eligible: boolean
   reason: string
   registration_days: number
@@ -65,6 +66,7 @@ export interface WelfareWheelStatus {
   task_draw_earned?: number
   seasonal_draw_remaining?: number
   business_date?: string
+  next_reset_at?: number
   events?: WelfareEvent[]
   ip_daily_limit?: number
   ip_draws_remaining: number
@@ -77,6 +79,7 @@ export interface WelfareWheelStatus {
 }
 
 export interface WelfareWheelDrawResult {
+  draw_id?: number
   draw_type: WelfareDrawType
   won: boolean
   prize_name: string
@@ -112,6 +115,7 @@ interface WelfareWheelPrizeAdminInput {
 }
 
 export interface WelfareWheelPrizeAdminConfig extends WelfareWheelPrizeAdminInput {
+  paused?: boolean
   prizes: WelfareWheelPrizeSetting[]
 }
 
@@ -123,9 +127,29 @@ export async function getWelfareWheelStatus(
 }
 
 export async function drawWelfareWheel(
-  type: WelfareWheelDrawResult['draw_type']
+  type: WelfareDrawType,
+  requestId: string
 ): Promise<WelfareWheelDrawResult> {
-  const response = await api.post('/api/user/welfare/wheel', { type })
+  const response = await api.post(
+    '/api/user/welfare/wheel',
+    { type, request_id: requestId },
+    { skipErrorHandler: true, skipBusinessError: true }
+  )
+  const result = requireServerSuccess(response.data).data
+  if (result?.draw_type !== type) throw new Error('Invalid wheel draw response')
+  return result
+}
+
+export async function getWelfareWheelDrawResult(
+  requestId: string,
+  signal?: AbortSignal
+): Promise<WelfareWheelDrawResult | null> {
+  const response = await api.get('/api/user/welfare/wheel/result', {
+    params: { request_id: requestId },
+    signal,
+    skipErrorHandler: true,
+    skipBusinessError: true,
+  })
   return requireServerSuccess(response.data).data
 }
 
@@ -140,5 +164,12 @@ export async function saveAdminWelfareWheelPrizes(
   config: WelfareWheelPrizeAdminInput
 ): Promise<void> {
   const response = await api.put('/api/welfare/admin/prizes', config)
+  requireServerSuccess(response.data)
+}
+
+export async function setAdminWelfareWheelPaused(
+  paused: boolean
+): Promise<void> {
+  const response = await api.put('/api/welfare/admin/prizes', { paused })
   requireServerSuccess(response.data)
 }
