@@ -8,7 +8,8 @@ import (
 )
 
 type WelfareWheelDrawRequest struct {
-	Type string `json:"type" binding:"required"`
+	Type      string `json:"type" binding:"required"`
+	RequestID string `json:"request_id"`
 }
 
 func GetWelfareWheel(c *gin.Context) {
@@ -26,7 +27,16 @@ func DoWelfareWheelDraw(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	result, err := model.DoWelfareWheelDraw(c.GetInt("id"), middleware.CurrentSubsiteID(c), request.Type, c.ClientIP())
+	result, err := model.DoWelfareWheelDrawWithRequest(c.GetInt("id"), middleware.CurrentSubsiteID(c), request.Type, c.ClientIP(), request.RequestID)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+func GetWelfareWheelDrawResult(c *gin.Context) {
+	result, err := model.GetWelfareWheelDrawResult(c.GetInt("id"), middleware.CurrentSubsiteID(c), c.Query("request_id"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -51,6 +61,16 @@ func AdminSaveWelfareWheelPrizes(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	// 独立暂停不保存表单中尚未提交的奖品、库存或活动配置。
+	if request.Paused != nil && request.NoPrizePercentage == nil && request.Prizes == nil &&
+		request.WelfareWheelEligibilityUpdate == (model.WelfareWheelEligibilityUpdate{Paused: request.Paused}) {
+		if err := model.SetWelfareWheelPaused(*request.Paused); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		common.ApiSuccess(c, nil)
 		return
 	}
 	if request.NoPrizePercentage == nil || request.Prizes == nil {
