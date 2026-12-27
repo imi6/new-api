@@ -33,7 +33,7 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 	}
 
 	id := c.GetInt("id")
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, int64(setting.WaffoPancakeMinTopUp), model.PaymentMethodWaffoPancake)
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, int64(setting.WaffoPancakeMinTopUp), model.PaymentMethodWaffoPancake, "")
 	if !ok {
 		return
 	}
@@ -319,7 +319,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, int64(setting.WaffoPancakeMinTopUp), model.PaymentMethodWaffoPancake)
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, int64(setting.WaffoPancakeMinTopUp), model.PaymentMethodWaffoPancake, "")
 	if !ok {
 		return
 	}
