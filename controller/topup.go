@@ -703,10 +703,11 @@ func checkedTopUpQuantity(c *gin.Context, userID int, amount, minimum int64, pay
 }
 
 func checkEpayTopUpCapacity(c *gin.Context, userID int, amount int64) (int, error) {
-	quota, err := validateTopUpQuota(amount)
+	quantity, err := parseTopUpQuantity(amount)
 	if err != nil {
 		return 0, err
 	}
+	quota := quantity.quota
 	if !isEpayTopUpEnabled() {
 		return 0, common.NewMessage("Payment information has not been configured by administrator")
 	}
