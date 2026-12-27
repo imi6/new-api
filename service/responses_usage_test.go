@@ -13,6 +13,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSubsiteResponsesOutputText(t *testing.T) {
+	response := &dto.OpenAIResponsesResponse{
+		Output: []dto.ResponsesOutput{
+			{Type: "reasoning", Summary: []dto.ResponsesReasoningSummaryPart{{Text: "internal reasoning"}}},
+			{Type: "message", Role: "assistant", Content: []dto.ResponsesOutputContent{{Type: "output_text", Text: "visible answer"}}},
+		},
+	}
+
+	assert.Equal(t, "visible answer", SubsiteResponsesOutputText(response))
+	assert.Empty(t, SubsiteResponsesOutputText(nil))
+}
+
 func TestMaskResponsesUpstreamErrorPreservesProtocolAndMasksKnownCredentials(t *testing.T) {
 	const endpoint = "https://private-gateway.example.net/v1/responses"
 	const key = "sample-upstream-secret"
