@@ -82,7 +82,7 @@ func quoteStripeTopUp(amount int64, group string) (stripeTopUpQuote, error) {
 	}
 	// Apply the group ratio before rounding. The preset discount affects only the charge.
 	creditQuota := q.unroundedQuota.Mul(ratio)
-	creditQuota, err = paymentMethodBonusQuota(creditQuota, model.PaymentMethodStripe)
+	creditQuota, err = paymentMethodBonusQuota(creditQuota, model.PaymentMethodStripe, "")
 	if err != nil {
 		return stripeTopUpQuote{}, err
 	}
