@@ -698,7 +698,6 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 		// 与各支付渠道回调共用同一额度换算，避免补单与回调入账不一致
 		var quotaErr error
-		var quotaErr error
 		quotaToAdd, quotaErr = topUp.creditedQuota()
 		if quotaErr != nil {
 			return quotaErr
