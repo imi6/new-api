@@ -207,7 +207,6 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 			return nil
 		}
 		response.Id, response.Created, response.Model = s.ResponseId, s.Created, s.Model
-		var err error
 		if message := info.ClaudeRefusalMessage(c); refusalPath != "" && message != "" && len(response.Choices) > 0 {
 			data, marshalErr := common.Marshal(response)
 			if marshalErr != nil {
