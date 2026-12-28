@@ -919,7 +919,7 @@ func finishSubsiteBatches(tx *gorm.DB, wallet *SubsiteWallet, hold *SubsiteWalle
 				disputedAt = batch.DisputedAt
 			}
 		}
-		// 尚未清算时保留份额，佣金释放时使用实际净额。
+		// 保存每笔消费对应的充值批次份额，供退款和拒付核对。
 		if err := tx.Model(allocation).Updates(map[string]any{"consumed": part, "consumed_before": batch.Consumed}).Error; err != nil {
 			return 0, 0, err
 		}
