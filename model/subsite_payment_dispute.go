@@ -247,12 +247,11 @@ func ApplySubsitePaymentDispute(ctx context.Context, siteID, actorID, disputeID 
 }
 
 func recordSubsiteDisputeCorrections(tx *gorm.DB, siteID int, dispute *SubsitePaymentDispute, walletChanges subsiteRebateWalletChanges) error {
-	now := common.GetTimestamp()
 	var entries []SubsiteCommissionEntry
 	return subsiteDisputeCommissions(tx, siteID, dispute.BatchID).Where("confirmed_at > 0").Order("id ASC").
 		FindInBatches(&entries, 100, func(_ *gorm.DB, _ int) error {
 			for _, entry := range entries {
-				capUnits, cleared, err := calculateSubsiteCommissionCap(tx, &entry, now)
+				capUnits, cleared, err := calculateSubsiteCommissionCap(tx, &entry)
 				if err != nil {
 					return err
 				}
