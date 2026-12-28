@@ -493,6 +493,17 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			assert.Zero(t, wallet.Available)
 			assert.Zero(t, wallet.Held)
 			cleared := common.GetTimestamp()
+			summary, err := GetSubsiteCommissionSummary(site.ID, owner.Id)
+			require.NoError(t, err)
+			assert.Zero(t, summary.AvailableUnits)
+			assert.EqualValues(t, 6*SubsiteMoneyScale, summary.PendingUnits)
+			// 到达分站设置的结算时间后，即使支付渠道尚未录入实际清算额，
+			// 佣金也按分站已消费的付费额度自动确认。
+			require.NoError(t, db.Model(&SubsiteCommissionEntry{}).Where("reference = ?", "usage").Update("available_at", cleared-1).Error)
+			summary, err = GetSubsiteCommissionSummary(site.ID, owner.Id)
+			require.NoError(t, err)
+			assert.EqualValues(t, 3*SubsiteMoneyScale, summary.AvailableUnits)
+			assert.Zero(t, summary.PendingUnits)
 			for range 2 {
 				require.NoError(t, MarkSubsiteRechargeCleared(site.ID, owner.Id, orderNo, 98*SubsiteMoneyScale, cleared))
 			}
@@ -500,14 +511,9 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			var clearanceAudits int64
 			require.NoError(t, db.Model(&SubsiteAudit{}).Where("site_id = ? AND actor_id = ? AND action = ?", site.ID, owner.Id, "recharge_clear").Count(&clearanceAudits).Error)
 			assert.EqualValues(t, 1, clearanceAudits)
-			summary, err := GetSubsiteCommissionSummary(site.ID, owner.Id)
-			require.NoError(t, err)
-			assert.Zero(t, summary.AvailableUnits)
-			assert.EqualValues(t, 6*SubsiteMoneyScale, summary.PendingUnits)
-			require.NoError(t, db.Model(&SubsiteCommissionEntry{}).Where("reference = ?", "usage").Update("available_at", cleared-1).Error)
 			summary, err = GetSubsiteCommissionSummary(site.ID, owner.Id)
 			require.NoError(t, err)
-			assert.EqualValues(t, 2_600_000, summary.AvailableUnits)
+			assert.EqualValues(t, 3*SubsiteMoneyScale, summary.AvailableUnits)
 			for range 2 {
 				require.NoError(t, TransferSubsiteCommissionToPlatform(site.ID, owner.Id, "payout-credit", SubsiteMoneyScale))
 			}

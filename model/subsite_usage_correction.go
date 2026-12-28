@@ -254,7 +254,7 @@ func reverseSubsiteUsageCommission(tx *gorm.DB, correction *SubsiteUsageCorrecti
 	if reserved > 0 {
 		return ErrSubsiteFinanceConflict
 	}
-	capUnits, cleared, err := calculateSubsiteCommissionCap(tx, &entry, common.GetTimestamp())
+	capUnits, cleared, err := calculateSubsiteCommissionCap(tx, &entry)
 	if err != nil {
 		return err
 	}
