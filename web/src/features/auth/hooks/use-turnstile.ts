@@ -38,15 +38,19 @@ export function useTurnstile() {
   const turnstileReady =
     !isTurnstileEnabled || Boolean(siteKey && turnstileToken)
 
+  const validateTurnstile = (): boolean => {
+    if (!isTurnstileEnabled) return true
+    if (turnstileReady) return true
+    toast.info(
+      i18next.t('Please wait a moment, human check is initializing...')
+    )
+    return false
+  }
+
   // Siteverify can consume the token even when the operation that follows fails.
   const consumeTurnstileToken = (): string | null => {
     if (!isTurnstileEnabled) return ''
-    if (!turnstileReady) {
-      toast.info(
-        i18next.t('Please wait a moment, human check is initializing...')
-      )
-      return null
-    }
+    if (!validateTurnstile()) return null
     clearToken()
     setTurnstileWidgetKey((current) => current + 1)
     return turnstileToken
@@ -54,9 +58,12 @@ export function useTurnstile() {
 
   return {
     isTurnstileEnabled,
+    turnstileSiteKey: siteKey,
     turnstileToken,
+    setTurnstileToken,
     turnstileReady,
     turnstileWidgetKey,
+    validateTurnstile,
     turnstileProps: {
       siteKey,
       onVerify: setTurnstileToken,
