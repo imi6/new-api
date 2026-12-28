@@ -11,7 +11,7 @@ import (
 )
 
 // SubsiteCommissionEntry 保留计费版本形成的毛差价及归属。
-// 可用金额以实付批次清算结果为准，并在首次达到出账条件后固定。
+// 佣金按已消费的付费额度自动确认，支付争议仍可冻结或冲回。
 type SubsiteCommissionEntry struct {
 	ID               int64  `json:"id" gorm:"primaryKey"`
 	SiteID           int    `json:"site_id" gorm:"not null;index:idx_subsite_commission_owner,priority:1"`
@@ -72,7 +72,7 @@ func refreshSubsiteCommissions(tx *gorm.DB, siteID, ownerID int, now int64, wall
 		}
 		for _, entry := range entries {
 			afterID = entry.ID
-			confirmed, cleared, err := calculateSubsiteCommissionCap(tx, &entry, now)
+			confirmed, cleared, err := calculateSubsiteCommissionCap(tx, &entry)
 			if err != nil {
 				return err
 			}
@@ -99,8 +99,8 @@ func refreshSubsiteCommissions(tx *gorm.DB, siteID, ownerID int, now int64, wall
 	}
 }
 
-// calculateSubsiteCommissionCap 使用原分配及最新核实净收入，兼供正向出账和拒付纠错使用。
-func calculateSubsiteCommissionCap(tx *gorm.DB, entry *SubsiteCommissionEntry, now int64) (int64, bool, error) {
+// calculateSubsiteCommissionCap 按已消费的付费额度核定佣金，并计入已登记的拒付损失。
+func calculateSubsiteCommissionCap(tx *gorm.DB, entry *SubsiteCommissionEntry) (int64, bool, error) {
 	var correction SubsiteUsageCorrection
 	if err := tx.Where("hold_id = ? AND site_id = ?", entry.HoldID, entry.SiteID).Find(&correction).Error; err != nil {
 		return 0, false, err
@@ -116,14 +116,12 @@ func calculateSubsiteCommissionCap(tx *gorm.DB, entry *SubsiteCommissionEntry, n
 		Consumed       int
 		ConsumedBefore int
 		OriginalQuota  int
-		NetUnits       int64
 		NetLossUnits   int64
-		ClearedAt      int64
 	}
 	allocationTable := tx.NamingStrategy.TableName("SubsiteWalletAllocation")
 	batchTable := tx.NamingStrategy.TableName("SubsiteRechargeBatch")
 	if err := tx.Table(allocationTable+" AS a").
-		Select("a.consumed - a.reversed_quota AS consumed, a.consumed_before, b.original_quota, b.net_units, b.net_loss_units, b.cleared_at").
+		Select("a.consumed - a.reversed_quota AS consumed, a.consumed_before, b.original_quota, b.net_loss_units").
 		Joins("JOIN "+batchTable+" AS b ON b.id = a.batch_id").
 		Where("a.hold_id = ? AND a.consumed > a.reversed_quota AND b.source = ?", entry.HoldID, "payment").
 		Scan(&allocations).Error; err != nil {
@@ -132,21 +130,26 @@ func calculateSubsiteCommissionCap(tx *gorm.DB, entry *SubsiteCommissionEntry, n
 	if len(allocations) == 0 {
 		return 0, false, ErrSubsiteFinanceConflict
 	}
-	var netUnits int64
+	var fundedConsumedUnits int64
 	for _, allocation := range allocations {
-		if allocation.ClearedAt == 0 || allocation.ClearedAt > now {
-			return 0, false, nil
-		}
 		if allocation.OriginalQuota <= 0 || allocation.ConsumedBefore < 0 || allocation.ConsumedBefore > allocation.OriginalQuota-allocation.Consumed ||
-			!validSubsiteMoney(allocation.NetUnits) || allocation.NetLossUnits < 0 || allocation.NetLossUnits > allocation.NetUnits {
+			!validSubsiteMoney(allocation.NetLossUnits) {
 			return 0, false, ErrSubsiteFinanceConflict
 		}
-		effectiveNet := allocation.NetUnits - allocation.NetLossUnits
-		before := subsiteProportion(effectiveNet, int64(allocation.ConsumedBefore), int64(allocation.OriginalQuota))
-		after := subsiteProportion(effectiveNet, int64(allocation.ConsumedBefore+allocation.Consumed), int64(allocation.OriginalQuota))
-		netUnits = min(procurement+gross, netUnits+after-before)
+		// Payment callbacks verify the wallet credit, not the provider's later
+		// merchant settlement. Use the paid quota's face value as the automatic
+		// commission funding basis so commission release does not depend on a
+		// manual net-settlement entry. Gateway fees are borne by the platform.
+		fundedUnits, err := SubsiteQuotaToMoneyUnits(allocation.OriginalQuota)
+		if err != nil {
+			return 0, false, ErrSubsiteFinanceConflict
+		}
+		effectiveFundedUnits := max(0, fundedUnits-allocation.NetLossUnits)
+		before := subsiteProportion(effectiveFundedUnits, int64(allocation.ConsumedBefore), int64(allocation.OriginalQuota))
+		after := subsiteProportion(effectiveFundedUnits, int64(allocation.ConsumedBefore+allocation.Consumed), int64(allocation.OriginalQuota))
+		fundedConsumedUnits = min(procurement+gross, fundedConsumedUnits+after-before)
 	}
-	return max(0, netUnits-procurement), true, nil
+	return max(0, fundedConsumedUnits-procurement), true, nil
 }
 
 func ReconcileDueSubsiteCommissions(ctx context.Context) error {
