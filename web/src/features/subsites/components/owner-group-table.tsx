@@ -179,14 +179,19 @@ export function OwnerGroupTable(props: {
     {
       id: 'status',
       header: t('Status'),
-      cell: ({ group }) => (
-        <Badge
-          variant='secondary'
-          className={group.enabled ? 'bg-success/10 text-success' : undefined}
-        >
-          {group.enabled ? t('Listed') : t('Hidden')}
-        </Badge>
-      ),
+      cell: ({ group }) => {
+        let status = t('Hidden')
+        if (group.enabled) status = t('Listed')
+        if (group.needs_reconfigure) status = t('Awaiting setup')
+        return (
+          <Badge
+            variant='secondary'
+            className={group.enabled ? 'bg-success/10 text-success' : undefined}
+          >
+            {status}
+          </Badge>
+        )
+      },
     }
   )
   if (!props.readOnly) {

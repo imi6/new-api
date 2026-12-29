@@ -1081,6 +1081,7 @@ func TestSubsiteFinanceDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.First(&lateTakeoverRefund, "site_id = ? AND status = ?", takeoverSite.ID, "queued").Error)
 			assert.EqualValues(t, 600, lateTakeoverRefund.PaidMinor)
 			verifySubsiteOpeningRemoval(t, db, owner.Id)
+			verifySubsiteGroupBaseRatioSync(t, db)
 		})
 	}
 }
@@ -2929,6 +2930,68 @@ func verifySubsiteGroupVisibility(t *testing.T, db *gorm.DB, previousGroupSiteID
 		assert.Equal(t, "vip", listings[2].GroupName)
 		assert.False(t, listings[2].Authorized)
 	})
+}
+
+func verifySubsiteGroupBaseRatioSync(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	previousRatios := ratio_setting.GroupRatio2JSONString()
+	previousUsableGroups := setting.UserUsableGroups2JSONString()
+	groupRatios := ratio_setting.GetGroupRatioCopy()
+	var customGroupName string
+	for name, ratio := range groupRatios {
+		if name != "default" && validSubsitePlatformGroup(name, ratio) {
+			customGroupName = name
+			break
+		}
+	}
+	require.NotEmpty(t, customGroupName)
+	usableGroups, err := common.Marshal(map[string]string{"default": "Default", customGroupName: "Custom"})
+	require.NoError(t, err)
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(string(usableGroups)))
+	t.Cleanup(func() {
+		require.NoError(t, UpdateGroupOption("GroupRatio", previousRatios, ""))
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsableGroups))
+	})
+
+	owner := createRebateTestUser(t, "ratio-sync-owner", User{})
+	site := Subsite{OwnerID: owner.Id, Name: "Ratio sync", Slug: "ratio-sync", Status: SubsiteActive}
+	require.NoError(t, db.Create(&site).Error)
+	unconfigured := SubsiteGroup{SiteID: site.ID, GroupName: "default", Authorized: true, Enabled: true,
+		OwnerConfigured: new(false), BaseRatio: 1, RetailRatio: 1, Revision: 1}
+	configured := SubsiteGroup{SiteID: site.ID, GroupName: customGroupName, Authorized: true, Enabled: true,
+		OwnerConfigured: new(true), BaseRatio: 1, RetailRatio: 1.5, Revision: 1}
+	require.NoError(t, db.Create(&[]SubsiteGroup{unconfigured, configured}).Error)
+
+	groupRatios["default"] = 3
+	groupRatios[customGroupName] = 2
+	rawRatios, err := common.Marshal(groupRatios)
+	require.NoError(t, err)
+	require.NoError(t, UpdateGroupOption("GroupRatio", string(rawRatios), ""))
+
+	var syncedUnconfigured, syncedConfigured SubsiteGroup
+	require.NoError(t, db.Where("site_id = ? AND group_name = ?", site.ID, "default").Take(&syncedUnconfigured).Error)
+	require.NoError(t, db.Where("site_id = ? AND group_name = ?", site.ID, customGroupName).Take(&syncedConfigured).Error)
+	assert.Equal(t, 3.0, syncedUnconfigured.BaseRatio)
+	assert.Equal(t, 3.0, syncedUnconfigured.RetailRatio)
+	assert.True(t, syncedUnconfigured.Enabled)
+	require.NotNil(t, syncedUnconfigured.OwnerConfigured)
+	assert.False(t, *syncedUnconfigured.OwnerConfigured)
+	assert.Equal(t, 2.0, syncedConfigured.BaseRatio)
+	assert.Equal(t, 1.5, syncedConfigured.RetailRatio)
+	assert.False(t, syncedConfigured.Enabled)
+	require.NotNil(t, syncedConfigured.OwnerConfigured)
+	assert.True(t, *syncedConfigured.OwnerConfigured)
+	detail, err := GetSubsiteDetail(t.Context(), site.ID, owner.Id)
+	require.NoError(t, err)
+	var pendingGroup *SubsiteGroup
+	for i := range detail.Groups {
+		if detail.Groups[i].GroupName == customGroupName {
+			pendingGroup = &detail.Groups[i]
+			break
+		}
+	}
+	require.NotNil(t, pendingGroup)
+	assert.True(t, pendingGroup.NeedsReconfigure)
 }
 
 func verifySubsiteOwnershipAndQuoteImpact(t *testing.T, db *gorm.DB) {

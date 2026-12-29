@@ -548,6 +548,11 @@ func InitResources() error {
 		}
 	}
 	model.InitOptionMap()
+	if common.IsMasterNode {
+		if err := model.SyncSubsiteGroupBaseRatios(); err != nil {
+			return fmt.Errorf("sync subsite group base ratios: %w", err)
+		}
+	}
 
 	if err := service.InitInvoiceStorage(); err != nil {
 		common.SysError(common.LogText("failed to create invoice directory: %s", err.Error()))

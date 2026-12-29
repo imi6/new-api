@@ -153,6 +153,96 @@ func subsitePlatformGroupRatios() map[string]float64 {
 	return ratios
 }
 
+// subsitePlatformGroupRatiosFromOptions 根据数据库里的最新平台配置生成分站可用底价。
+func subsitePlatformGroupRatiosFromOptions(options map[string]string, aliases *common.GroupRenameAliasConfig) (map[string]float64, error) {
+	ratios := ratio_setting.GetGroupRatioCopy()
+	if raw := options["GroupRatio"]; raw != "" {
+		if err := common.UnmarshalJsonStr(raw, &ratios); err != nil {
+			return nil, err
+		}
+	}
+	usableGroups := setting.GetUserUsableGroupsCopy()
+	if raw := options["UserUsableGroups"]; raw != "" {
+		if err := common.UnmarshalJsonStr(raw, &usableGroups); err != nil {
+			return nil, err
+		}
+	}
+	selectable := make(map[string]struct{}, len(usableGroups))
+	for name := range usableGroups {
+		selectable[common.CurrentGroupName(aliases.LiveNameOf(name))] = struct{}{}
+	}
+	platformRatios := make(map[string]float64, len(ratios))
+	for name, ratio := range ratios {
+		name = common.CurrentGroupName(name)
+		if aliases.LiveNameOf(name) != name {
+			continue
+		}
+		if _, ok := selectable[name]; !ok || !validSubsitePlatformGroup(name, ratio) {
+			continue
+		}
+		platformRatios[name] = ratio
+	}
+	return platformRatios, nil
+}
+
+func lockSubsiteGroupBaseRatioSites(tx *gorm.DB) ([]Subsite, error) {
+	var sites []Subsite
+	err := lockForUpdate(tx).Select("id", "owner_id", "status").Order("id ASC").Find(&sites).Error
+	return sites, err
+}
+
+// syncSubsiteGroupBaseRatiosTx 将平台底价同步到已有分站，调用方需先锁定分站行，再锁定分组配置。
+// 分站售价保留；低于新底价的分组按平台更新规则停用。
+func syncSubsiteGroupBaseRatiosTx(tx *gorm.DB, aliases *common.GroupRenameAliasConfig, sites []Subsite) error {
+	options, err := loadGroupRenameOptionValues(tx, "GroupRatio", "group_ratio_setting.group_ratio", "UserUsableGroups")
+	if err != nil {
+		return err
+	}
+	ratios, err := subsitePlatformGroupRatiosFromOptions(options, aliases)
+	if err != nil || len(ratios) == 0 {
+		return err
+	}
+	for i := range sites {
+		var stored []SubsiteGroup
+		if err := tx.Where("site_id = ?", sites[i].ID).Order("id ASC").Find(&stored).Error; err != nil {
+			return err
+		}
+		updates := make([]SubsiteGroup, 0, len(stored))
+		for _, group := range stored {
+			if aliases.LiveNameOf(group.GroupName) != group.GroupName {
+				continue
+			}
+			ratio, ok := ratios[common.CurrentGroupName(group.GroupName)]
+			if !ok || ratio == group.BaseRatio && (!group.Enabled || group.RetailRatio >= ratio) {
+				continue
+			}
+			group.BaseRatio = ratio
+			updates = append(updates, group)
+		}
+		if len(updates) > 0 {
+			if err := updateSubsiteGroups(tx, &sites[i], updates, true, ratios); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// SyncSubsiteGroupBaseRatios 修复历史分站底价，并保证重启时可安全重复执行。
+func SyncSubsiteGroupBaseRatios() error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		sites, err := lockSubsiteGroupBaseRatioSites(tx)
+		if err != nil {
+			return err
+		}
+		aliases, err := lockGroupRenameAliases(tx)
+		if err != nil {
+			return err
+		}
+		return syncSubsiteGroupBaseRatiosTx(tx, aliases, sites)
+	})
+}
+
 // EnsureSubsitePlatformGroupsTx 为已验证域名补齐平台可选分组。调用方持有分站锁，已有记录保留人工设置。
 func EnsureSubsitePlatformGroupsTx(tx *gorm.DB, site *Subsite) error {
 	aliases, err := lockGroupRenameAliases(tx)

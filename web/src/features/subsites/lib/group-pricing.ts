@@ -2,6 +2,13 @@ import Decimal from 'decimal.js-light'
 
 export const maxSubsiteGroupRatio = 100000
 
+export function isSubsiteGroupAwaitingSetup(group: {
+  configured?: boolean
+  needs_reconfigure?: boolean
+}): boolean {
+  return group.configured === false || group.needs_reconfigure === true
+}
+
 export function clampGroupRatio(ratio: number, base: number): number {
   return Math.max(base, Math.min(ratio, maxSubsiteGroupRatio))
 }

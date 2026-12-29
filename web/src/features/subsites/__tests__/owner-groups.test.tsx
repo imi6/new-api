@@ -194,6 +194,59 @@ it('confirms publishing at the floor and sends only the chosen hidden group', as
   )
 })
 
+it('moves a price below the updated platform floor to awaiting setup', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  renderGroups(false, [
+    {
+      ...groups[0],
+      base_ratio: 3,
+      retail_ratio: 2,
+      enabled: false,
+      configured: true,
+      needs_reconfigure: true,
+    },
+    groups[1],
+  ])
+
+  const pending = screen.getByRole('button', { name: /Awaiting setup.*1/ })
+  await user.click(pending)
+  const row = screen.getByRole('row', { name: /alpha/ })
+  expect(within(row).getByText('Awaiting setup')).toBeVisible()
+  expect(screen.queryByRole('row', { name: /beta/ })).toBeNull()
+
+  await user.click(within(row).getByRole('button', { name: 'Edit alpha' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Edit group: alpha' })
+  const price = within(dialog).getByRole('spinbutton', {
+    name: 'Retail multiplier',
+  })
+  await user.clear(price)
+  await user.type(price, '3.5')
+  await user.click(
+    within(dialog).getByRole('switch', {
+      name: 'Show this group to subsite users',
+    })
+  )
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Save changes' })
+  )
+
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/subsites/7/owner/groups', {
+      groups: [
+        expect.objectContaining({
+          group_name: 'alpha',
+          enabled: true,
+          retail_ratio: 3.5,
+          revision: 10,
+        }),
+      ],
+    })
+  )
+})
+
 it('keeps prices searchable without offering write actions in read-only mode', async () => {
   const user = userEvent.setup()
   renderGroups(true)
