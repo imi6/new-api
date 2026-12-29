@@ -138,6 +138,7 @@ type SubsiteGroup struct {
 	Enabled            bool     `json:"enabled"`
 	Authorized         bool     `json:"authorized"`
 	OwnerConfigured    *bool    `json:"configured"`
+	NeedsReconfigure   bool     `json:"needs_reconfigure,omitempty" gorm:"-"`
 	Platform           string   `json:"platform,omitempty" gorm:"-"`
 	CreateOnly         bool     `json:"create_only,omitempty" gorm:"-"`
 	CommissionEligible bool     `json:"commission_eligible" gorm:"-"`
@@ -554,6 +555,7 @@ func GetSubsiteDetail(ctx context.Context, siteID, ownerID int) (*SubsiteDetail,
 		if group.OwnerConfigured == nil {
 			group.OwnerConfigured = new(true)
 		}
+		group.NeedsReconfigure = group.Authorized && group.RetailRatio < group.BaseRatio
 		groupName := common.CurrentGroupName(group.GroupName)
 		group.Platform = platforms[groupName]
 		available := site.Status == SubsiteActive && subsiteGroupHasPublicPrice(*group)
@@ -593,12 +595,15 @@ func LockSubsite(tx *gorm.DB, siteID int) (*Subsite, error) {
 
 // UpdateSubsiteGroups 保留平台授权，站长只能修改已授权分组的对外配置。
 func UpdateSubsiteGroups(tx *gorm.DB, site *Subsite, groups []SubsiteGroup, platform bool) error {
+	return updateSubsiteGroups(tx, site, groups, platform, subsitePlatformGroupRatios())
+}
+
+func updateSubsiteGroups(tx *gorm.DB, site *Subsite, groups []SubsiteGroup, platform bool, platformGroupRatios map[string]float64) error {
 	aliases, err := lockGroupRenameAliases(tx)
 	if err != nil {
 		return err
 	}
 	seen := make(map[string]struct{}, len(groups))
-	platformGroupRatios := subsitePlatformGroupRatios()
 	for _, group := range groups {
 		group.GroupName = aliases.LiveNameOf(group.GroupName)
 		_, enabled := platformGroupRatios[common.CurrentGroupName(group.GroupName)]
