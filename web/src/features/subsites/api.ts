@@ -180,6 +180,7 @@ export type SubsiteGroup = {
   authorized: boolean
   platform_disabled?: boolean
   configured?: boolean
+  needs_reconfigure?: boolean
   platform?: string
   revision?: number
   create_only?: boolean

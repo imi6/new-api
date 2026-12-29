@@ -235,6 +235,14 @@ func UpdateGroupOption(key, value, expectedRevision string) error {
 		}
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		var sites []Subsite
+		if _, ok := values["GroupRatio"]; ok {
+			var err error
+			sites, err = lockSubsiteGroupBaseRatioSites(tx)
+			if err != nil {
+				return err
+			}
+		}
 		config, err := lockGroupRenameAliases(tx)
 		if err != nil {
 			return err
@@ -270,7 +278,13 @@ func UpdateGroupOption(key, value, expectedRevision string) error {
 				return err
 			}
 		}
-		return upsertOptions(tx, values)
+		if err := upsertOptions(tx, values); err != nil {
+			return err
+		}
+		if _, ok := values["GroupRatio"]; ok {
+			return syncSubsiteGroupBaseRatiosTx(tx, config, sites)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -410,6 +424,10 @@ func migrateGroupRename(expected common.GroupRenameAlias, settle bool) error {
 	var published map[string]string
 	var planIDs []int
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		sites, err := lockSubsiteGroupBaseRatioSites(tx)
+		if err != nil {
+			return err
+		}
 		config, err := lockGroupRenameAliases(tx)
 		if err != nil {
 			return err
@@ -444,6 +462,9 @@ func migrateGroupRename(expected common.GroupRenameAlias, settle bool) error {
 			alias.Users, alias.Tokens, alias.Channels, alias.Subscriptions = counts.Users, counts.Tokens, counts.Channels, counts.Subscriptions
 		}
 		if err := upsertOptions(tx, changed); err != nil {
+			return err
+		}
+		if err := syncSubsiteGroupBaseRatiosTx(tx, config, sites); err != nil {
 			return err
 		}
 		aliasValues, err := saveGroupRenameAliases(tx, config)

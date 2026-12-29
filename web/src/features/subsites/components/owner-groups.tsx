@@ -44,7 +44,10 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { getServerErrorStatus } from '@/lib/server-error-message'
 
 import { subsites, subsiteKeys, type Subsite, type SubsiteGroup } from '../api'
-import { formatGroupRatio } from '../lib/group-pricing'
+import {
+  formatGroupRatio,
+  isSubsiteGroupAwaitingSetup,
+} from '../lib/group-pricing'
 import { OwnerGroupBulk, type GroupPriceReview } from './owner-group-bulk'
 import { OwnerGroupDialog } from './owner-group-dialog'
 import { OwnerGroupTable } from './owner-group-table'
@@ -120,13 +123,10 @@ export function OwnerGroups(props: {
   const search = keyword.trim().toLowerCase()
   const rows = source.filter((row) => {
     const group = row.group
-    const status = group.enabled ? 'visible' : 'hidden'
+    const pending = isSubsiteGroupAwaitingSetup(group)
+    const status = pending ? 'pending' : group.enabled ? 'visible' : 'hidden'
     counts[status]++
-    if (group.configured === false) counts.pending++
-    if (filter === 'pending' && group.configured !== false) return false
-    if ((filter === 'visible' || filter === 'hidden') && filter !== status) {
-      return false
-    }
+    if (filter !== 'all' && filter !== status) return false
     if (platform && row.platform !== platform) return false
     if (
       search &&
