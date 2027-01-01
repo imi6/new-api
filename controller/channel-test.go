@@ -1184,12 +1184,15 @@ func TestChannel(c *gin.Context) {
 // channelTestSummary records the outcome of one channel test cycle so the
 // system task can persist a per-run result for history.
 type channelTestSummary struct {
-	StartedAt        int64                    `json:"started_at,omitempty"`
-	Tested           int                      `json:"tested"`
-	Succeeded        int                      `json:"succeeded"`
-	Failed           int                      `json:"failed"`
-	Disabled         int                      `json:"disabled"`
-	Enabled          int                      `json:"enabled"`
+	StartedAt int64 `json:"started_at,omitempty"`
+	Tested    int   `json:"tested"`
+	Succeeded int   `json:"succeeded"`
+	Failed    int   `json:"failed"`
+	Disabled  int   `json:"disabled"`
+	Enabled   int   `json:"enabled"`
+	// Skipped counts enabled channels a scheduled run left out because a
+	// user request had just succeeded on them.
+	Skipped          int                      `json:"skipped,omitempty"`
 	RecoveryFailures []channelRecoveryFailure `json:"recovery_failures,omitempty"`
 	OmittedFailures  int                      `json:"omitted_failures,omitempty"`
 }
@@ -1205,9 +1208,6 @@ type channelRecoveryFailure struct {
 	StatusCode  int    `json:"status_code,omitempty"`
 	ElapsedMS   int64  `json:"elapsed_ms"`
 	ThresholdMS int64  `json:"threshold_ms,omitempty"`
-	// Skipped counts enabled channels a scheduled run left out because a
-	// user request had just succeeded on them.
-	Skipped int `json:"skipped,omitempty"`
 }
 
 func runChannelHealthProbe(ctx context.Context, channel *model.Channel, testUserID int) (testResult, int64) {
