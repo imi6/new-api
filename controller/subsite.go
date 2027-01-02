@@ -52,6 +52,16 @@ func subsiteError(c *gin.Context, err error) {
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This slug is already in use"))
 	case errors.Is(err, model.ErrTopUpQuotaLimitExceeded):
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Wallet quota limit exceeded"))
+	case errors.Is(err, model.ErrSubsiteOperatingLimitExceeded):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Daily subsite credit limit reached. Transfers and redemption codes share this limit."))
+	case errors.Is(err, model.ErrSubsiteTransferTargetUnavailable):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Target user is not an active member of this subsite."))
+	case errors.Is(err, model.ErrSubsiteTransferSelf):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("You cannot transfer credits to yourself."))
+	case errors.Is(err, model.ErrSubsitePlatformFundingUnavailable):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Platform balance funding is currently unavailable."))
+	case errors.Is(err, model.ErrSubsiteInactive):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("This subsite is not active and cannot issue credits."))
 	case errors.Is(err, model.ErrSubsiteInvalid), errors.Is(err, model.ErrSubsiteInvalidFinance), errors.Is(err, model.ErrSubsiteInsufficientQuota):
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid request"))
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -1021,4 +1031,16 @@ func subsiteMutationResult(c *gin.Context, err error) {
 		return
 	}
 	common.ApiSuccess(c, nil)
+}
+
+func subsiteTransferMutationResult(c *gin.Context, source string, err error) {
+	if errors.Is(err, model.ErrSubsiteInsufficientQuota) {
+		message := "Platform balance is insufficient for this transfer."
+		if source == "commission" {
+			message = "Available commission is insufficient for this transfer. Select platform balance or reduce the amount."
+		}
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(message))
+		return
+	}
+	subsiteMutationResult(c, err)
 }

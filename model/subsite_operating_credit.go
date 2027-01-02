@@ -145,7 +145,10 @@ func SubsitePlatformFundingAvailable() bool {
 }
 
 func TransferSubsiteOperatingQuota(siteID, ownerID, targetUserID, quota int, source, reference string) error {
-	if targetUserID <= 0 || targetUserID == ownerID {
+	if targetUserID == ownerID && ownerID > 0 {
+		return ErrSubsiteTransferSelf
+	}
+	if targetUserID <= 0 {
 		return ErrSubsiteInvalidFinance
 	}
 	operation := SubsiteOperatingCredit{SiteID: siteID, OwnerID: ownerID, UserID: targetUserID, Quota: quota, Count: 1, Source: source, Reference: reference}
@@ -226,7 +229,10 @@ func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteR
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if site.Status != SubsiteActive || operation.ExpiresAt != 0 && operation.ExpiresAt <= common.GetTimestamp() ||
+		if site.Status != SubsiteActive {
+			return ErrSubsiteInactive
+		}
+		if operation.ExpiresAt != 0 && operation.ExpiresAt <= common.GetTimestamp() ||
 			operation.UserID == 0 && site.MaxRedeemQuota > 0 && operation.Quota > site.MaxRedeemQuota {
 			return ErrSubsiteInvalidFinance
 		}
@@ -235,6 +241,9 @@ func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteR
 		}
 		if operation.UserID > 0 {
 			if err := checkSubsiteWalletMember(tx, site.ID, operation.UserID, true); err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrSubsiteInvalidFinance) {
+					return ErrSubsiteTransferTargetUnavailable
+				}
 				return err
 			}
 		}
@@ -253,8 +262,11 @@ func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteR
 			return ErrSubsiteInvalidFinance
 		}
 		usedUnits, err := SubsiteQuotaToMoneyUnits(int(usedQuota) + totalQuota)
-		if err != nil || usedUnits > limitUnits {
+		if err != nil {
 			return ErrSubsiteInvalidFinance
+		}
+		if usedUnits > limitUnits {
+			return ErrSubsiteOperatingLimitExceeded
 		}
 		operation.CreatedAt = now.Unix()
 		if err := tx.Create(operation).Error; err != nil {
@@ -263,7 +275,7 @@ func commitSubsiteOperatingCredit(operation *SubsiteOperatingCredit) ([]SubsiteR
 		var units int64
 		if operation.Source == "platform" {
 			if !SubsitePlatformFundingAvailable() {
-				return ErrSubsiteInvalidFinance
+				return ErrSubsitePlatformFundingUnavailable
 			}
 			if err := subsitePlatformQuotaDebitTx(tx, operation.OwnerID, totalQuota); err != nil {
 				return err

@@ -17,9 +17,14 @@ import (
 const SubsiteMoneyScale = 1_000_000
 
 var (
-	ErrSubsiteInsufficientQuota = errors.New("insufficient subsite quota")
-	ErrSubsiteFinanceConflict   = errors.New("subsite financial operation conflicts with its existing record")
-	ErrSubsiteInvalidFinance    = errors.New("invalid subsite financial operation")
+	ErrSubsiteInsufficientQuota          = errors.New("insufficient subsite quota")
+	ErrSubsiteFinanceConflict            = errors.New("subsite financial operation conflicts with its existing record")
+	ErrSubsiteInvalidFinance             = errors.New("invalid subsite financial operation")
+	ErrSubsiteTransferTargetUnavailable  = errors.New("subsite transfer target is unavailable")
+	ErrSubsiteTransferSelf               = errors.New("subsite owner cannot transfer to self")
+	ErrSubsiteOperatingLimitExceeded     = errors.New("subsite daily operating limit exceeded")
+	ErrSubsitePlatformFundingUnavailable = errors.New("subsite platform funding is unavailable")
+	ErrSubsiteInactive                   = errors.New("subsite is not active")
 )
 
 // SubsiteBalanceCharged 由服务层初始化时注册，在普通个人钱包扣费提交后接收余额变化。

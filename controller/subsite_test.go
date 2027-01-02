@@ -34,6 +34,26 @@ func TestSubsiteBusinessMessageReturnsBadRequest(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, response.Code)
 }
 
+func TestSubsiteTransferInsufficientQuotaMessageUsesSelectedSource(t *testing.T) {
+	for _, tc := range []struct {
+		source  string
+		message string
+	}{
+		{"commission", "Available commission is insufficient for this transfer. Select platform balance or reduce the amount."},
+		{"platform", "Platform balance is insufficient for this transfer."},
+	} {
+		router := gin.New()
+		router.POST("/transfer", func(c *gin.Context) {
+			subsiteTransferMutationResult(c, tc.source, model.ErrSubsiteInsufficientQuota)
+		})
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/transfer", nil))
+
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+		assert.Contains(t, response.Body.String(), tc.message)
+	}
+}
+
 func TestSubsiteAuthorizationMessageReturnsForbidden(t *testing.T) {
 	router := gin.New()
 	router.GET("/withdrawal", func(c *gin.Context) {

@@ -28,7 +28,8 @@ func TransferSubsiteOperatingQuota(c *gin.Context) {
 		subsiteError(c, model.ErrSubsiteInvalid)
 		return
 	}
-	subsiteMutationResult(c, model.TransferSubsiteOperatingQuota(siteID, c.GetInt("id"), req.TargetUserID, req.Quota, req.Source, req.Reference))
+	err := model.TransferSubsiteOperatingQuota(siteID, c.GetInt("id"), req.TargetUserID, req.Quota, req.Source, req.Reference)
+	subsiteTransferMutationResult(c, req.Source, err)
 }
 
 func ListSubsiteRedeemCodes(c *gin.Context) {
