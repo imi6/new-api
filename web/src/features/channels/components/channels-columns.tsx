@@ -36,13 +36,8 @@ import { toast } from 'sonner'
 
 import { TimestampCell } from '@/components/activity-time-cell'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-<<<<<<< HEAD
 import { BadgeListCell, TruncatedCell } from '@/components/data-table'
-import { GroupBadge } from '@/components/group-badge'
-=======
-import { BadgeListCell } from '@/components/data-table'
 import { GroupBadge, GroupMultiplierBadge } from '@/components/group-badge'
->>>>>>> 9c7f9ac03 (feat(channels): 分组倍率改为单独一列展示)
 import { ProviderBadge } from '@/components/provider-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
@@ -1465,10 +1460,6 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
-<<<<<<< HEAD
-    [card, enableSelection, t, locale, sensitiveVisible]
-=======
-    [enableSelection, t, locale, sensitiveVisible, groupRatios]
->>>>>>> 5aa451edf (feat(channels): 渠道分组旁显示分组倍率)
+    [card, enableSelection, t, locale, sensitiveVisible, groupRatios]
   )
 }
